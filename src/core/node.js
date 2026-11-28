@@ -24,8 +24,21 @@ const { Blobs } = require('./blobs')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
+const G = require('./gov')
 
 const HEX64 = /^[0-9a-f]{64}$/
+
+const GOV_ERRORS = {
+  off: 'Las votaciones de esta sala aún no están activadas.',
+  'no-voter': 'Solo pueden proponer los votantes de la sala (quien entra espera un día).',
+  self: 'No puedes proponer una sanción contra ti.',
+  expelled: 'Esa persona ya no está en la sala.',
+  nothing: 'No hay nada que levantar.',
+  quorum: 'Hacen falta al menos dos votantes más (sin contar a esa persona) para poder votar.',
+  duplicate: 'Ya hay una votación igual abierta: vota en ella.',
+  limit: 'Ya tienes tres votaciones abiertas.',
+  bad: 'Propuesta no válida.'
+}
 
 // Un canal de voz puede ser nuevo para nosotros (su evento aún no ha llegado): basta con que el id sea válido.
 function cleanVoice(v) {
@@ -67,8 +80,18 @@ class Peer {
   }
 
   send(obj) {
-    if (this.closed || this.conn.destroyed) return
+    if (this.closed || this.ending || this.conn.destroyed) return
     this.conn.write(encodeJSON(obj))
+  }
+
+  /** Cierre ordenado: lo que ya se escribió llega (así el expulsado se entera de por qué), no se envía nada más y a los 2 s se corta. */
+  finish() {
+    if (this.closed || this.ending) return
+    this.ending = true
+    this.ready = false
+    try { this.conn.end() } catch {}
+    const t = setTimeout(() => this.close(), 2000)
+    t.unref?.()
   }
 
   /** Datagrama del túnel: como UDP, si el enlace va saturado se descarta en vez de acumularse. */
@@ -108,13 +131,27 @@ class ChatNode extends EventEmitter {
    * @param {object} [o.dhtOpts]  opciones extra para la DHT (solo tests: host 127.0.0.1)
    * @param {object} [o.relay]    tiempos del relé de presencia y señales (solo tests)
    */
-  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null }) {
+  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, anchor = null, joinNonce = null, gov = {} }) {
     super()
     this.identityDir = identityDir || dir // la identidad es una sola para todas las salas; el historial, de cada una
     this.rediscoverCfg = { firstMs: 15000, maxMs: 120000, connectedMs: 180000, tickMs: 2000, ...rediscover }
     this.appVersion = String(appVersion || '').slice(0, 20)
     this.dir = dir
     this.groupKey = groupKey
+    // Gobierno de la sala (gov.js): la llave cambia por épocas cuando se echa a alguien o se renueva. Las anteriores se siguen
+    // escuchando un tiempo, solo para entregar la nueva a quien estuviera ausente.
+    this.oldKeys = oldKeys.filter((k) => k && /^[0-9a-f]{64}$/.test(k.key) && k.until > Date.now()).slice(0, 4)
+    this.epoch = epoch
+    this.founder = founder // sala recién creada por esta persona: ella la constituye
+    this.anchor = anchor // huella de la constitución que trae la invitación con la que se entró
+    this.joinNonce = joinNonce
+    this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, ...gov }
+    this.gov = null
+    this.govMeta = {}
+    this.banned = new Set() // expulsados por votación: no se les deja entrar
+    this.limited = new Set() // ausentes con una llave antigua: solo reciben el gobierno, para poder ponerse al día
+    this.graceDiscs = new Map()
+    this.expelledMe = false
     this.bootstrap = bootstrap
     this.injectedDht = dht
     this.dhtOpts = dhtOpts
@@ -154,6 +191,8 @@ class ChatNode extends EventEmitter {
     this.store.open()
     this.blobs = new Blobs(path.join(this.dir, 'blobs'))
     this.lastTs = 0
+    this._loadGovMeta()
+    this._refreshGov()
 
     this._syncProfile()
 
@@ -170,7 +209,9 @@ class ChatNode extends EventEmitter {
     this.swarm.dht.on('network-update', () => this._refreshState())
 
     this.discovery = this.swarm.join(topicOf(this.groupKey), { server: true, client: true })
+    for (const k of this.oldKeys) this._joinGrace(k)
     this.relay.start()
+    this._startGov()
     this._startRediscovery()
     this.connectTimer = setTimeout(() => { if (!this.ready) this._setState('offline') }, 15000)
     this.pumpTimer = setInterval(() => this._pumpBlobs(), 20000)
@@ -214,6 +255,8 @@ class ChatNode extends EventEmitter {
     clearInterval(this.pumpTimer)
     clearInterval(this.nodesTimer)
     clearInterval(this.rediscoverTimer)
+    clearInterval(this.govTimer)
+    clearTimeout(this.constituteTimer)
     this.relay.stop()
     this._saveNodes()
     for (const p of [...this.all]) { p.send({ t: 'bye' }); }
@@ -270,10 +313,12 @@ class ChatNode extends EventEmitter {
       const peer = this.peers.get(id)
       const via = peer ? null : this.relay.reachable().get(id) // alcanzable solo a través de otro amigo (p. ej. dos NAT simétricos)
       const me = id === this.id
+      const g = this.gov?.governed ? this._govOf(id) : null
       out.push({
         id,
         name: (me ? this.name : this.store.names.get(id)?.name || peer?.name) || 'Amigo ' + id.slice(0, 4),
         av: this.store.names.get(id)?.av || null,
+        ...(g ? { gov: g } : {}),
         online: me || !!peer || !!via,
         ...(via ? { indirect: true } : {}),
         voice: me ? this.voice : peer ? peer.voice : via ? via.voice : null
@@ -330,6 +375,7 @@ class ChatNode extends EventEmitter {
     this.emit('event', stored)
     if (stored.t === 'prof') this._emitMembers()
     this._broadcast({ t: 'ev', e: stored })
+    if (stored.t === 'gov') { this._toLimited({ t: 'ev', e: stored }); this._refreshGov() }
     return stored
   }
 
@@ -530,6 +576,7 @@ class ChatNode extends EventEmitter {
       t: 'hello',
       v: PROTOCOL,
       proof: proofOf(this.groupKey, conn.handshakeHash),
+      ...(this._liveOldKeys().length ? { proofs: this._liveOldKeys().map((k) => proofOf(k.key, conn.handshakeHash)) } : {}),
       name: this.name,
       app: this.appVersion, // versión de la aplicación (solo informativa: sirve para diagnosticar amigos con versión antigua)
       voice: this.voice
@@ -538,6 +585,7 @@ class ChatNode extends EventEmitter {
 
   _onPeerClose(peer) {
     if (!this.all.delete(peer)) return
+    this.limited.delete(peer)
     this.blobs.abortFrom(peer.id)
     for (const [h, w] of [...this.wanted]) if (w.peerId === peer.id) this.wanted.delete(h)
     for (const set of this.waiters.values()) set.delete(peer)
@@ -554,9 +602,14 @@ class ChatNode extends EventEmitter {
     if (!m || typeof m !== 'object') return
     if (!peer.ready) {
       if (m.t !== 'hello' || typeof m.proof !== 'string') return peer.close()
+      if (this.banned.has(peer.id)) { this._sendGov(peer); peer.send({ t: 'bye' }); return peer.finish() } // expulsado: se entera y se le cierra
       const want = Buffer.from(proofOf(this.groupKey, peer.conn.handshakeHash))
       const got = Buffer.from(m.proof)
-      if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return peer.close() // llave distinta
+      if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) {
+        // ¿Uno de los dos va con una llave antigua? (alguien que estuvo ausente durante una renovación): solo se intercambia el gobierno
+        if (this._oldKeyPeer(peer, m)) return this._onLimited(peer)
+        return peer.close() // llave distinta
+      }
       if (m.v !== PROTOCOL) { // es de los nuestros (conoce la llave) pero con otra versión de la app: avisar, no callar
         this.mismatch = { v: m.v, at: Date.now() }
         this.emit('status', this.status())
@@ -576,6 +629,7 @@ class ChatNode extends EventEmitter {
       this.emit('status', this.status())
       return
     }
+    if (peer.limited && m.t !== 'ev' && m.t !== 'evs' && m.t !== 'bye') return // solo gobierno
     switch (m.t) {
       case 'sync': return this._onSync(peer, m)
       case 'ev': return this._ingest(peer, [m.e])
@@ -614,6 +668,7 @@ class ChatNode extends EventEmitter {
   }
 
   _ingest(peer, list) {
+    if (peer.limited) list = list.filter((e) => e && e.t === 'gov') // con una llave antigua solo se acepta gobierno
     const fresh = []
     for (const raw of list) {
       if (this.store.add(raw) !== 'new') continue
@@ -631,11 +686,282 @@ class ChatNode extends EventEmitter {
     if (!fresh.length) return
     // Reenvío en "flood": si algún vecino no nos conoce a todos, igualmente le llega.
     this._broadcast(fresh.length === 1 ? { t: 'ev', e: fresh[0] } : { t: 'evs', list: fresh }, peer)
+    const govs = fresh.filter((e) => e.t === 'gov')
+    if (govs.length) {
+      this._toLimited({ t: 'evs', list: govs }, peer)
+      this._refreshGov()
+    }
     for (const ev of fresh) {
       if (ev.att) for (const a of ev.att) if (isAuto(a)) this._wantBlob(a, peer)
       if (ev.t === 'prof' && ev.av) this._wantBlob({ h: ev.av, size: ev.avs }, peer)
     }
   }
+
+  // ───────────────────────── gobierno de la sala (gov.js) ─────────────────────────
+  // Aquí se APLICA lo que gov.js deriva del registro: se corta a los expulsados, se oculta a los callados, se cambia de llave
+  // cuando una decisión lo exige y se entrega la llave nueva a quien estuvo ausente. Las reglas viven en gov.js.
+
+  _govFile() { return path.join(this.dir, 'gov.json') }
+
+  _loadGovMeta() {
+    try { this.govMeta = JSON.parse(fs.readFileSync(this._govFile(), 'utf8')) || {} } catch { this.govMeta = {} }
+    if (typeof this.govMeta !== 'object' || Array.isArray(this.govMeta)) this.govMeta = {}
+    this.hadHistory = this.store.events.size > 0 // antes de que esta ejecución escriba nada: ¿es una sala que ya tenía historia?
+    if (this.govMeta.seen === undefined) { this.govMeta.seen = Date.now(); this._saveGovMeta() }
+  }
+
+  _saveGovMeta() {
+    try { fs.writeFileSync(this._govFile() + '.tmp', JSON.stringify(this.govMeta)); fs.renameSync(this._govFile() + '.tmp', this._govFile()) } catch {}
+  }
+
+  _liveOldKeys() {
+    const now = Date.now()
+    this.oldKeys = this.oldKeys.filter((k) => k.until > now)
+    return this.oldKeys
+  }
+
+  _joinGrace({ key }) {
+    if (this.stopped || this.graceDiscs.has(key)) return
+    this.graceDiscs.set(key, this.swarm.join(topicOf(key), { server: true, client: false }))
+  }
+
+  _startGov() {
+    this.govTimer = setInterval(() => this._govTick(), this.govOpts.tickMs)
+    this.govTimer.unref?.()
+    if (!this.gov.governed) {
+      if (this.founder) this.constitute()
+      else if (this.hadHistory && !this.anchor) {
+        // Sala de antes de las votaciones: la constituye el primero que arranca, pero se espera un poco por si otra persona ya lo hizo
+        this.constituteTimer = setTimeout(() => { if (!this.stopped && !this.gov.governed) this.constitute() }, this.govOpts.constituteMs)
+        this.constituteTimer.unref?.()
+      }
+    }
+    if (this.joinNonce) this.joinOnce(this.joinNonce)
+  }
+
+  _govTick() {
+    if (this.stopped) return
+    this._refreshGov() // por si algo cambió solo con el tiempo: acaba una prueba, caduca una votación o una sanción
+    const live = new Set(this._liveOldKeys().map((k) => k.key))
+    for (const [key, d] of this.graceDiscs) if (!live.has(key)) { d.destroy().catch(() => {}); this.graceDiscs.delete(key) }
+  }
+
+  /** Recalcula el gobierno con todo lo que se sabe y aplica los cambios. */
+  _refreshGov() {
+    if (this.stopped || !this.store) return
+    const prev = this.gov
+    const S = G.derive(this.store.gov, { pinnedGen: this.govMeta.gen || null, anchor: this.anchor, now: Date.now(), cfg: this.govOpts.cfg })
+    if (S.governed && !this.govMeta.gen) { this.govMeta.gen = S.genesis.id; this._saveGovMeta() } // la primera constitución que se ve queda fijada
+    this.gov = S
+    this.store.hide = S.governed ? (ev) => G.hidden(S, ev) : null
+    this._applyGov(prev, S)
+    this._emitGov()
+  }
+
+  _applyGov(prev, S) {
+    if (!S.governed) return
+    for (const id of S.expelled.keys()) if (!this.banned.has(id)) { this.banned.add(id); this._cutOff(id) }
+    if (S.expelled.has(this.id) && !this.expelledMe) {
+      this.expelledMe = true
+      this.emit('expelled', { at: S.expelled.get(this.id).at })
+    }
+    this._adoptEpoch()
+    this._epochTick()
+    this._noticeGov(prev, S)
+  }
+
+  /** Se le cuentan las votaciones (para que sepa por qué) y se le cierra la conexión. */
+  _cutOff(id) {
+    for (const p of [...this.all]) {
+      if (p.id !== id) continue
+      this._sendGov(p)
+      p.send({ t: 'bye' })
+      p.finish()
+    }
+  }
+
+  _sendGov(peer) {
+    const list = this.store.gov
+    for (let i = 0; i < list.length; i += 200) peer.send({ t: 'evs', list: list.slice(i, i + 200) })
+  }
+
+  _toLimited(msg, except = null) {
+    for (const p of this.limited) if (p !== except) p.send(msg)
+  }
+
+  /** ¿Una de las dos partes va con una llave antigua de la otra? Se comprueba con las pruebas de la conexión. */
+  _oldKeyPeer(peer, m) {
+    const hash = peer.conn.handshakeHash
+    const eq = (a, b) => { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y) }
+    for (const k of this._liveOldKeys()) if (eq(proofOf(k.key, hash), m.proof)) return true // él va atrasado: tiene una llave nuestra anterior
+    if (Array.isArray(m.proofs)) { // yo voy atrasado: mi llave es una anterior suya
+      const mine = proofOf(this.groupKey, hash)
+      if (m.proofs.slice(0, 4).some((x) => typeof x === 'string' && eq(x, mine))) return true
+    }
+    return false
+  }
+
+  /** Conexión con una llave antigua: no es un amigo más, solo se intercambia el gobierno (ahí viaja la llave nueva). */
+  _onLimited(peer) {
+    peer.ready = true
+    peer.limited = true
+    this.limited.add(peer)
+    this._sendGov(peer)
+  }
+
+  /** Nueva llave de la sala (sellada para cada miembro que se queda). Solo se adopta la última lista: son independientes. */
+  _adoptEpoch() {
+    const S = this.gov
+    if (this.expelledMe) return
+    const last = [...S.epochs].reverse().find((e) => e.ready)
+    if (!last || last.n <= this.epoch || !last.remaining.includes(this.id)) return
+    const mine = last.winner.box.find((b) => b[0] === this.id)
+    const key = mine ? dmcrypto.open(this.identity.keyPair.secretKey, last.winner.a, mine[1]) : null
+    if (!key || !HEX64.test(key)) return
+    if (key === this.groupKey) { this.epoch = last.n; return } // ya estaba en esa llave (entró con una invitación reciente)
+    this._rekey(key, last.n, last.remaining)
+  }
+
+  _rekey(key, n, remaining) {
+    const old = this.groupKey
+    this.oldKeys = [{ key: old, until: Date.now() + G.DEFAULTS.GRACE_MS }, ...this._liveOldKeys()].slice(0, 4)
+    this.groupKey = key
+    this.epoch = n
+    if (this.swarm) { // al arrancar aún no hay red: start() se unirá directamente al tema nuevo
+      const prevDisc = this.discovery
+      this.discovery = this.swarm.join(topicOf(key), { server: true, client: true })
+      const grace = () => this._joinGrace({ key: old }) // el tema anterior se sigue escuchando, solo como servidor, para entregar la llave a los ausentes
+      if (prevDisc) prevDisc.destroy().then(grace, grace)
+      else grace()
+      this.discovery.refresh?.().catch(() => {})
+    }
+    for (const p of [...this.all]) if (!p.limited && p.id !== this.id && !remaining.includes(p.id)) this._cutOff(p.id) // quien no se queda (visitantes, expulsados) se queda fuera
+    // Las conexiones «de gracia» eran para recibir la llave: se cierran para que los demás vuelvan a conectar como amigos con la nueva
+    for (const p of [...this.limited]) p.close()
+    this.emit('rekey', { key, oldKeys: this.oldKeys.map((k) => ({ ...k })), epoch: n })
+  }
+
+  /** Si hay una llave pendiente y me toca el turno, la creo y la publico sellada para cada miembro que se queda. */
+  _epochTick() {
+    const S = this.gov
+    if (!S?.governed || this.expelledMe) return
+    const e = G.pendingEpoch(S)
+    if (!e || e.n !== this.epoch + 1 || !e.remaining.includes(this.id)) return
+    if (this.store.gov.some((g) => g.a === this.id && g.k === 'epoch' && g.p === e.p)) return // ya la publiqué
+    const turnMs = { ...G.DEFAULTS, ...this.govOpts.cfg }.TURN_MS
+    const turn = Math.max(e.at, e.notBefore) + G.rank(e.remaining, e.p, this.id) * turnMs // el 0 publica enseguida; si no está, el siguiente tras un rato
+    if (Date.now() < turn) return
+    const key = crypto.randomBytes(32).toString('hex')
+    const box = e.remaining.map((id) => [id, dmcrypto.seal(this.identity.keyPair.secretKey, id, key)])
+    this._author({ t: 'gov', k: 'epoch', p: e.p, box })
+  }
+
+  _noticeGov(prev, S) {
+    if (!prev?.governed) return
+    const items = []
+    for (const P of S.proposals.values()) {
+      const old = prev.proposals.get(P.id)
+      const v = G.proposalView(S, P, this.id)
+      if (!old && P.status === 'open' && P.a !== this.id) items.push({ k: 'new', ...v })
+      if (P.status === 'approved' && (!old || old.status !== 'approved')) items.push({ k: 'decision', ...v })
+    }
+    if (items.length) this.emit('gov-notice', items)
+  }
+
+  _emitGov() {
+    const view = this.govView()
+    const sig = JSON.stringify(view)
+    if (sig === this._govSig) return
+    this._govSig = sig
+    this.emit('gov', view)
+    this._emitMembers()
+  }
+
+  _govOf(id) {
+    const S = this.gov
+    const now = Date.now()
+    return { role: G.roleOf(S, id, now), muted: G.sanctionOf(S, id, 'callar', now), silenced: G.sanctionOf(S, id, 'silenciar', now) }
+  }
+
+  // ── lo que usa la interfaz ──
+
+  govView() {
+    return { ...G.view(this.gov, this.id, Date.now()), me_id: this.id, epoch: this.epoch, expelledMe: this.expelledMe, anchor: this.gov.governed ? G.sha(this.gov.genesis.id).slice(0, 16) : null }
+  }
+
+  /** Cuánto hay que esperar y por qué, o null si se puede proponer (para avisar antes de abrir el cuadro). */
+  govCheck(f) {
+    if (!this.gov?.governed) return 'off'
+    return this.gov.check(this.id, Date.now(), f)
+  }
+
+  /** Lo mismo que govCheck, pero con el motivo en palabras (null si se puede proponer). */
+  govWhy(f) {
+    const err = this.govCheck(f)
+    return err ? GOV_ERRORS[err] || GOV_ERRORS.bad : null
+  }
+
+  propose(f) {
+    const why = this.govWhy(f)
+    if (why) throw new Error(why)
+    return this._author({ t: 'gov', k: 'prop', s: f.s, w: f.w ?? null, d: f.d || 0, ...(f.x ? { x: f.x } : {}) })
+  }
+
+  vote(p, y) {
+    const P = this.gov?.proposals.get(p)
+    if (!P || P.status !== 'open') throw new Error('Esa votación ya no está abierta.')
+    if (!P.Eset.has(this.id) || this.gov.expelled.has(this.id)) throw new Error('En esta votación no puedes votar.')
+    return this._author({ t: 'gov', k: 'vote', p, y: !!y })
+  }
+
+  /** Elegir (o quitar con null) a quien lleva mi voto cuando no estoy. */
+  delegate(w) {
+    if (G.roleOf(this.gov, this.id) !== 'votante') throw new Error('Solo pueden elegir representante los votantes de la sala.')
+    if (w !== null && w !== undefined && (!HEX64.test(w) || w === this.id || !this.gov.members.has(w) || this.gov.expelled.has(w))) throw new Error('Esa persona no puede ser tu representante.')
+    return this._author({ t: 'gov', k: 'dele', w: w || null })
+  }
+
+  /** Dar de alta como miembro a quien entró sin invitación. */
+  vouch(w) {
+    if (!this.gov?.governed || !this.gov.members.has(this.id) || this.gov.expelled.has(this.id)) throw new Error('Solo los miembros pueden dar de alta.')
+    if (!HEX64.test(w) || this.gov.members.has(w) || this.gov.expelled.has(w)) throw new Error('Esa persona ya es miembro o no puede serlo.')
+    return this._author({ t: 'gov', k: 'aval', w })
+  }
+
+  /** Invitación de un solo uso (se reutiliza mientras nadie la haya gastado). Devuelve su nonce y la huella de la constitución. */
+  invite() {
+    const S = this.gov
+    if (!S?.governed || !S.members.has(this.id) || S.expelled.has(this.id)) return null
+    let nonce = this.govMeta.invite
+    const known = nonce && S.invites.get(nonce)
+    if (!known || known.used) {
+      nonce = crypto.randomBytes(8).toString('hex')
+      this._author({ t: 'gov', k: 'inv', nonce })
+      this.govMeta.invite = nonce
+      this._saveGovMeta()
+    }
+    return { nonce, anchor: G.sha(S.genesis.id).slice(0, 16) }
+  }
+
+  /** Quien entra con una invitación avisa de que la usó (solo una vez). */
+  joinOnce(nonce) {
+    if (this.store.gov.some((g) => g.k === 'join' && g.a === this.id && g.nonce === nonce)) return null
+    return this._author({ t: 'gov', k: 'join', nonce })
+  }
+
+  /** Activa las votaciones: los votantes iniciales son quienes han escrito en los últimos 90 días (los demás se dan de alta después). */
+  constitute() {
+    if (this.gov?.governed) return null
+    const now = Date.now()
+    const ms = new Set([this.id])
+    for (const [id, ts] of this.store.lastActivity()) if (now - ts < 90 * 24 * 3600 * 1000 && !this.banned.has(id)) ms.add(id)
+    return this._author({ t: 'gov', k: 'gen', ms: [...ms].slice(0, G.MAX_MEMBERS) })
+  }
+
+  /** Lo ocurrido desde la última vez que se miró (para avisar a quien estuvo ausente). */
+  govDigest() { return this.gov?.governed ? G.digest(this.gov, this.id, this.govMeta.seen || 0) : [] }
+
+  govSeen(ts = Date.now()) { this.govMeta.seen = ts; this._saveGovMeta() }
 
   // ───────────────────────── adjuntos ─────────────────────────
 

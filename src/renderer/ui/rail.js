@@ -23,7 +23,7 @@ async function switchTo(r) {
 function menu(e, r) {
   e.preventDefault()
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Copiar el código de la sala', icon: 'file', onclick: async () => navigator.clipboard.writeText(await window.humble.roomsCode(r.id)).then(() => toast('Código de sala copiado', 'ok')) },
+    { label: 'Copiar mi invitación a la sala', icon: 'file', onclick: async () => navigator.clipboard.writeText(await window.humble.roomsCode(r.id)).then(() => toast('Invitación copiada: sirve para una persona', 'ok')) },
     ...(state.roomsLocked ? [] : [
       { label: 'Renombrar', icon: 'cog', onclick: () => renameRoomFlow(r) },
       'sep',
@@ -43,7 +43,8 @@ function item(r) {
   },
     h('span.rail-pill'),
     h('div.rail-icon', { style: { background: colorFor(r.id) } }, h('span', initial)),
-    !r.active && r.mentions > 0 && h('span.rail-badge', String(Math.min(r.mentions, 99))))
+    !r.active && r.mentions > 0 && h('span.rail-badge', String(Math.min(r.mentions, 99))),
+    r.pending > 0 && h('span.rail-vote', { tip: `${r.pending} votación(es) esperan tu voto` }, String(r.pending)))
 }
 
 function render() {

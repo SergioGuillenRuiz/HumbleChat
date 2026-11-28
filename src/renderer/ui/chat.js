@@ -1,6 +1,7 @@
 // Panel de chat de un canal de texto: cabecera, mensajes, redactor.
 // Mensajes con respuestas, edición, reacciones, menciones, "escribiendo…" y divisor de nuevos.
 import { h, $, fill, avatar, fmtStamp, fmtClock, fmtDay, fmtFull, dayKey, fmtBytes, debounce } from '../util.js'
+import { writeLock } from './gov.js'
 import { icon } from '../icons.js'
 import { state, bus, channel, member, markRead } from '../state.js'
 import { renderMarkdown } from '../markdown.js'
@@ -73,7 +74,8 @@ export function mountChat(el) {
     e.preventDefault(); root.classList.remove('dropping')
     if (!isDm()) addFiles([...e.dataTransfer.files])
   })
-  bus.on('members', () => { if (cur.ch) { renderHeader(); if (isDm()) setPlaceholder() } })
+  bus.on('members', () => { if (cur.ch) { renderHeader(); setPlaceholder() } })
+  bus.on('gov', () => { if (cur.ch) setPlaceholder() })
   bus.on('channels', () => { if (cur.ch) { renderHeader(); setPlaceholder() } })
   bus.on('toggleMembers', renderHeader)
   bus.on('typing', renderTyping)
@@ -101,7 +103,11 @@ function renderHeader() {
 
 function setPlaceholder() {
   const c = channel(cur.ch)
-  if (c) input.placeholder = c.type === 'dm' ? `Enviar mensaje a @${c.name}` : `Enviar mensaje a #${c.name}`
+  const lock = writeLock(isDm()) // callado o expulsado por votación
+  input.disabled = !!lock
+  attachBtn.disabled = !!lock
+  if (lock) input.placeholder = lock
+  else if (c) input.placeholder = c.type === 'dm' ? `Enviar mensaje a @${c.name}` : `Enviar mensaje a #${c.name}`
 }
 
 // ───────────────────────── canal ─────────────────────────

@@ -17,7 +17,7 @@ class RoomHub {
    */
   constructor({ store, createNode, createTunnels = () => null, onChange = () => {}, onActivate = () => {} }) {
     Object.assign(this, { store, createNode, createTunnels, onChange, onActivate })
-    this.entries = new Map() // id -> { room, node, tunnels, unread, mentions }
+    this.entries = new Map() // id -> { room, node, tunnels, unread, mentions, pending, expelled }
     this.activeId = null
   }
 
@@ -26,6 +26,7 @@ class RoomHub {
   get tunnels() { return this.active?.tunnels ?? null }
   get room() { return this.active?.room ?? null }
   all() { return [...this.entries.values()] }
+  entry(id) { return this.entries.get(id) || null }
 
   /** Arranca todas las salas guardadas y deja activa la que lo estaba. */
   async startAll() {
@@ -37,9 +38,14 @@ class RoomHub {
   async _start(room) {
     if (this.entries.has(room.id)) return this.entries.get(room.id)
     const node = this.createNode(room)
-    const entry = { room, node, tunnels: this.createTunnels(node), unread: 0, mentions: 0 }
+    const entry = { room, node, tunnels: this.createTunnels(node), unread: 0, mentions: 0, pending: 0, expelled: false }
     this.entries.set(room.id, entry)
     node.on('event', (ev) => this._background(entry, ev))
+    // Votaciones que esperan mi voto (se ven en la lista de salas aunque no sea la activa)
+    node.on('gov', (view) => {
+      const pending = (view.proposals || []).filter((p) => p.canVote && (p.mine?.how === 'none')).length
+      if (pending !== entry.pending || view.expelledMe !== entry.expelled) { entry.pending = pending; entry.expelled = !!view.expelledMe; this.onChange() }
+    })
     try { await node.start() } catch (e) { this.entries.delete(room.id); throw e }
     return entry
   }
@@ -73,8 +79,8 @@ class RoomHub {
   }
 
   /** Añade una sala (o, si ya la tenías, solo te lleva a ella) y la deja activa. */
-  async add(key, { name, adoptLegacy = false } = {}) {
-    const room = this.store.add(key, { name, adoptLegacy })
+  async add(key, opts = {}) {
+    const room = this.store.add(key, opts)
     if (!this.entries.has(room.id)) {
       try { await this._start(room) } catch (e) {
         this.store.remove(room.id) // no se deja una sala que no arranca
@@ -110,7 +116,7 @@ class RoomHub {
     return this.all().map((e) => ({
       id: e.room.id, name: e.room.name, fingerprint: fingerprint(e.room.key),
       active: e.room.id === this.activeId, unread: e.unread, mentions: e.mentions,
-      peers: e.node.peers?.size ?? 0
+      peers: e.node.peers?.size ?? 0, pending: e.pending, expelled: e.expelled
     }))
   }
 

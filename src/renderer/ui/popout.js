@@ -5,6 +5,18 @@ import { state, member, channel, bus } from '../state.js'
 import { voice } from '../voice.js'
 import { openSettings } from './overlays.js'
 import { openDm } from './sidebar.js'
+import { isGoverned, myRole, openProposeModal, vouch } from './gov.js'
+
+/** Sanciones y altas: solo por votación, nadie las impone solo. */
+function govActions(m) {
+  const closeCard = () => document.querySelector('.profile-card')?.remove()
+  if (!isGoverned() || !['votante', 'prueba'].includes(myRole())) return null
+  const role = m.gov?.role
+  if (role === 'visitante') return h('button.btn.secondary.wide', { onclick: () => { closeCard(); vouch(m.id) } }, 'Dar de alta como miembro')
+  if (role !== 'votante' && role !== 'prueba') return null
+  if (myRole() !== 'votante') return null
+  return h('button.btn.secondary.wide', { onclick: () => { closeCard(); openProposeModal(m.id) } }, 'Proponer una sanción…')
+}
 
 export function openProfile(anchor, id) {
   document.querySelector('.profile-card')?.remove()
@@ -26,6 +38,7 @@ export function openProfile(anchor, id) {
           !joined && h('button.btn.green.small', { onclick: () => { card.remove(); voice.join(inVoice.id); state.view.ch = inVoice.id; bus.emit('view') } }, 'Unirse'))),
       !isMe && h('button.btn.brand.wide', { onclick: () => { card.remove(); openDm(id) } }, 'Enviar mensaje'),
       isMe && h('button.btn.secondary.wide', { onclick: () => { card.remove(); openSettings(voice) } }, 'Editar perfil'),
+      !isMe && govActions(m),
       !isMe && !inVoice && h('div.pc-muted', m.online ? 'Conectado, sin llamada.' : 'Se ha ido por ahora. Verá lo que escribas cuando vuelva.')))
   document.body.append(card)
   const r = anchor.getBoundingClientRect()

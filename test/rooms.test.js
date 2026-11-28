@@ -45,6 +45,44 @@ test('la primera sala nueva usa su carpeta propia; las demás, otra; nombres y p
   if (process.platform !== 'win32') assert.equal((fs.statSync(path.join(d, 'rooms.json')).mode & 0o777) & 0o077, 0, 'rooms.json (lleva las llaves) solo para el usuario')
 })
 
+test('al cambiar la llave de una sala (se echó a alguien) su id y su carpeta no cambian, y la llave anterior se sigue reconociendo', () => {
+  const d = tmp()
+  const s = new RoomStore(d)
+  const k1 = key(); const k2 = key()
+  const a = s.add(k1, { founder: true })
+  const dir = s.dirOf(a)
+  const until = Date.now() + 3600000
+  s.setKey(a.id, { key: k2, oldKeys: [{ key: k1, until }], epoch: 1 })
+  assert.equal(s.get(a.id).key, k2)
+  assert.equal(s.dirOf(s.get(a.id)), dir, 'el historial sigue en la misma carpeta')
+  assert.equal(s.byKey(k1).id, a.id, 'la llave anterior sigue siendo de esta sala')
+  assert.equal(s.add(k1).id, a.id, 'pegar la llave anterior no crea una sala duplicada')
+  assert.equal(s.list().length, 1)
+  const again = new RoomStore(d) // sobrevive al reinicio: id estable aunque la llave ya no dé esa huella
+  const r = again.get(a.id)
+  assert.ok(r, 'el id guardado se conserva')
+  assert.equal(r.key, k2)
+  assert.equal(r.epoch, 1)
+  assert.equal(r.founder, true)
+  assert.deepEqual(r.oldKeys, [{ key: k1, until }])
+  assert.equal(again.dirOf(r), dir)
+  s.setKey(a.id, { key: 'no vale', oldKeys: [], epoch: 9 })
+  assert.equal(s.get(a.id).key, k2, 'una llave mal formada no se acepta')
+  // las llaves antiguas caducadas no se arrastran
+  s.setKey(a.id, { key: k2, oldKeys: [{ key: k1, until: Date.now() - 1000 }], epoch: 2 })
+  assert.equal(new RoomStore(d).get(a.id).oldKeys.length, 0)
+})
+
+test('la invitación (anchor y nonce) se guarda con la sala', () => {
+  const d = tmp()
+  const s = new RoomStore(d)
+  const r = s.add(key(), { anchor: '0123456789abcdef', joinNonce: 'fedcba9876543210' })
+  const again = new RoomStore(d).get(r.id)
+  assert.equal(again.anchor, '0123456789abcdef')
+  assert.equal(again.joinNonce, 'fedcba9876543210')
+  assert.equal(s.add(key(), { anchor: 'malo' }).anchor, undefined, 'un anchor mal formado se ignora')
+})
+
 test('la sala de antes de las salas múltiples conserva su historial donde estaba, sin moverlo', () => {
   const d = tmp()
   fs.mkdirSync(path.join(d, 'data', 'log'), { recursive: true })
@@ -156,7 +194,7 @@ test('en una sala de segundo plano solo se cuentan mensajes y menciones, y al en
   nb.emit('event', { t: 'dm', a: 'otro', to: 'alguien-mas' }) // un directo ajeno replicado no cuenta
   nb.emit('event', { t: 'dm', a: 'otro', to: nb.id }) // uno para ti, sí (y avisa)
   nb.emit('event', { t: 'react', a: 'otro' }) // lo que no es mensaje no cuenta
-  assert.deepEqual(hub.list().find((r) => r.id === b.id), { id: b.id, name: b.name, fingerprint: fingerprint(b.key), active: false, unread: 3, mentions: 2, peers: 0 })
+  assert.deepEqual(hub.list().find((r) => r.id === b.id), { id: b.id, name: b.name, fingerprint: fingerprint(b.key), active: false, unread: 3, mentions: 2, peers: 0, pending: 0, expelled: false })
   nodes.get(a.id).emit('event', { t: 'msg', a: 'otro', text: 'en la activa' })
   assert.equal(hub.list().find((r) => r.id === a.id).unread, 0, 'la activa no cuenta: ya la ves')
   const before = log.changes

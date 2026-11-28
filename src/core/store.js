@@ -6,11 +6,13 @@
 // Tipos de evento:  msg (mensaje, opcionalmente respuesta) · del (borrar uno propio) · edit (editar uno propio)
 //                   react (poner/quitar una reacción) · prof (nombre y avatar) · chan (crear/renombrar/borrar un canal)
 //                   pin (fijar/desfijar) · emb (vista previa de un enlace) · dm (mensaje directo cifrado)
+//                   gov (gobierno de la sala: constitución, invitaciones, votaciones, representantes; ver gov.js)
 const fs = require('fs')
 const path = require('path')
 const { CHANNELS, LIMITS } = require('./constants')
 const { cleanName } = require('./identity')
 const { verify, HEX128 } = require('./sign')
+const { cleanGov } = require('./gov')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
@@ -99,6 +101,10 @@ function cleanEvent(e) {
     if (!HEX64.test(e.to) || e.to === e.a || !str(e.box, 12000) || e.box.length < 40 || !B64.test(e.box)) return null
     ev.to = e.to
     ev.box = e.box
+  } else if (e.t === 'gov') {
+    const g = cleanGov(e)
+    if (!g) return null
+    Object.assign(ev, g)
   } else return null
   return ev
 }
@@ -118,6 +124,8 @@ class Store {
     this.pins = new Map() // id del mensaje -> evento pin más reciente
     this.embeds = new Map() // id del mensaje -> vista previa (la última de su autor)
     this.dms = new Map() // "a:b" (ordenado) -> mensajes directos ordenados (cifrados)
+    this.gov = [] // eventos de gobierno (se derivan en gov.js)
+    this.hide = null // (ev) => bool: mensajes que no se enseñan (de quien está callado o expulsado); lo pone el nodo
     this.deleted = new Set() // ids borrados (aunque aún no haya llegado el msg)
     this.names = new Map() // autor -> { name, n }
     this.edits = new Map() // id del mensaje -> { text, n } (la última edición de su autor)
@@ -181,7 +189,8 @@ class Store {
     while (this.events.has(`${ev.a}:${c + 1}`)) c++
     if (c) this.contig.set(ev.a, c)
 
-    if (ev.t === 'msg') {
+    if (ev.t === 'gov') this.gov.push(ev)
+    else if (ev.t === 'msg') {
       if (!this.deleted.has(id)) this._place(this.chan.get(ev.ch) || this.chan.set(ev.ch, []).get(ev.ch), ev)
     } else if (ev.t === 'dm') {
       if (!this.deleted.has(id)) this._place(this._thread(ev.a, ev.to), ev)
@@ -329,8 +338,11 @@ class Store {
     return ev && ev.t === 'msg' && !this.deleted.has(id) ? this.decorate(ev) : null
   }
 
+  /** Los mensajes de una lista que se pueden enseñar (los de quien está callado o expulsado no). */
+  _vis(list) { return this.hide ? list.filter((e) => !this.hide(e)) : list }
+
   history(ch, { beforeTs = null, beforeId = null, limit = 60 } = {}) {
-    const list = this.chan.get(ch) || []
+    const list = this._vis(this.chan.get(ch) || [])
     let end = list.length
     if (beforeTs !== null) {
       const probe = { ts: beforeTs, a: beforeId ? beforeId.split(':')[0] : '', n: Number((beforeId || ':0').split(':')[1]) }
@@ -348,7 +360,7 @@ class Store {
 
   /** Ventana de mensajes alrededor de uno (para saltar a un resultado de búsqueda o a un fijado). tail = incluye el último. */
   around(ch, id, { before = 30, after = 300 } = {}) {
-    const list = this.chan.get(ch) || []
+    const list = this._vis(this.chan.get(ch) || [])
     const i = list.findIndex((e) => idOf(e) === id)
     if (i < 0) return null
     const end = Math.min(list.length, i + after + 1)
@@ -360,7 +372,7 @@ class Store {
     const out = []
     for (const [id, p] of this.pins) {
       const ev = p.on && !this.deleted.has(id) ? this.events.get(id) : null
-      if (ev && ev.t === 'msg' && ev.ch === ch) out.push([p, ev])
+      if (ev && ev.t === 'msg' && ev.ch === ch && !(this.hide && this.hide(ev))) out.push([p, ev])
     }
     return out.sort((a, b) => cmp(b[0], a[0])).map(([, ev]) => this.decorate(ev))
   }
@@ -374,7 +386,7 @@ class Store {
     const hits = []
     for (const [id, list] of this.chan) {
       if (!live.has(id) || (ch && id !== ch)) continue
-      for (const ev of list) {
+      for (const ev of this._vis(list)) {
         const text = fold((this.edits.get(idOf(ev))?.text ?? ev.text) + ' ' + (ev.att || []).map((a) => a.name).join(' '))
         if (words.every((w) => text.includes(w))) hits.push(ev)
       }
@@ -383,7 +395,7 @@ class Store {
   }
 
   last(ch) {
-    const list = this.chan.get(ch) || []
+    const list = this._vis(this.chan.get(ch) || [])
     return list.length ? list[list.length - 1] : null
   }
 
@@ -391,6 +403,13 @@ class Store {
   *attachments() {
     for (const list of this.chan.values()) for (const ev of list) if (ev.att) for (const a of ev.att) yield a
     for (const v of this.names.values()) if (v.av) yield { h: v.av, size: v.avs, mime: 'image/webp', name: 'avatar' }
+  }
+
+  /** Último momento en que cada autor escribió algo (para saber quién sigue en la sala al constituir las votaciones). */
+  lastActivity() {
+    const out = new Map()
+    for (const ev of this.events.values()) if (ev.ts > (out.get(ev.a) || 0)) out.set(ev.a, ev.ts)
+    return out
   }
 
   /** Autores conocidos con su nombre más reciente. */

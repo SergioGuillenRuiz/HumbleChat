@@ -37,7 +37,7 @@ const dbg = () => store('dbg') || {} // ajustes de depuración (solo para medir)
 
 // ───────────── API pública ─────────────
 export const voice = {
-  join, leave, sync, onSignal, toggleMute, toggleDeafen, startShare, stopShare, watch, getVolume, setVolume, applyDevices, applyCamera, toggleCamera, diagnostics, setPtt, micLevel
+  join, leave, sync, applyGov, onSignal, toggleMute, toggleDeafen, startShare, stopShare, watch, getVolume, setVolume, applyDevices, applyCamera, toggleCamera, diagnostics, setPtt, micLevel
 }
 
 export async function diagnostics() {
@@ -63,11 +63,13 @@ export function sendToCall(msg) { for (const l of links.values()) l.send(msg) }
 /** Manda un mensaje a una persona de la llamada. */
 export function sendToPeer(id, msg) { links.get(id)?.send(msg) }
 
-export function isMuted() { return !!state.voice && (state.voice.muted || state.voice.deafened) }
+/** ¿La sala me ha silenciado (o a otro) en las llamadas por votación? Lo aplica cada aplicación a sí misma y a lo que oye. */
+const silencedByVote = (id) => !!state.byId.get(id)?.gov?.silenced
+export function isMuted() { return !!state.voice && (state.voice.muted || state.voice.deafened || silencedByVote(state.me.id)) }
 
 function publish() {
   const v = state.voice
-  window.humble.setVoice(v ? { ch: v.ch, mute: v.muted || v.deafened, deaf: v.deafened, share: v.sharing, cam: !!v.cam } : null).catch(() => {})
+  window.humble.setVoice(v ? { ch: v.ch, mute: v.muted || v.deafened || silencedByVote(state.me.id), deaf: v.deafened, share: v.sharing, cam: !!v.cam } : null).catch(() => {})
 }
 
 async function getMic() {
@@ -252,14 +254,25 @@ function applyMute() {
   const off = isMuted()
   gateTick()
   for (const l of links.values()) {
-    l.audio.muted = !!state.voice?.deafened
+    l.audio.muted = !!state.voice?.deafened || silencedByVote(l.id) // a quien la sala ha silenciado no se le oye
     if (l.screenAudio) l.screenAudio.muted = !!state.voice?.deafened || state.watching !== l.id
   }
+}
+
+/** Cambió lo que la sala ha votado sobre quién puede hablar (solo si cambia: publicar la voz provoca otro aviso de miembros). */
+let silencedSig = ''
+function applyGov() {
+  if (!state.voice) return
+  const sig = state.members.filter((m) => m.gov?.silenced).map((m) => m.id).sort().join()
+  if (sig === silencedSig) return
+  silencedSig = sig
+  applyMute(); publish(); bus.emit('voice')
 }
 
 function toggleMute() {
   const v = state.voice
   if (!v) return
+  if (silencedByVote(state.me.id)) return void toast('La sala te ha silenciado por votación: no puedes hablar por ahora.', 'warn')
   if (v.noMic) return void reacquireMic('Micrófono listo: ya puedes hablar.') // sin micro: el botón vuelve a intentarlo
   if (v.deafened) { v.deafened = false; v.muted = false; play('undeafen') } // como Discord: reactivar el micro al ensordecer-desensordecer
   else { v.muted = !v.muted; play(v.muted ? 'mute' : 'unmute') }
