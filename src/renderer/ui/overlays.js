@@ -3,6 +3,7 @@
 import { h, $, store, avatar } from '../util.js'
 import { icon } from '../icons.js'
 import { state, bus } from '../state.js'
+import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
 export function toast(text, kind = 'info', ms = 5000) {
@@ -89,13 +90,13 @@ export function openRoomModal() {
   let mode = 'join'
   let created = null
   const nameIn = h('input.text', { placeholder: 'Por ejemplo: Los del fútbol (solo lo ves tú)', maxLength: 32, spellcheck: false })
-  const codeIn = h('input.text', { placeholder: 'Pega aquí el código de sala', spellcheck: false })
+  const codeIn = h('input.text', { placeholder: 'Pega aquí la invitación o el código de sala', spellcheck: false })
   const body = h('div')
   const foot = h('div.modal-foot')
   el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
-  async function go(code) {
+  async function go(code, isNew = false) {
     if (!(await leaveCallBeforeRoomChange('Al entrar en otra sala saldrás de la llamada.'))) return
-    try { await window.humble.roomsAdd(code, nameIn.value.trim() || undefined) } catch (e) { roomError(e) } // la interfaz se recarga sola
+    try { await window.humble.roomsAdd(code, nameIn.value.trim() || undefined, isNew) } catch (e) { roomError(e) } // la interfaz se recarga sola
   }
   function draw() {
     const tab = (id, label) => h('button.seg-item' + (mode === id ? '.active' : ''), { onclick: () => { mode = id; created = null; draw() } }, label)
@@ -104,8 +105,8 @@ export function openRoomModal() {
       h('p.muted', 'Puedes estar en varias salas a la vez, cada una con sus amigos y su historial. Nada se mezcla entre ellas.'),
       h('div.seg', tab('join', 'Unirme con un código'), tab('create', 'Crear una sala nueva')),
       h('label.field', 'Nombre de la sala', nameIn),
-      mode === 'join' && h('label.field', 'Código de sala', codeIn),
-      mode === 'create' && !created && h('p.muted', 'Se genera un código nuevo. Quien lo tenga podrá entrar: pásaselo solo a quien quieras.'),
+      mode === 'join' && h('label.field', 'Invitación o código de sala', codeIn),
+      mode === 'create' && !created && h('p.muted', 'Se genera un código nuevo. Quien lo tenga podrá entrar: pásaselo solo a quien quieras. En la sala nadie manda: todo lo importante se vota entre todos.'),
       mode === 'create' && created && h('div.field', h('div.label', 'Código de la sala nueva'),
         h('div.code-box', h('code', created), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(created).then(() => toast('Código copiado', 'ok')) }, 'Copiar')),
         h('p.muted', 'Cópialo y pásaselo a tus amigos. Después pulsa «Entrar en la sala».'))
@@ -114,7 +115,7 @@ export function openRoomModal() {
       h('button.btn.link', { onclick: close }, 'Cancelar'),
       mode === 'join' && h('button.btn.brand', { onclick: () => codeIn.value.trim() ? go(codeIn.value) : codeIn.focus() }, 'Unirme'),
       mode === 'create' && !created && h('button.btn.brand', { onclick: async () => { created = await window.humble.roomCreate(); draw() } }, 'Generar código'),
-      mode === 'create' && created && h('button.btn.green', { onclick: () => go(created) }, 'Entrar en la sala')
+      mode === 'create' && created && h('button.btn.green', { onclick: () => go(created, true) }, 'Entrar en la sala')
     ].filter(Boolean))
   }
   codeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter' && codeIn.value.trim()) go(codeIn.value) })
@@ -271,11 +272,11 @@ export async function openInvite() {
   const step = (n, title, text) => h('div.step', h('div.step-n', String(n)), h('div', h('b', title), h('p', text)))
   el.append(h('div.modal',
     h('div.modal-body', h('h2', 'Invitar a un amigo'),
-      h('p.muted', 'No hay cuentas: tu amigo solo necesita la aplicación y el código de la sala.'),
+      h('p.muted', 'No hay cuentas: tu amigo solo necesita la aplicación y tu invitación.'),
       step(1, 'Pásale la aplicación', 'Que la descargue de la página del proyecto (instalador de Windows o AppImage de Linux). Se actualiza sola.'),
       state.releasesUrl && h('div.code-box', h('code', state.releasesUrl), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(state.releasesUrl).then(() => toast('Enlace de descarga copiado', 'ok')) }, 'Copiar')),
-      step(2, 'Pásale el código de sala', 'Al abrirla por primera vez le pide el código de la sala: que lo pegue y listo. Pásaselo solo a quien quieras que entre.'),
-      h('div.code-box', h('code', info.code || '—'), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Código de sala copiado', 'ok')) }, 'Copiar')),
+      step(2, 'Pásale tu invitación', 'Es personal y de un solo uso: quien entre con ella queda como miembro de la sala (votará pasado un día). Sin invitación entra como visitante: puede chatear, pero no votar hasta que un miembro lo dé de alta. Cada vez que se gasta, aquí aparece otra nueva.'),
+      h('div.code-box', h('code', info.code || '—'), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Invitación copiada', 'ok')) }, 'Copiar')),
       step(3, 'Misma versión para todos', `Estás usando la ${d.version ? 'versión ' + d.version : 'versión actual'}. La aplicación solo funciona con la última versión publicada: si alguien no te ve, que la actualice.`)),
     h('div.modal-foot', h('button.btn.brand', { onclick: close }, 'Entendido'))))
 }
@@ -608,7 +609,7 @@ export function openSettings(voice, startTab = 'account') {
       let shown = false
       const code = h('code', '•'.repeat(32))
       const toggle = h('button.btn.secondary.small', { onclick: () => { shown = !shown; code.textContent = shown ? info.code : '•'.repeat(32); toggle.textContent = shown ? 'Ocultar' : 'Mostrar' } }, 'Mostrar')
-      const copy = h('button.btn.brand.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Código de sala copiado', 'ok')) }, 'Copiar')
+      const copy = h('button.btn.brand.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Invitación copiada: sirve para una persona', 'ok')) }, 'Copiar')
       const nameIn = h('input.text', { value: me.name, maxLength: 32, spellcheck: false })
       const save = h('button.btn.brand', { onclick: async () => { const n = nameIn.value.trim(); if (n) { await window.humble.roomsRename(me.id, n).catch(roomError); toast('Nombre guardado', 'ok') } } }, 'Guardar')
       box.replaceChildren(...[
@@ -616,10 +617,12 @@ export function openSettings(voice, startTab = 'account') {
         h('p.muted', 'La sala es el grupo de amigos al que te conectas. Quien tenga el código puede entrar. Puedes estar en varias a la vez: cámbiate de una a otra desde la barra de la izquierda.'),
         !info.envKey && h('label.field', 'Nombre de esta sala (solo lo ves tú)', h('div.row', nameIn, save)),
         h('div.field', h('div.label', 'Huella de la sala'), h('div.fp', info.fingerprint), h('p.muted', 'Si tus amigos ven la misma huella, estáis en la misma sala.')),
-        h('div.field', h('div.label', 'Código de sala'), h('div.code-box', code, toggle, copy), h('p.muted', 'Pásaselo solo a quien quieras que entre.')),
+        h('div.field', h('div.label', 'Tu invitación personal'), h('div.code-box', code, toggle, copy), h('p.muted', 'Es de un solo uso: quien entre con ella será miembro. Cuando se gasta se genera otra. Sin invitación solo se entra como visitante.')),
+        h('div.field', h('div.row', h('button.btn.secondary', { onclick: () => openGov() }, 'Votaciones de la sala…')),
+          h('p.muted', 'En la sala nadie manda: callar, silenciar o echar a alguien lo decide la mayoría. Puedes elegir un representante que vote por ti cuando no estés.')),
         info.envKey && h('p.muted', 'La sala está fijada por la variable HUMBLECHAT_KEY y no se puede cambiar desde aquí.'),
         !info.envKey && h('div.field', h('div.row', h('button.btn.secondary', { onclick: () => openRoomModal() }, 'Añadir otra sala…'), h('button.btn.secondary', { onclick: () => leaveRoomFlow(me) }, 'Salir de esta sala…')),
-          h('p.muted', 'Si un amigo ya no debe entrar, crea una sala nueva y pasa el código solo a quienes quieras: la antigua queda como está. El historial de cada sala se guarda solo en tu equipo.'))
+          h('p.muted', 'Si alguien ya no debe estar, se vota (pulsa su nombre → «Proponer una sanción»): al echarlo la llave de la sala cambia sola y él se queda fuera. El historial de cada sala se guarda solo en tu equipo.'))
       ].filter(Boolean))
     })()
     return box

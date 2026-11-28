@@ -1,13 +1,13 @@
 'use strict'
 // Registro de salas del usuario (sin Electron: todo llega por parámetros, para poder probarlo).
 //
-// Cada sala tiene su llave, un nombre que solo ve quien la tiene y SU PROPIA carpeta de historial y adjuntos, de modo que
+// Cada sala tiene su llave (que cambia por épocas cuando se echa a alguien o se renueva: ver gov.js), un nombre que solo ve quien la tiene y SU PROPIA carpeta de historial y adjuntos, de modo que
 // lo de una sala nunca se mezcla ni se sincroniza con otra. La identidad (tu ID y tu nombre) es una sola para todas:
 // vive en `<datos>/data/identity.json`.
 //
 //   <datos>/rooms.json            lista de salas y la activa (lleva las llaves: modo 0600)
 //   <datos>/data/                 la sala de antes de existir las salas múltiples conserva aquí su historial (sin moverlo)
-//   <datos>/rooms/<huella>/       las demás
+//   <datos>/rooms/<huella>/       las demás (la huella es la de la PRIMERA llave: el id y la carpeta no cambian al cambiar de llave)
 //
 // Con HUMBLECHAT_KEY (pruebas y despliegues fijos) hay una sola sala, fijada, y rooms.json ni se lee ni se escribe.
 const fs = require('fs')
@@ -16,6 +16,9 @@ const { fingerprint } = require('../core/groupkey')
 
 const LEGACY_DIR = 'data'
 const NAME_MAX = 32
+const ID = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/
+const HEX64 = /^[0-9a-f]{64}$/
+const HEX16 = /^[0-9a-f]{16}$/
 
 function cleanRoomName(s) {
   return String(s ?? '').replace(/\p{Cc}/gu, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
@@ -54,14 +57,20 @@ class RoomStore {
     const seen = new Set()
     for (const r of data.rooms) {
       if (!r || typeof r.key !== 'string' || r.key.length < 16) continue
-      const id = fingerprint(r.key)
+      const id = typeof r.id === 'string' && ID.test(r.id) ? r.id : fingerprint(r.key) // el id se guarda: no sale de la llave actual
       if (seen.has(id)) continue
       seen.add(id)
+      const now = Date.now()
       this.rooms.push({
         id, key: r.key,
         name: cleanRoomName(r.name) || this.defaultName,
         dir: r.dir === LEGACY_DIR ? LEGACY_DIR : path.join('rooms', id),
-        addedAt: Number(r.addedAt) || 0
+        addedAt: Number(r.addedAt) || 0,
+        ...(Number.isInteger(r.epoch) && r.epoch > 0 ? { epoch: r.epoch } : {}),
+        ...(Array.isArray(r.oldKeys) ? { oldKeys: r.oldKeys.filter((k) => k && HEX64.test(k.key) && k.until > now).slice(0, 4).map((k) => ({ key: k.key, until: k.until })) } : {}),
+        ...(r.founder === true ? { founder: true } : {}),
+        ...(typeof r.anchor === 'string' && HEX16.test(r.anchor) ? { anchor: r.anchor } : {}),
+        ...(typeof r.joinNonce === 'string' && HEX16.test(r.joinNonce) ? { joinNonce: r.joinNonce } : {})
       })
     }
     this.activeId = this.rooms.some((r) => r.id === data.active) ? data.active : this.rooms[0]?.id ?? null
@@ -78,7 +87,12 @@ class RoomStore {
   list() { return this.rooms.slice() }
   get(id) { return this.rooms.find((r) => r.id === id) || null }
   get active() { return this.get(this.activeId) }
-  has(key) { return this.rooms.some((r) => r.id === fingerprint(key)) }
+  /** La sala a la que pertenece esa llave (la actual o una anterior que aún se escucha), o null. */
+  byKey(key) {
+    const fp = fingerprint(key)
+    return this.rooms.find((r) => fingerprint(r.key) === fp || (r.oldKeys || []).some((k) => fingerprint(k.key) === fp)) || null
+  }
+  has(key) { return !!this.byKey(key) }
 
   /** Carpeta del historial de una sala (absoluta). */
   dirOf(room) { return path.join(this.root, room.dir) }
@@ -93,18 +107,22 @@ class RoomStore {
   /**
    * Añade una sala (si esa llave ya está, no se duplica: se devuelve la que hay).
    * `adoptLegacy`: la llave de antes de las salas múltiples; su historial ya está en `data/` y se queda ahí.
+   * `founder`: la sala la acaba de crear esta persona (ella constituye las votaciones). `anchor` y `joinNonce`: vienen en la invitación.
    */
-  add(key, { name, adoptLegacy = false } = {}) {
+  add(key, { name, adoptLegacy = false, founder = false, anchor = null, joinNonce = null } = {}) {
     if (this.locked) throw new Error('La sala está fijada por la variable HUMBLECHAT_KEY y no se puede cambiar desde aquí.')
     const id = fingerprint(key)
-    const existing = this.get(id)
+    const existing = this.byKey(key)
     if (existing) return existing
     const legacyHistory = adoptLegacy && !this.rooms.some((r) => r.dir === LEGACY_DIR) && fs.existsSync(path.join(this.root, LEGACY_DIR, 'log'))
     const room = {
       id, key,
       name: cleanRoomName(name) || (this.rooms.length ? this.nextName() : this.defaultName),
       dir: legacyHistory ? LEGACY_DIR : path.join('rooms', id),
-      addedAt: Date.now()
+      addedAt: Date.now(),
+      ...(founder ? { founder: true } : {}),
+      ...(anchor && HEX16.test(anchor) ? { anchor } : {}),
+      ...(joinNonce && HEX16.test(joinNonce) ? { joinNonce } : {})
     }
     this.rooms.push(room)
     if (!this.activeId) this.activeId = id
@@ -115,6 +133,16 @@ class RoomStore {
   setActive(id) {
     if (!this.get(id)) throw new Error('Esa sala no existe.')
     this.activeId = id
+    this.save()
+  }
+
+  /** La llave de la sala cambió (se echó a alguien o se renovó): se guarda la nueva y las anteriores que aún se escuchan. */
+  setKey(id, { key, oldKeys = [], epoch = 0 }) {
+    const r = this.get(id)
+    if (!r || !HEX64.test(key)) return
+    r.key = key
+    r.epoch = epoch
+    r.oldKeys = oldKeys.filter((k) => k && HEX64.test(k.key)).slice(0, 4).map((k) => ({ key: k.key, until: k.until }))
     this.save()
   }
 

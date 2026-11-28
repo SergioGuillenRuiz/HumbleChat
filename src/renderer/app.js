@@ -8,6 +8,7 @@ import { mountRail } from './ui/rail.js'
 import { startAfk } from './afk.js'
 import { mountTools } from './ui/tools.js'
 import { mountMusic } from './ui/music.js'
+import { openDigest, onNotice, onExpelled } from './ui/gov.js'
 import { mountVoiceView, render as renderVoiceView } from './ui/voiceview.js'
 import { voice, musicBus } from './voice.js'
 import { toast, setVoiceApi } from './ui/overlays.js'
@@ -34,6 +35,7 @@ async function boot() {
   state.rooms = init.rooms || []
   state.roomsLocked = !!init.roomsLocked
   state.roomId = init.room?.id || null
+  state.gov = init.gov || null
   state.lastReadKey = 'lastRead:' + state.roomId
   state.lastRead = store(state.lastReadKey) || (state.rooms.length <= 1 ? store('lastRead') : null) || {} // lo de antes de las salas múltiples
   setMembers(init.members)
@@ -104,7 +106,29 @@ async function boot() {
   mountMusic()
   onView()
   bus.emit('unread')
+  catchUpGov()
+  if (state.gov?.expelledMe) setTimeout(onExpelled, 600)
   if (isFirstLaunch) setTimeout(() => toast(`Tus amigos te verán como «${state.me.name}». Puedes cambiarlo en Ajustes (⚙ abajo a la izquierda).`), 1500)
+}
+
+/**
+ * «Mientras no estabas»: al arrancar aún no ha llegado lo que se decidió en la sala (llega al sincronizar con los amigos), así
+ * que se mira durante el primer minuto y se enseña en cuanto haya algo. Después, «lo último que viste» avanza mientras miras la app.
+ */
+function catchUpGov() {
+  const seen = () => window.humble.govSeen().catch(() => {})
+  const t0 = Date.now()
+  let live = false // ya pasó la puesta al día: lo que ocurra ahora se ve en directo (avisos)
+  const timer = setInterval(async () => {
+    if (!state.gov?.governed) return
+    // solo lo anterior a este arranque (lo que ocurre ahora ya se ve en directo con los avisos)
+    const items = Date.now() - t0 < 60000 ? (await window.humble.govDigest().catch(() => [])).filter((i) => i.at < t0) : []
+    if (items.length) { clearInterval(timer); openDigest(items, () => { live = true }) } // al cerrarlo se marca como visto
+    else if (Date.now() - t0 >= 60000) { clearInterval(timer); live = true; seen() }
+  }, 2000)
+  const tick = () => { if (live && document.hasFocus()) seen() }
+  window.addEventListener('focus', tick)
+  setInterval(tick, 60000)
 }
 
 /**
@@ -156,7 +180,11 @@ function onMessage(msg) {
     case 'members':
       setMembers(msg.members)
       state.me.name = state.byId.get(state.me.id)?.name || state.me.name
+      voice.applyGov() // callar / silenciar por votación se aplican solos
       return voice.sync()
+    case 'gov': state.gov = msg.view; return bus.emit('gov')
+    case 'gov-notice': return onNotice(msg.items)
+    case 'expelled': state.gov = { ...(state.gov || {}), expelledMe: true }; bus.emit('gov'); return onExpelled()
     case 'rooms': { // cambió la lista de salas o lo no leído de alguna
       state.rooms = msg.rooms
       state.roomsLocked = !!msg.locked

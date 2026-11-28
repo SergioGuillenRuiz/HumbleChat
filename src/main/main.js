@@ -4,7 +4,7 @@ const path = require('path')
 const fs = require('fs')
 const os = require('os')
 const { ChatNode } = require('../core/node')
-const { findGroupKey, generateKey, formatCode, parseCode, fingerprint } = require('../core/groupkey')
+const { findGroupKey, generateKey, formatCode, formatInvite, parseInvite, fingerprint } = require('../core/groupkey')
 const { checkNat, EXPLAIN } = require('../core/natcheck')
 const { createSettings } = require('./settings')
 const { startUpdates } = require('./updates')
@@ -121,7 +121,7 @@ function openRooms() {
   if (!app.isPackaged && !process.env.HUMBLECHAT_NO_AUTOKEY) {
     const key = generateKey()
     fs.writeFileSync(path.join(ROOT, 'group.key'), key + '\n', { mode: 0o600 })
-    rooms.add(key, { adoptLegacy: true })
+    rooms.add(key, { adoptLegacy: true, founder: true })
   }
 }
 
@@ -140,6 +140,11 @@ function readNetwork() {
   })
 }
 
+/** Solo pruebas: plazos cortos para las votaciones (HUMBLECHAT_GOV='{"cfg":{"PROBATION_MS":2000},"tickMs":300}'). */
+function testGov() {
+  try { return process.env.HUMBLECHAT_GOV ? JSON.parse(process.env.HUMBLECHAT_GOV) : {} } catch { return {} }
+}
+
 /** Nodo de una sala (sin arrancar). Solo la sala activa envía sus eventos a la interfaz. */
 function createRoomNode(room) {
   readNetwork()
@@ -149,7 +154,11 @@ function createRoomNode(room) {
     bootstrap = [process.env.HUMBLECHAT_BOOTSTRAP]
     dhtOpts = { host: process.env.HUMBLECHAT_DHT_HOST || '127.0.0.1' } // DHT_HOST: pruebas con espacios de red (NAT simulado)
   }
-  const n = new ChatNode({ dir: rooms.dirOf(room), identityDir: rooms.identityDir, groupKey: room.key, bootstrap, dhtOpts, appVersion: app.getVersion() })
+  const n = new ChatNode({
+    dir: rooms.dirOf(room), identityDir: rooms.identityDir, groupKey: room.key, bootstrap, dhtOpts, appVersion: app.getVersion(),
+    oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder, anchor: room.anchor || null, joinNonce: room.joinNonce || null,
+    gov: testGov()
+  })
   const active = () => hub?.node === n
   // Los eventos se agrupan en lotes de 40 ms: al sincronizar un historial largo no se satura la interfaz.
   let batch = []
@@ -181,6 +190,15 @@ function createRoomNode(room) {
   n.on('members', (members) => active() && send('members', { members }))
   n.on('status', (status) => active() && send('status', { status }))
   n.on('signal', (from, data) => active() && send('signal', { from, data }))
+  // Votaciones: la llave de la sala cambia por épocas (al echar a alguien o renovarla); se guarda aquí para el próximo arranque
+  n.on('rekey', ({ key, oldKeys, epoch }) => {
+    rooms.setKey(room.id, { key, oldKeys, epoch })
+    if (active()) currentKey = key
+    send('rooms', roomsPayload())
+  })
+  n.on('gov', (view) => active() && send('gov', { view }))
+  n.on('gov-notice', (items) => active() && send('gov-notice', { items }))
+  n.on('expelled', (info) => active() && send('expelled', info))
   return n
 }
 
@@ -386,7 +404,8 @@ function setupIpc() {
       settings: settings.all(),
       version: app.getVersion(),
       releasesUrl: RELEASES_URL,
-      room: { id: hub.room?.id, fingerprint: fingerprint(currentKey) }
+      room: { id: hub.room?.id, fingerprint: fingerprint(currentKey) },
+      gov: node.govView()
     }
   })
   handle('history', (_e, ch, opts) => {
@@ -465,32 +484,30 @@ function setupIpc() {
   handle('idle:get', () => osIdleSeconds({ powerMonitor, wayland: IS_WAYLAND, platform: process.platform }))
 
   // ── Salas ──
-  const BAD_CODE = 'Ese código no es válido. Tiene que ser el que te pasó tu amigo (64 letras y números).'
+  const BAD_CODE = 'Ese código no es válido. Tiene que ser el que te pasó tu amigo (letras y números, sin cambiar nada).'
+  /** Mi invitación personal (un solo uso) o, si las votaciones aún no están activas, el código de sala de siempre. */
+  const inviteOf = (n) => { const i = n.invite(); return i ? formatInvite(n.groupKey, i.nonce, i.anchor) : formatCode(n.groupKey) }
   const roomOf = (id) => { const r = typeof id === 'string' ? rooms.get(id) : null; if (!r) throw new Error('Esa sala no existe.'); return r }
   handle('room:info', () => ({
     id: hub.room?.id ?? null, name: hub.room?.name ?? null,
-    code: currentKey ? formatCode(currentKey) : null, fingerprint: currentKey ? fingerprint(currentKey) : null,
+    code: node ? inviteOf(node) : null, fingerprint: currentKey ? fingerprint(currentKey) : null,
     envKey: !!rooms.locked
   }))
   handle('room:create', () => formatCode(generateKey())) // solo genera: el usuario lo copia y luego "entra" con rooms:add
   handle('rooms:list', () => roomsPayload())
-  handle('rooms:add', async (_e, text, name) => { // entrar con un código (o con el que acaba de generar el propio usuario)
-    const key = parseCode(text)
-    if (!key) throw new Error(BAD_CODE)
-    await hub.add(key, { name: typeof name === 'string' ? name : undefined })
+  // entrar con un código o una invitación (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones)
+  const enter = async (text, opts) => {
+    const inv = parseInvite(text)
+    if (!inv) throw new Error(BAD_CODE)
+    await hub.add(inv.key, { ...opts, ...(inv.nonce ? { anchor: inv.anchor, joinNonce: inv.nonce } : {}) })
     reloadUi()
     return true
-  })
-  handle('room:join', async (_e, text) => { // pantalla de bienvenida: la primera sala
-    const key = parseCode(text)
-    if (!key) throw new Error(BAD_CODE)
-    await hub.add(key)
-    reloadUi()
-    return true
-  })
+  }
+  handle('rooms:add', (_e, text, name, created) => enter(text, { name: typeof name === 'string' ? name : undefined, founder: created === true }))
+  handle('room:join', (_e, text, created) => enter(text, { founder: created === true })) // pantalla de bienvenida: la primera sala
   handle('rooms:switch', (_e, id) => { roomOf(id); if (id !== hub.room?.id) { hub.switchTo(id); reloadUi() } return true })
   handle('rooms:rename', (_e, id, name) => hub.rename(roomOf(id).id, name))
-  handle('rooms:code', (_e, id) => formatCode(roomOf(id).key))
+  handle('rooms:code', (_e, id) => { const e = hub.entry(roomOf(id).id); return e ? inviteOf(e.node) : formatCode(roomOf(id).key) })
   handle('rooms:leave', async (_e, id, deleteData) => {
     const r = roomOf(id)
     const wasActive = hub.room?.id === id
@@ -499,6 +516,18 @@ function setupIpc() {
     if (wasActive) reloadUi()
     return true
   })
+
+  // ── Votaciones de la sala (ver core/gov.js): nadie manda, todo se decide entre todos ──
+  const hexId = (w) => (typeof w === 'string' && /^[0-9a-f]{64}$/.test(w) ? w : null)
+  const proposalOf = (f) => ({ s: String(f?.s || ''), w: hexId(f?.w), d: Number(f?.d) || 0, x: typeof f?.x === 'string' ? f.x.slice(0, 200) : undefined })
+  handle('gov:view', () => node.govView())
+  handle('gov:why', (_e, f) => node.govWhy(proposalOf(f)))
+  handle('gov:propose', (_e, f) => { node.propose(proposalOf(f)); return node.govView() })
+  handle('gov:vote', (_e, p, y) => { node.vote(String(p), !!y); return node.govView() })
+  handle('gov:delegate', (_e, w) => { node.delegate(w ? hexId(w) : null); return node.govView() })
+  handle('gov:vouch', (_e, w) => { node.vouch(hexId(w)); return node.govView() })
+  handle('gov:digest', () => node.govDigest())
+  handle('gov:seen', () => { node.govSeen(); return true })
 
   // ── Preferencias de la aplicación ──
   handle('settings:set', async (_e, patch) => {

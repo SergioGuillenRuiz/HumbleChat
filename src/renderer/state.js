@@ -26,6 +26,7 @@ export const state = {
   rooms: [], // salas: { id, name, fingerprint, active, unread, mentions }
   roomsLocked: false, // sala fijada por el entorno: no se puede cambiar
   roomId: null,
+  gov: null, // votaciones de la sala activa (vista de core/gov.js): { governed, me, members, proposals, … }
   showMembers: store('showMembers') !== false,
   speaking: new Set(),
   voice: null, // { ch, muted, deafened, sharing } mientras estás en una llamada
