@@ -868,6 +868,9 @@ async function gobierno() {
     if (!seen.some((t) => t.includes('ya puedo hablar'))) throw new Error('lo que Carla ya tenía debería seguir en su equipo')
     ok('echar se vota: la llave cambia sola, Ana y Beto siguen hablando y Carla se queda con lo que ya tenía, sin lo nuevo')
   } catch (e) {
+    for (const p of apps) { // qué capas (modales) había abiertas en cada instancia: si algo tapa la interfaz, aquí se ve cuál
+      try { console.error(`Capas abiertas en ${p.name}:`, JSON.stringify(await p.page.$$eval('.layer', (els) => els.map((x) => `${x.className} → ${x.textContent.trim().slice(0, 300)}`)))) } catch {}
+    }
     await capturarFallo('e2e2-gobierno')
     throw e
   } finally {
