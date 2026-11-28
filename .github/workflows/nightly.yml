@@ -25,6 +25,7 @@ jobs:
           - { os: ubuntu-latest, nombre: e2e2, veces: 0.25, cmd: 'node test/e2e2.js' }
           - { os: windows-latest, nombre: humo, veces: 1, cmd: 'node test/smoke.js' }
           - { os: windows-latest, nombre: contenido, veces: 0.5, cmd: 'node test/e2e2.js contenido' }
+          - { os: windows-latest, nombre: gobierno, veces: 0.5, cmd: 'node test/e2e2.js gobierno' }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
