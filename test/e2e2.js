@@ -693,13 +693,21 @@ async function salas() {
     if ((await beto.page.locator('.rail-item.unread[data-room]').count()) !== 0) throw new Error('debería haberse limpiado lo no leído')
     ok('volver a la sala vieja: su historial está entero, sin lo de la otra, y sin no leídos')
 
-    // El tercer amigo entra a la sala nueva con el código y la ve completa (se sincroniza solo ahí)
+    // El tercer amigo entra a la sala nueva con el código: la sala tiene votaciones, así que no ve nada hasta que su creador lo admita
     const carla = await launch(net, 'Carla', { noKey: true, ready: '.setup' }); apps.push(carla)
     await carla.page.fill('#code', newCode); await carla.page.click('#join')
     await carla.page.waitForSelector('.sb-header', { timeout: 20000 })
-    await waitFor(async () => (await texts(carla)).some((t) => t.includes('secreto del fútbol')), 30000, 'Carla recibe el historial de la sala nueva')
+    await carla.page.waitForSelector('.pending-wall', { timeout: 20000 })
+    await sleep(2500)
+    if ((await texts(carla)).length !== 0) throw new Error('quien aún no ha sido admitido no debe ver nada de la sala')
+    await rail(beto).nth(1).click() // Beto, que creó la sala nueva, mira esa sala y vota la entrada
+    await beto.page.waitForSelector('.sb-header', { timeout: 20000 })
+    await beto.page.locator('.gov-btn').click()
+    await beto.page.locator('.gov-card', { hasText: 'Carla quiere entrar' }).locator('.btn', { hasText: 'Admitir' }).click({ timeout: 20000 })
+    await beto.page.locator('.modal.wide .btn', { hasText: 'Cerrar' }).click()
+    await waitFor(async () => (await texts(carla)).some((t) => t.includes('secreto del fútbol')), 30000, 'Carla recibe el historial de la sala nueva al ser admitida')
     if ((await texts(carla)).some((t) => t.includes('mensaje de la sala vieja'))) throw new Error('Carla recibió el historial de otra sala')
-    ok('quien entra en la sala nueva recibe su historial y nada de la otra')
+    ok('quien entra en la sala nueva no ve nada hasta que lo admiten; entonces recibe su historial y nada de la otra')
 
     // Reiniciar: las dos salas siguen y la activa se recuerda
     await beto.app.close()
