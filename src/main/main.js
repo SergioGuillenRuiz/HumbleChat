@@ -169,6 +169,8 @@ function createRoomNode(room) {
     oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder,
     gov: testGov(), vault
   })
+  n.xfer.dir = () => process.env.HUMBLECHAT_DOWNLOADS || app.getPath('downloads') // el envío directo se guarda en la carpeta de descargas
+  n.on('xfer', (ev) => send('xfer', { ev: { ...ev, room: room.id, peerName: n.store.names.get(ev.peer)?.name || n.peers.get(ev.peer)?.name || 'Amigo ' + String(ev.peer).slice(0, 4) } }))
   n.blobPolicy = () => !storage?.over // sin espacio, no se bajan adjuntos solos
   const active = () => hub?.node === n
   // Los eventos se agrupan en lotes de 40 ms: al sincronizar un historial largo no se satura la interfaz.
@@ -462,6 +464,21 @@ function setupIpc() {
   handle('addBlob', (_e, { data, name, mime, w, ht, th }) => {
     if (typeof mime !== 'string' || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(mime) || mime.length > 80) mime = 'application/octet-stream'
     return node.addBlob(Buffer.from(data), { name, mime, w, ht, th })
+  })
+  // Envío directo de archivos grandes (core/xfer.js): se ofrece, quien acepta lo recibe en Descargas
+  const HEX = /^[0-9a-f]{64}$/
+  const xferOf = (id) => hub.all().map((e) => e.node.xfer).find((x) => typeof id === 'string' && x.has(id))
+  handle('xfer:offer', (_e, to, file, ctx) => {
+    if (!Array.isArray(to) || typeof file !== 'string' || !file) throw new Error('No se puede enviar eso.')
+    const r = node.sendDirect({ to: to.filter((x) => HEX.test(x)), file, ch: typeof ctx?.ch === 'string' ? ctx.ch : null, dm: HEX.test(ctx?.dm) ? ctx.dm : null })
+    return { id: r.id, name: r.name, size: r.size }
+  })
+  handle('xfer:accept', (_e, id) => xferOf(id)?.accept(id) ?? false)
+  handle('xfer:reject', (_e, id) => xferOf(id)?.reject(id) ?? false)
+  handle('xfer:cancel', (_e, id) => xferOf(id)?.cancel(id) ?? false)
+  handle('xfer:show', (_e, file) => {
+    const dir = path.resolve(process.env.HUMBLECHAT_DOWNLOADS || app.getPath('downloads'))
+    if (typeof file === 'string' && path.dirname(path.resolve(file)) === dir && fs.existsSync(file)) shell.showItemInFolder(file) // solo archivos de la carpeta de descargas
   })
   handle('storage:info', () => storage.info())
   handle('storage:free', () => { const i = storage.info(); const freed = storage.sweep(Math.min(i.budget, i.used) / 2); return { freed, ...storage.info() } }) // «Liberar espacio»: baja a la mitad
