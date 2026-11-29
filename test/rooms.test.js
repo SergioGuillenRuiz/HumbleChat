@@ -73,16 +73,6 @@ test('al cambiar la llave de una sala (se echó a alguien) su id y su carpeta no
   assert.equal(new RoomStore(d).get(a.id).oldKeys.length, 0)
 })
 
-test('la invitación (anchor y nonce) se guarda con la sala', () => {
-  const d = tmp()
-  const s = new RoomStore(d)
-  const r = s.add(key(), { anchor: '0123456789abcdef', joinNonce: 'fedcba9876543210' })
-  const again = new RoomStore(d).get(r.id)
-  assert.equal(again.anchor, '0123456789abcdef')
-  assert.equal(again.joinNonce, 'fedcba9876543210')
-  assert.equal(s.add(key(), { anchor: 'malo' }).anchor, undefined, 'un anchor mal formado se ignora')
-})
-
 test('la sala de antes de las salas múltiples conserva su historial donde estaba, sin moverlo', () => {
   const d = tmp()
   fs.mkdirSync(path.join(d, 'data', 'log'), { recursive: true })

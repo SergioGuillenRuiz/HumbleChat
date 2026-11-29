@@ -1,6 +1,6 @@
-// Votaciones de la sala (lógica en core/gov.js): aquí nadie manda. Callar, silenciar o echar a alguien se vota entre todos
-// y hace falta más de la mitad de los votantes. Quien no está puede dejar su voto a un representante.
-import { h, avatar, fill } from '../util.js'
+// Votaciones de la sala (lógica en core/gov.js): aquí nadie manda. Callar, silenciar, echar y también admitir a quien llega se vota
+// entre todos y hace falta más de la mitad de los miembros. Quien no está conectado puede tener un representante que vote por él.
+import { h, fill } from '../util.js'
 import { icon } from '../icons.js'
 import { state, bus, member } from '../state.js'
 import { layer, toast, confirmModal, leaveRoomFlow } from './overlays.js'
@@ -37,6 +37,7 @@ export function describe(p) {
     case 'silenciar': return `Silenciar a ${who} (no podrá hablar en las llamadas)${dur}`
     case 'levantar': return `Levantar ${p.x === 'silenciar' ? 'el silencio de voz' : 'la mordaza de texto'} de ${who}`
     case 'llave': return 'Renovar la llave de la sala (la actual se da por comprometida)'
+    case 'admitir': return `${who} quiere entrar en la sala`
     default: return 'Propuesta'
   }
 }
@@ -46,8 +47,8 @@ function mineText(p) {
   const m = p.mine
   if (!m) return null
   if (m.how === 'direct') return `Has votado ${m.y ? 'a favor' : 'en contra'}.`
-  if (m.how === 'delegated') return `Vota por ti tu representante ${member(m.via).name}: ${m.y ? 'a favor' : 'en contra'}.`
-  return 'Todavía no has votado.'
+  if (m.how === 'delegated') return `Tu representante ${member(m.via).name} votó por ti mientras no estabas conectado: ${m.y ? 'a favor' : 'en contra'}.`
+  return state.gov?.me?.delegate ? 'Todavía no has votado. Mientras estés conectado, vota tú: tu representante no puede hacerlo por ti.' : 'Todavía no has votado.'
 }
 
 export const pendingVotes = () => (state.gov?.proposals || []).filter((p) => p.canVote && p.mine?.how === 'none').length
@@ -82,25 +83,27 @@ function sections() {
     return [h('h2', 'Votaciones'), h('p.muted', 'Las votaciones de esta sala se activan solas en cuanto un miembro con historial abre la aplicación. Si acabas de entrar, espera unos segundos.')]
   }
   const open = G.proposals.filter((p) => p.status === 'open')
+  const entries = open.filter((p) => p.s === 'admitir')
+  const others = open.filter((p) => p.s !== 'admitir')
   const past = G.proposals.filter((p) => p.status !== 'open').slice(0, 8)
   const role = G.me.role
   return [
     h('h2', 'Votaciones'),
-    h('p.muted', 'Aquí nadie manda: todos tienen el mismo rango. Para callar, silenciar o echar a alguien se abre una votación y hace falta que más de la mitad de los votantes la apruebe.'),
-    roleNote(role, G),
-    h('h3', `Abiertas (${open.length})`),
-    ...(open.length ? open.map(card) : [h('p.muted', 'No hay ninguna. Para proponer algo, pulsa el nombre de la persona y elige «Proponer una sanción».')]),
-    role === 'votante' && representative(G),
-    visitors(),
+    h('p.muted', 'Aquí nadie manda: todos tienen el mismo rango. Para callar, silenciar o echar a alguien, y también para admitir a quien llega, se abre una votación y hace falta que más de la mitad de los miembros la apruebe.'),
+    roleNote(role),
+    entries.length > 0 && h('h3', `Quieren entrar (${entries.length})`),
+    ...entries.map(card),
+    h('h3', `Abiertas (${others.length})`),
+    ...(others.length ? others.map(card) : [h('p.muted', 'No hay ninguna. Para proponer algo, pulsa el nombre de la persona y elige «Proponer una sanción».')]),
+    role === 'miembro' && representative(G),
     past.length > 0 && h('h3', 'Recientes'),
     ...past.map(pastRow),
-    ...(role === 'votante' ? [h('h3', 'Llave de la sala'), keyBox()] : [])
+    ...(role === 'miembro' ? [h('h3', 'Llave de la sala'), keyBox()] : [])
   ].filter(Boolean)
 }
 
-function roleNote(role, G) {
-  if (role === 'prueba') return h('div.gov-note', `Estás en prueba: podrás votar y proponer ${G.me.votingFrom ? 'desde el ' + new Date(G.me.votingFrom).toLocaleString('es', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'dentro de un día'}.`)
-  if (role === 'visitante') return h('div.gov-note', 'Entraste sin invitación personal: puedes chatear y llamar, pero no votar. Cualquier miembro puede darte de alta.')
+function roleNote(role) {
+  if (role === 'pendiente') return h('div.gov-note', 'Los miembros están votando si te admiten. Mientras tanto puedes leer y escribir, pero no votar ni proponer.')
   if (role === 'expulsado') return h('div.gov-note.bad', 'Te han echado de esta sala por votación.')
   return null
 }
@@ -111,16 +114,19 @@ function card(p) {
   const myText = mineText(p)
   const vote = (y) => window.humble.govVote(p.id, y).catch(fail)
   const aboutMe = p.w === G.me_id
+  const entry = p.s === 'admitir'
+  const covers = (p.covers || []).map((id) => member(id).name)
   return h('div.gov-card',
     h('div.gov-title', describe(p)),
-    h('div.gov-meta', `Propone ${member(p.author).name} · caduca en ${fmtLeft(p.expires)}`),
+    h('div.gov-meta', `${entry ? 'Pide entrar' : 'Propone ' + member(p.author).name} · caduca en ${fmtLeft(p.expires)}`),
     h('div.gov-bar', h('div.gov-fill', { style: { width: pct + '%' } })),
-    h('div.gov-count-line', `${p.yes} a favor · ${p.no} en contra · hacen falta ${p.need} a favor de ${p.total} votantes`),
-    aboutMe && h('div.gov-note', 'Esta votación es sobre ti: no votas en ella.'),
+    h('div.gov-count-line', `${p.yes} a favor · ${p.no} en contra · hacen falta ${p.need} a favor de ${p.total} miembros`),
+    aboutMe && h('div.gov-note', entry ? 'Los miembros están votando tu entrada.' : 'Esta votación es sobre ti: no votas en ella.'),
+    covers.length > 0 && h('div.gov-note', `Tu voto cuenta también por ${covers.join(', ')}, que no están conectados.`),
     p.canVote && h('div.gov-actions',
       myText && h('span.muted', myText),
-      h('button.btn.green.small' + (p.mine?.how === 'direct' && p.mine.y ? '.on' : ''), { onclick: () => vote(true) }, 'A favor'),
-      h('button.btn.danger.small' + (p.mine?.how === 'direct' && !p.mine.y ? '.on' : ''), { onclick: () => vote(false) }, 'En contra')))
+      h('button.btn.green.small' + (p.mine?.how === 'direct' && p.mine.y ? '.on' : ''), { onclick: () => vote(true) }, entry ? 'Admitir' : 'A favor'),
+      h('button.btn.danger.small' + (p.mine?.how === 'direct' && !p.mine.y ? '.on' : ''), { onclick: () => vote(false) }, entry ? 'Rechazar' : 'En contra')))
 }
 
 function pastRow(p) {
@@ -131,42 +137,29 @@ function pastRow(p) {
 
 /** Elegir a quien vota por mí cuando no estoy (cambiable en cualquier momento). */
 function representative(G) {
-  const voters = G.members.filter((m) => m.role === 'votante' && m.id !== G.me_id)
+  const others = G.members.filter((m) => m.id !== G.me_id)
   const sel = h('select', { onchange: () => window.humble.govDelegate(sel.value || null).then(() => toast(sel.value ? 'Representante guardado' : 'Votarás tú siempre', 'ok')).catch(fail) },
-    h('option', { value: '' }, 'Nadie: voto yo cuando estoy'),
-    ...voters.map((m) => h('option', { value: m.id, selected: m.id === G.me.delegate }, member(m.id).name)))
+    h('option', { value: '' }, 'Nadie: voto yo siempre'),
+    ...others.map((m) => h('option', { value: m.id, selected: m.id === G.me.delegate }, member(m.id).name)))
+  const reps = (G.me.represents || []).map((id) => member(id).name)
   return h('div.gov-rep',
     h('h3', 'Mi representante'),
-    h('p.muted', 'Si no estás conectado, tu voto lo emite la persona que elijas, para que las decisiones no se queden esperando. Si votas tú, tu voto manda. Puedes cambiarlo cuando quieras y al volver te contamos qué pasó.'),
-    sel)
-}
-
-/** Quienes entraron sin invitación personal: un miembro puede darlos de alta. */
-function visitors() {
-  const G = state.gov
-  if (!['votante', 'prueba'].includes(G.me.role)) return null
-  const list = state.members.filter((m) => m.gov?.role === 'visitante' && m.id !== G.me_id)
-  if (!list.length) return null
-  return h('div.gov-rep', h('h3', 'Visitantes'),
-    h('p.muted', 'Entraron con la llave de la sala pero sin invitación personal. Pueden chatear, no votar. Si los conoces, dales de alta.'),
-    ...list.map((m) => h('div.gov-visitor', avatar(m, 24), h('span', m.name), h('button.btn.secondary.small', { onclick: () => vouch(m.id) }, 'Dar de alta'))))
-}
-
-export async function vouch(id) {
-  try { await window.humble.govVouch(id); toast(`${member(id).name} ya es miembro (votará dentro de un día)`, 'ok') } catch (e) { fail(e) }
+    h('p.muted', 'Si no estás conectado, la persona que elijas vota por ti para que las decisiones no se queden esperando. Mientras estés conectado, votas tú: tu representante no puede hacerlo en tu nombre. Puedes cambiarlo cuando quieras y al volver te contamos qué pasó.'),
+    sel,
+    reps.length > 0 && h('p.muted', `Te han elegido representante: ${reps.join(', ')}. Votas por ellos solo mientras no estén conectados.`))
 }
 
 /** La llave de la sala se renueva por votación (si se ha filtrado, o por si acaso): quien no esté en la sala se queda fuera. */
 function keyBox() {
   return h('div.gov-rep',
-    h('p.muted', 'Si crees que la llave de la sala la tiene quien no debe, propón renovarla: los miembros reciben la nueva solos y los visitantes se quedan fuera hasta que se les dé de alta.'),
+    h('p.muted', 'Si crees que la llave de la sala la tiene quien no debe, propón renovarla: los miembros reciben la nueva solos y quien aún esté esperando entrar se queda fuera.'),
     h('button.btn.secondary.small', { onclick: () => propose({ s: 'llave' }, 'Renovar la llave de la sala') }, 'Proponer renovar la llave'))
 }
 
 async function propose(f, label) {
   const why = await window.humble.govWhy(f).catch(() => null)
   if (why) return toast(why, 'warn', 8000)
-  const ok = await confirmModal({ title: 'Abrir una votación', body: h('p', `${label}. Se avisará a los votantes y hará falta que más de la mitad la apruebe.`), confirm: 'Abrir la votación' })
+  const ok = await confirmModal({ title: 'Abrir una votación', body: h('p', `${label}. Se avisará a los miembros y hará falta que más de la mitad la apruebe.`), confirm: 'Abrir la votación' })
   if (!ok) return
   try { await window.humble.govPropose(f); toast('Votación abierta', 'ok') } catch (e) { fail(e) }
 }
@@ -191,7 +184,7 @@ export function openProposeModal(id) {
   const info = h('p.muted')
   const durSel = h('select', { onchange: () => { dur = Number(durSel.value); check() } }, ...DURATIONS.map(([v, t]) => h('option', { value: v, selected: v === dur }, t)))
   const go = h('button.btn.brand', { onclick: async () => {
-    try { await window.humble.govPropose(proposal()); close(); toast('Votación abierta. Se avisa a los votantes.', 'ok') } catch (e) { fail(e) }
+    try { await window.humble.govPropose(proposal()); close(); toast('Votación abierta. Se avisa a los miembros.', 'ok') } catch (e) { fail(e) }
   } }, 'Abrir la votación')
   const proposal = () => {
     const [s, x] = kind.split(':')
@@ -202,8 +195,8 @@ export function openProposeModal(id) {
   async function check() {
     const [s] = kind.split(':')
     durRow.classList.toggle('hidden', !(s === 'callar' || s === 'silenciar'))
-    const E = Math.max(0, (G?.voters || 0) - (roleOfMember(id) === 'votante' ? 1 : 0))
-    info.textContent = `Votan ${E} personas (sin contar a ${m.name}); hacen falta ${Math.floor(E / 2) + 1} a favor.`
+    const E = Math.max(0, (G?.voters || 0) - (roleOfMember(id) === 'miembro' ? 1 : 0))
+    info.textContent = `Votan ${E} miembros (sin contar a ${m.name}); hacen falta ${Math.floor(E / 2) + 1} a favor.`
     const w = await window.humble.govWhy(proposal()).catch(() => null)
     why.textContent = w || ''
     go.disabled = !!w
@@ -213,7 +206,7 @@ export function openProposeModal(id) {
   el.append(h('div.modal',
     h('div.modal-body',
       h('h2', `Proponer una sanción a ${m.name}`),
-      h('p.muted', 'Nadie puede sancionar por su cuenta: se abre una votación entre todos los votantes de la sala.'),
+      h('p.muted', 'Nadie puede sancionar por su cuenta: se abre una votación entre todos los miembros de la sala.'),
       list, durRow, info, why),
     h('div.modal-foot', h('button.btn.link', { onclick: close }, 'Cancelar'), go)))
   check()
@@ -229,8 +222,9 @@ export function openDigest(items, onDone = () => {}) {
   const line = (it) => {
     if (it.k === 'rep') return h('li', `Tu representante ${member(it.to).name} ya no está en la sala: vuelves a votar tú.`)
     const how = it.mine?.how === 'direct' ? ` Votaste ${it.mine.y ? 'a favor' : 'en contra'}.`
-      : it.mine?.how === 'delegated' ? ` Tu representante ${member(it.mine.via).name} votó ${it.mine.y ? 'a favor' : 'en contra'} por ti.`
+      : it.mine?.how === 'delegated' ? ` Tu representante ${member(it.mine.via).name} votó ${it.mine.y ? 'a favor' : 'en contra'} por ti mientras no estabas conectado.`
         : it.mine ? ' No votaste.' : ''
+    if (it.k === 'decision' && it.s === 'admitir' && it.w === state.me.id) return h('li', h('b', 'Te han admitido: '), 'los miembros han votado a favor de tu entrada.')
     if (it.k === 'decision') return h('li', h('b', 'Aprobada: '), describe(it), how)
     if (it.k === 'expired') return h('li', h('b', 'Caducó sin aprobarse: '), describe(it))
     return h('li', h('b', 'Espera tu voto: '), describe(it), ` (caduca en ${fmtLeft(it.expires)})`)
@@ -247,10 +241,19 @@ export function openDigest(items, onDone = () => {}) {
 
 // ───────────── Avisos y estados ─────────────
 export function onNotice(items) {
+  const show = (kind, text, title) => {
+    toast(text, kind === 'new' ? 'warn' : 'info', 9000)
+    if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title, body: text, ch: state.view.ch }).catch(() => {})
+  }
+  // Quien pide entrar no avisa de uno en uno: si llegan varias a la vez (alguien intentando colar gente), un solo aviso
+  const entries = items.filter((it) => it.k === 'new' && it.s === 'admitir')
+  if (entries.length === 1) show('new', `${member(entries[0].w).name} quiere entrar en la sala. Vota en «Votaciones».`, 'Quiere entrar alguien')
+  else if (entries.length > 1) show('new', `${entries.length} personas quieren entrar en la sala. Míralo en «Votaciones».`, 'Quieren entrar varias personas')
   for (const it of items) {
-    const text = it.k === 'new' ? `${member(it.author).name} propone: ${describe(it)}. Vota en «Votaciones».` : `Se ha aprobado: ${describe(it)}.`
-    toast(text, it.k === 'new' ? 'warn' : 'info', 9000)
-    if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: it.k === 'new' ? 'Nueva votación' : 'Votación aprobada', body: describe(it), ch: state.view.ch }).catch(() => {})
+    if (it.s === 'admitir' && it.k === 'new') continue
+    if (it.k === 'new') show('new', `${member(it.author).name} propone: ${describe(it)}. Vota en «Votaciones».`, 'Nueva votación')
+    else if (it.s === 'admitir' && it.w === state.me.id) show('decision', 'Los miembros te han admitido en la sala: ya puedes votar y proponer.', 'Te han admitido')
+    else show('decision', `Se ha aprobado: ${describe(it)}.`, 'Votación aprobada')
   }
   if (state.notify.sounds) play('message')
 }
@@ -283,7 +286,6 @@ export function memberTag(m) {
   if (!g) return null
   if (g.muted) return h('span.m-tag.bad', { tip: 'Callado por votación' }, 'callado')
   if (g.silenced) return h('span.m-tag.bad', { tip: 'Silenciado en las llamadas por votación' }, 'silenciado')
-  if (g.role === 'visitante') return h('span.m-tag', { tip: 'Entró sin invitación: no vota' }, 'visitante')
-  if (g.role === 'prueba') return h('span.m-tag', { tip: 'Podrá votar dentro de un día' }, 'a prueba')
+  if (g.role === 'pendiente') return h('span.m-tag', { tip: 'Los miembros están votando si lo admiten' }, 'pendiente')
   return null
 }

@@ -23,7 +23,7 @@ async function switchTo(r) {
 function menu(e, r) {
   e.preventDefault()
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Copiar mi invitación a la sala', icon: 'file', onclick: async () => navigator.clipboard.writeText(await window.humble.roomsCode(r.id)).then(() => toast('Invitación copiada: sirve para una persona', 'ok')) },
+    { label: 'Copiar el código de la sala', icon: 'file', onclick: async () => navigator.clipboard.writeText(await window.humble.roomsCode(r.id)).then(() => toast('Código de sala copiado', 'ok')) },
     ...(state.roomsLocked ? [] : [
       { label: 'Renombrar', icon: 'cog', onclick: () => renameRoomFlow(r) },
       'sep',

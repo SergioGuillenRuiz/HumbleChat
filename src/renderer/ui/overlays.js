@@ -90,7 +90,7 @@ export function openRoomModal() {
   let mode = 'join'
   let created = null
   const nameIn = h('input.text', { placeholder: 'Por ejemplo: Los del fútbol (solo lo ves tú)', maxLength: 32, spellcheck: false })
-  const codeIn = h('input.text', { placeholder: 'Pega aquí la invitación o el código de sala', spellcheck: false })
+  const codeIn = h('input.text', { placeholder: 'Pega aquí el código de sala', spellcheck: false })
   const body = h('div')
   const foot = h('div.modal-foot')
   el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
@@ -105,7 +105,7 @@ export function openRoomModal() {
       h('p.muted', 'Puedes estar en varias salas a la vez, cada una con sus amigos y su historial. Nada se mezcla entre ellas.'),
       h('div.seg', tab('join', 'Unirme con un código'), tab('create', 'Crear una sala nueva')),
       h('label.field', 'Nombre de la sala', nameIn),
-      mode === 'join' && h('label.field', 'Invitación o código de sala', codeIn),
+      mode === 'join' && h('label.field', 'Código de sala', codeIn),
       mode === 'create' && !created && h('p.muted', 'Se genera un código nuevo. Quien lo tenga podrá entrar: pásaselo solo a quien quieras. En la sala nadie manda: todo lo importante se vota entre todos.'),
       mode === 'create' && created && h('div.field', h('div.label', 'Código de la sala nueva'),
         h('div.code-box', h('code', created), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(created).then(() => toast('Código copiado', 'ok')) }, 'Copiar')),
@@ -272,11 +272,11 @@ export async function openInvite() {
   const step = (n, title, text) => h('div.step', h('div.step-n', String(n)), h('div', h('b', title), h('p', text)))
   el.append(h('div.modal',
     h('div.modal-body', h('h2', 'Invitar a un amigo'),
-      h('p.muted', 'No hay cuentas: tu amigo solo necesita la aplicación y tu invitación.'),
+      h('p.muted', 'No hay cuentas: tu amigo solo necesita la aplicación y el código de la sala.'),
       step(1, 'Pásale la aplicación', 'Que la descargue de la página del proyecto (instalador de Windows o AppImage de Linux). Se actualiza sola.'),
       state.releasesUrl && h('div.code-box', h('code', state.releasesUrl), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(state.releasesUrl).then(() => toast('Enlace de descarga copiado', 'ok')) }, 'Copiar')),
-      step(2, 'Pásale tu invitación', 'Es personal y de un solo uso: quien entre con ella queda como miembro de la sala (votará pasado un día). Sin invitación entra como visitante: puede chatear, pero no votar hasta que un miembro lo dé de alta. Cada vez que se gasta, aquí aparece otra nueva.'),
-      h('div.code-box', h('code', info.code || '—'), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Invitación copiada', 'ok')) }, 'Copiar')),
+      step(2, 'Pásale el código de sala', 'Al abrirla por primera vez le pide el código: que lo pegue y listo. Al entrar, los miembros votan su admisión (hace falta más de la mitad); hasta entonces puede leer y escribir, pero no votar.'),
+      h('div.code-box', h('code', info.code || '—'), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Código de sala copiado', 'ok')) }, 'Copiar')),
       step(3, 'Misma versión para todos', `Estás usando la ${d.version ? 'versión ' + d.version : 'versión actual'}. La aplicación solo funciona con la última versión publicada: si alguien no te ve, que la actualice.`)),
     h('div.modal-foot', h('button.btn.brand', { onclick: close }, 'Entendido'))))
 }
@@ -609,7 +609,7 @@ export function openSettings(voice, startTab = 'account') {
       let shown = false
       const code = h('code', '•'.repeat(32))
       const toggle = h('button.btn.secondary.small', { onclick: () => { shown = !shown; code.textContent = shown ? info.code : '•'.repeat(32); toggle.textContent = shown ? 'Ocultar' : 'Mostrar' } }, 'Mostrar')
-      const copy = h('button.btn.brand.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Invitación copiada: sirve para una persona', 'ok')) }, 'Copiar')
+      const copy = h('button.btn.brand.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Código de sala copiado', 'ok')) }, 'Copiar')
       const nameIn = h('input.text', { value: me.name, maxLength: 32, spellcheck: false })
       const save = h('button.btn.brand', { onclick: async () => { const n = nameIn.value.trim(); if (n) { await window.humble.roomsRename(me.id, n).catch(roomError); toast('Nombre guardado', 'ok') } } }, 'Guardar')
       box.replaceChildren(...[
@@ -617,9 +617,9 @@ export function openSettings(voice, startTab = 'account') {
         h('p.muted', 'La sala es el grupo de amigos al que te conectas. Quien tenga el código puede entrar. Puedes estar en varias a la vez: cámbiate de una a otra desde la barra de la izquierda.'),
         !info.envKey && h('label.field', 'Nombre de esta sala (solo lo ves tú)', h('div.row', nameIn, save)),
         h('div.field', h('div.label', 'Huella de la sala'), h('div.fp', info.fingerprint), h('p.muted', 'Si tus amigos ven la misma huella, estáis en la misma sala.')),
-        h('div.field', h('div.label', 'Tu invitación personal'), h('div.code-box', code, toggle, copy), h('p.muted', 'Es de un solo uso: quien entre con ella será miembro. Cuando se gasta se genera otra. Sin invitación solo se entra como visitante.')),
+        h('div.field', h('div.label', 'Código de sala'), h('div.code-box', code, toggle, copy), h('p.muted', 'Quien lo tenga puede pedir entrar, pero solo entra si los miembros lo aprueban por votación. Cambia solo cuando se echa a alguien.')),
         h('div.field', h('div.row', h('button.btn.secondary', { onclick: () => openGov() }, 'Votaciones de la sala…')),
-          h('p.muted', 'En la sala nadie manda: callar, silenciar o echar a alguien lo decide la mayoría. Puedes elegir un representante que vote por ti cuando no estés.')),
+          h('p.muted', 'En la sala nadie manda: admitir, callar, silenciar o echar a alguien lo decide la mayoría. Puedes elegir un representante que vote por ti cuando no estés conectado.')),
         info.envKey && h('p.muted', 'La sala está fijada por la variable HUMBLECHAT_KEY y no se puede cambiar desde aquí.'),
         !info.envKey && h('div.field', h('div.row', h('button.btn.secondary', { onclick: () => openRoomModal() }, 'Añadir otra sala…'), h('button.btn.secondary', { onclick: () => leaveRoomFlow(me) }, 'Salir de esta sala…')),
           h('p.muted', 'Si alguien ya no debe estar, se vota (pulsa su nombre → «Proponer una sanción»): al echarlo la llave de la sala cambia sola y él se queda fuera. El historial de cada sala se guarda solo en tu equipo.'))

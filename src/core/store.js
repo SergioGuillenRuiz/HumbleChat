@@ -6,7 +6,7 @@
 // Tipos de evento:  msg (mensaje, opcionalmente respuesta) · del (borrar uno propio) · edit (editar uno propio)
 //                   react (poner/quitar una reacción) · prof (nombre y avatar) · chan (crear/renombrar/borrar un canal)
 //                   pin (fijar/desfijar) · emb (vista previa de un enlace) · dm (mensaje directo cifrado)
-//                   gov (gobierno de la sala: constitución, invitaciones, votaciones, representantes; ver gov.js)
+//                   gov (gobierno de la sala: constitución, peticiones de entrada, votaciones, representantes; ver gov.js)
 const fs = require('fs')
 const path = require('path')
 const { CHANNELS, LIMITS } = require('./constants')

@@ -19,7 +19,7 @@ function canon(ev) {
   else if (ev.t === 'pin') base.push(ev.x, ev.on ? 1 : 0)
   else if (ev.t === 'emb') base.push(ev.x, ev.url, ev.title, ev.desc, ev.site)
   else if (ev.t === 'dm') base.push(ev.to, ev.box)
-  else if (ev.t === 'gov') base.push(ev.k, ev.w ?? null, ev.nonce ?? null, ev.s ?? null, ev.d ?? 0, ev.x ?? null, ev.p ?? null, ev.y === undefined ? null : ev.y, ev.ms ?? null, ev.box ?? null)
+  else if (ev.t === 'gov') base.push(ev.k, ev.w ?? null, ev.s ?? null, ev.d ?? 0, ev.x ?? null, ev.p ?? null, ev.y === undefined ? null : ev.y, ev.ms ?? null, ev.box ?? null, ev.f ?? null)
   return Buffer.from(JSON.stringify(base))
 }
 

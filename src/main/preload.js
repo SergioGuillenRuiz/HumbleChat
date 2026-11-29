@@ -56,7 +56,6 @@ contextBridge.exposeInMainWorld('humble', {
   govPropose: call('gov:propose'),
   govVote: call('gov:vote'),
   govDelegate: call('gov:delegate'),
-  govVouch: call('gov:vouch'),
   govDigest: call('gov:digest'),
   govSeen: call('gov:seen'),
   setSettings: call('settings:set'),

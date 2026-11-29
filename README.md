@@ -5,7 +5,7 @@ Chat de texto, voz y vídeo para un grupo de amigos. Sin cuentas, sin contraseñ
 ## Qué puedes hacer
 
 - **Varias salas a la vez**, cada una con sus amigos y su propio historial. Pasas de una a otra desde la barra de la izquierda y en las que no miras te llegan los avisos de mensajes sin leer.
-- **Sin administradores: se decide votando.** Todos tienen el mismo rango. Callar, silenciar o echar a alguien lo aprueba la mayoría de los votantes, y quien no está conectado puede dejar su voto a un representante. Ver [Votaciones](#votaciones-nadie-manda).
+- **Sin administradores: se decide votando.** Todos tienen el mismo rango. Admitir a quien llega, callar, silenciar o echar a alguien lo aprueba la mayoría de los miembros, y quien no está conectado puede tener un representante que vote por él. Ver [Votaciones](#votaciones-nadie-manda).
 - **Canales de texto y de voz** que se crean, renombran y borran. Formato (negrita, cursiva, código), respuestas, ediciones, reacciones, menciones, mensajes fijados, búsqueda y vistas previas de enlaces.
 - **Mensajes directos cifrados**, archivos de hasta 64 MB y avatares.
 - **Voz, cámara y pantalla compartida** en buena calidad, con supresión de ruido, umbral de sensibilidad y pulsar para hablar con tecla global.
@@ -30,8 +30,8 @@ En Windows, la primera vez puede salir un aviso de SmartScreen porque el program
 ### Primer arranque
 
 1. **Si eres el primero del grupo**: elige «Crear una sala nueva», copia el código que aparece y pásaselo a tus amigos. Las votaciones se activan solas.
-2. **Si te invitan**: pega la invitación que te han pasado y pulsa «Entrar». Solo hace falta la primera vez.
-3. Cada miembro tiene su **invitación personal** en el menú de la sala, «Invitar a amigos» (también da el enlace de descarga). Sirve para una persona: quien entra con ella es miembro y, pasado un día, vota. Quien entra sin ella (solo con el código de sala) entra de visitante: chatea, pero no vota hasta que un miembro lo da de alta.
+2. **Si te invitan**: pega el código de sala que te han pasado y pulsa «Entrar». Solo hace falta la primera vez. Pides entrar sin hacer nada más: los miembros votan tu admisión y, mientras tanto, puedes leer y escribir (pero no votar).
+3. Cualquier miembro puede volver a ver el código en el menú de la sala, «Invitar a amigos», que también te da el enlace de descarga para pasárselo a otros. El código cambia solo cuando se echa a alguien.
 
 ### Actualizaciones
 
@@ -41,11 +41,11 @@ Para saberlo solo consulta la lista pública de versiones del proyecto; no enví
 
 ## Cómo se usa
 
-- **Salas**: la barra de la izquierda tiene una por sala. Pulsa el «+» para unirte con una invitación o crear una nueva. Con el botón derecho sobre una sala puedes copiar tu invitación, renombrarla (el nombre solo lo ves tú) o salir de ella, con la opción de borrar su historial de tu equipo.
+- **Salas**: la barra de la izquierda tiene una por sala. Pulsa el «+» para unirte con un código o crear una nueva. Con el botón derecho sobre una sala puedes copiar su código, renombrarla (el nombre solo lo ves tú) o salir de ella, con la opción de borrar su historial de tu equipo.
 - **Texto y voz**: elige un canal con `#` para escribir o uno con altavoz para hablar. Abajo a la izquierda están el micrófono, los auriculares y los ajustes; durante una llamada, también la cámara, la pantalla y colgar. Si cambias de sala estando en una llamada, te pregunta antes, porque saldrás de ella.
 - **Música**: en una llamada, el botón de la nota (junto a compartir pantalla) abre «Escuchar juntos». Escribe el nombre de una canción (salen resultados para elegir) o pega el enlace de un vídeo o de una lista de reproducción, y se añade a la cola; cualquiera de la llamada puede añadir, pausar, saltar o quitar canciones. A quien llega se le avisa de que hay música, pero solo la oye si pulsa «Escuchar juntos». Ensordecerte la silencia.
 - **Utilidades**: el botón del dado (o la llave en la cabecera del canal de voz) abre ruleta, equipos, cara o cruz, dado y orden aleatorio. La ruleta y los equipos traen ya a las personas de la llamada; puedes quitar a alguien o añadir opciones.
-- **Votaciones**: el botón «Votaciones» sobre la lista de miembros (con un aviso amarillo cuando algo espera tu voto) abre las votaciones abiertas, las recientes y tu representante. Para proponer algo contra alguien, pulsa su nombre y «Proponer una sanción…». Al volver tras una ausencia, un resumen te cuenta lo que se decidió.
+- **Votaciones**: el botón «Votaciones» sobre la lista de miembros (con un aviso amarillo cuando algo espera tu voto) abre quién quiere entrar, las votaciones abiertas, las recientes y tu representante. Para proponer algo contra alguien, pulsa su nombre y «Proponer una sanción…». Al volver tras una ausencia, un resumen te cuenta lo que se decidió.
 - **En privado**: pulsa el nombre de un amigo y «Enviar mensaje».
 - **Si algo falla**: Ajustes, Diagnóstico muestra el estado de la red y de la llamada, y cómo se está conectando cada amigo. Es lo que hay que enseñar para que te ayuden.
 
@@ -68,13 +68,13 @@ La mayoría de los chats funcionan con un **servidor central**: tus mensajes, tu
 
 ### Votaciones: nadie manda
 
-Todos los miembros tienen el mismo rango y nadie puede callar, silenciar o echar a nadie por su cuenta. Hay cinco cosas que se votan: **callar** (no puede escribir; 10 min, 1 h, 24 h, 7 días o hasta que se levante), **silenciar** (no puede hablar en las llamadas), **echar**, **levantar** una sanción y **renovar la llave** de la sala.
+Todos los miembros tienen el mismo rango y nadie puede admitir, callar, silenciar o echar a nadie por su cuenta. Se votan seis cosas: **admitir** a quien llega, **callar** (no puede escribir; 10 min, 1 h, 24 h, 7 días o hasta que se levante), **silenciar** (no puede hablar en las llamadas), **echar**, **levantar** una sanción y **renovar la llave** de la sala.
 
-- **Mayoría.** Gana si vota a favor más de la mitad de los votantes, sin contar a la persona afectada. Quien propone cuenta como un «sí». La decisión vale en cuanto se alcanza esa mayoría; si en 7 días no se alcanza, caduca. Cada persona puede tener tres votaciones abiertas a la vez.
-- **Representante.** Eliges a otro votante y, si tú no has votado, su voto cuenta también como el tuyo (si votas tú, manda el tuyo). Puede ser el representante de otro, pero no en círculo, y se cambia o se quita cuando quieras. Si tu representante es echado, vuelves a votar tú. Al volver tras una ausencia, un resumen («Mientras no estabas») te cuenta lo decidido y cómo contó tu voto.
-- **Entrar.** La invitación personal es de un solo uso y da la entrada como miembro; el primer día es de prueba (no se vota). Quien entra con el código de sala a secas es visitante: puede chatear y llamar, pero no vota ni propone; cualquier miembro lo da de alta con un botón. Así, una llave filtrada no basta para influir en las votaciones.
+- **Mayoría.** Gana si vota a favor más de la mitad de los miembros, sin contar a la persona afectada. Quien propone cuenta como un «sí» (quien pide entrar, no). La decisión vale en cuanto se alcanza esa mayoría; si en 7 días no se alcanza, caduca. Cada persona puede tener tres votaciones abiertas a la vez.
+- **Entrar.** Quien llega con el código de la sala pide entrar solo y los miembros lo votan; mientras tanto puede leer y escribir, pero no votar ni proponer. Así nadie puede colar gente: cada nuevo miembro necesita a más de la mitad de los que ya están, aunque la persona que pasó el código (o una llave filtrada) lo intente en bucle.
+- **Representante.** Eliges a otro miembro y, **solo mientras no estés conectado** (tras un minuto sin conexión, para que un corte breve no cuente), su voto cuenta también por ti. Con tu aplicación abierta esa opción no existe: votas tú. Si vuelves y la votación sigue abierta, tu voto directo manda; si ya se cerró, es firme. No hay cadenas: tu representante no puede pasar tu voto a otro. Lo cambias o quitas cuando quieras y, al volver, «Mientras no estabas» te cuenta qué se decidió y cómo contó tu voto.
 - **Echar y renovar la llave.** Al aprobarse, la llave de la sala cambia sola: cada miembro que se queda recibe la nueva, sellada para él, y quien no esté conectado la recibe al volver (la antigua se sigue aceptando 30 días solo para eso). El historial no se pierde, porque cada mensaje va firmado por su autor, no por la llave. Quien fue echado no puede volver, aunque conserve la llave.
-- **Límites.** Callar lo cumplen las aplicaciones (una modificada podría saltárselo, pero el resto no verá sus mensajes). Quien pasa más de 30 días fuera, o más de cuatro cambios de llave, necesita una invitación nueva. Se da por hecho que los miembros son gente de confianza: pueden dar de alta a visitantes.
+- **Límites.** Callar y que el representante solo vote por los ausentes los cumplen las aplicaciones: no se puede demostrar a distancia que alguien está desconectado, así que una aplicación modificada podría saltárselo (el resto no vería los mensajes de un callado). Quien llega nuevo se fía de la primera lista de miembros que recibe. Quien pasa más de 30 días fuera, más de cuatro cambios de llave, o esperaba entrar cuando se cambió la llave, necesita el código nuevo.
 
 ### En qué se diferencia de un chat con servidor
 
@@ -87,12 +87,12 @@ Todos los miembros tienen el mismo rango y nadie puede callar, silenciar o echar
 | **Coste** | Planes de pago para archivos grandes o más calidad | Gratis, sin límites que dependan de un plan |
 | **Cuando estás desconectado** | El servidor guarda lo que te pierdes | Lo recibes al coincidir con un amigo que lo tenga |
 | **Tamaño** | Comunidades de miles de personas | Grupos de amigos: pensado para unas 6 personas en una llamada |
-| **Permisos y moderación** | Roles, expulsiones, administradores | Sin administradores: todo se vota entre los miembros (mayoría), con representantes opcionales |
+| **Permisos y moderación** | Roles, expulsiones, administradores | Sin administradores: todo se vota entre los miembros (mayoría), también quién entra, con representantes para los ausentes |
 
 Lo que se cede a cambio de no depender de nadie, dicho claro:
 
 - Si nadie de la sala está conectado, no hay forma de recibir lo que se escribió mientras tanto.
-- Echar a alguien se vota y cambia la llave de la sala, pero esa persona se queda con lo que ya había recibido: no se puede «des-enviar». Una sala sin al menos dos votantes además del afectado no puede sancionar a nadie.
+- Echar a alguien se vota y cambia la llave de la sala, pero esa persona se queda con lo que ya había recibido: no se puede «des-enviar». Una sala sin al menos dos miembros además del afectado no puede sancionar a nadie (entrar sí se puede votar con uno solo).
 - Los mensajes directos ocultan su contenido, no su existencia: el resto de la sala puede ver que dos personas se escriben y cuándo.
 - El historial se guarda **sin cifrar** en el disco de cada equipo: quien tenga acceso a tu ordenador puede leerlo.
 - El audio del sistema al compartir pantalla solo existe en Windows y puede incluir las voces de la llamada. En Wayland la tecla global de pulsar para hablar puede no funcionar.

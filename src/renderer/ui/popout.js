@@ -5,17 +5,18 @@ import { state, member, channel, bus } from '../state.js'
 import { voice } from '../voice.js'
 import { openSettings } from './overlays.js'
 import { openDm } from './sidebar.js'
-import { isGoverned, myRole, openProposeModal, vouch } from './gov.js'
+import { isGoverned, myRole, openProposeModal, openGov } from './gov.js'
 
-/** Sanciones y altas: solo por votación, nadie las impone solo. */
+/** Sanciones y entradas: solo por votación, nadie las impone solo. */
 function govActions(m) {
   const closeCard = () => document.querySelector('.profile-card')?.remove()
-  if (!isGoverned() || !['votante', 'prueba'].includes(myRole())) return null
+  if (!isGoverned() || myRole() !== 'miembro') return null
   const role = m.gov?.role
-  if (role === 'visitante') return h('button.btn.secondary.wide', { onclick: () => { closeCard(); vouch(m.id) } }, 'Dar de alta como miembro')
-  if (role !== 'votante' && role !== 'prueba') return null
-  if (myRole() !== 'votante') return null
-  return h('button.btn.secondary.wide', { onclick: () => { closeCard(); openProposeModal(m.id) } }, 'Proponer una sanción…')
+  if (role !== 'miembro' && role !== 'pendiente') return null
+  return [
+    role === 'pendiente' && h('button.btn.secondary.wide', { onclick: () => { closeCard(); openGov() } }, 'Votar su entrada'),
+    h('button.btn.secondary.wide', { onclick: () => { closeCard(); openProposeModal(m.id) } }, 'Proponer una sanción…')
+  ]
 }
 
 export function openProfile(anchor, id) {

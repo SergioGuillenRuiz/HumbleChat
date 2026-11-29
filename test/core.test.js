@@ -8,7 +8,7 @@ const crypto = require('crypto')
 const Hyperswarm = require('hyperswarm')
 const createTestnet = require('hyperdht/testnet')
 const { ChatNode } = require('../src/core/node')
-const { topicOf, generateKey, formatCode, parseCode, formatInvite, parseInvite, fingerprint } = require('../src/core/groupkey')
+const { topicOf, generateKey, formatCode, parseCode, fingerprint } = require('../src/core/groupkey')
 const { encodeJSON, Decoder } = require('../src/core/frames')
 const { Store } = require('../src/core/store')
 const { sign } = require('../src/core/sign')
@@ -420,20 +420,6 @@ test('código de sala: formato legible, parseo tolerante y huella estable', () =
   assert.equal(fingerprint(key), fingerprint(key))
   assert.notEqual(fingerprint(key), fingerprint(generateKey()))
   assert.match(fingerprint(key), /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/)
-})
-
-test('invitación personal: llave + nonce + huella; el código de sala a secas sigue valiendo (de visitante)', () => {
-  const key = generateKey()
-  const nonce = 'a1b2c3d4e5f60718'
-  const anchor = '0123456789abcdef'
-  const inv = formatInvite(key, nonce, anchor)
-  assert.equal(inv.split('-').length, 12)
-  assert.deepEqual(parseInvite(inv), { key, nonce, anchor })
-  assert.deepEqual(parseInvite('  ' + inv.toUpperCase().replace(/-/g, ' ') + '\n'), { key, nonce, anchor }, 'tolerante con mayúsculas y espacios')
-  assert.deepEqual(parseInvite(formatCode(key)), { key, nonce: null, anchor: null }, 'el código a secas no trae invitación')
-  assert.equal(parseInvite(inv.slice(0, -2)), null, 'incompleta')
-  assert.equal(parseInvite('esto no es una invitación'), null)
-  assert.equal(formatInvite(key, 'no', anchor), formatCode(key), 'sin un nonce válido se queda en el código de sala')
 })
 
 test('comprobación de NAT: cono, simétrico y UDP bloqueado', async () => {
