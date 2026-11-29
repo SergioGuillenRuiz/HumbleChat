@@ -8,6 +8,13 @@ const { _electron } = require('playwright')
 const createTestnet = require('hyperdht/testnet')
 
 const ROOT = path.join(__dirname, '..')
+const { Vault } = require('../src/core/vault')
+// Clave del cifrado en reposo para las pruebas (HUMBLECHAT_VAULT_KEY): así las pruebas pueden descifrar lo que escribe la app.
+// `launch(…, { realVault: true })` usa el llavero de verdad, como un usuario.
+const TEST_VAULT_KEY = crypto.randomBytes(32).toString('hex')
+const vault = new Vault(TEST_VAULT_KEY)
+/** rooms.json de un perfil, descifrado (con la clave de pruebas). */
+const readRooms = (profile) => JSON.parse(vault.openFile(fs.readFileSync(path.join(profile, 'rooms.json')), 'rooms').toString('utf8'))
 const electronPath = process.env.HC_EXE || require('electron') // HC_EXE: probar la app ya empaquetada
 const packaged = !!process.env.HC_EXE
 
@@ -17,7 +24,7 @@ async function startNet() {
   return { testnet, bootstrap: `${b.host}:${b.port}`, key: crypto.randomBytes(32).toString('hex') }
 }
 
-async function launch(net, name, { fakeMedia = true, size = [1280, 800], profile = null, env: extraEnv = {}, noKey = false, ready = '.sb-header' } = {}) {
+async function launch(net, name, { fakeMedia = true, size = [1280, 800], profile = null, env: extraEnv = {}, noKey = false, ready = '.sb-header', realVault = false } = {}) {
   if (!profile) {
     profile = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-'))
     fs.mkdirSync(path.join(profile, 'data'), { recursive: true })
@@ -30,6 +37,7 @@ async function launch(net, name, { fakeMedia = true, size = [1280, 800], profile
     ...(net.bootstrap ? { HUMBLECHAT_BOOTSTRAP: net.bootstrap } : {}),
     ...(packaged || noKey ? {} : { HUMBLECHAT_KEY: net.key }), // empaquetada: usa la group.key incluida
     ...(noKey ? { HUMBLECHAT_NO_AUTOKEY: '1' } : {}),
+    ...(realVault ? {} : { HUMBLECHAT_VAULT_KEY: TEST_VAULT_KEY }),
     HUMBLECHAT_NO_SANDBOX: '1',
     HUMBLECHAT_NET_DEBUG: '1', // expone el estado interno de la red a volcarDiagnostico
     HUMBLECHAT_NO_UPDATE_GATE: '1', // las pruebas no dependen de GitHub; test/gate.js lo activa a propósito
@@ -101,4 +109,4 @@ async function capturarFallo(etiqueta) {
   await Promise.race([trabajo, sleep(30000)])
 }
 
-module.exports = { startNet, launch, sleep, waitFor, volcarDiagnostico, capturarFallo, ROOT }
+module.exports = { startNet, launch, sleep, waitFor, volcarDiagnostico, capturarFallo, ROOT, vault, readRooms }

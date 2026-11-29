@@ -167,8 +167,8 @@ test('archivos: cualquier tipo, las imágenes pequeñas se bajan solas y el rest
   await new Promise((r) => setTimeout(r, 1500))
   assert.ok(!b.blobs.has(att.h), 'el PDF no se descarga hasta que alguien lo pide')
   assert.equal(b.blobProgress(att.h).done, false)
-  const p = await b.whenBlob(att.h, 20000)
-  assert.ok(fs.readFileSync(p).equals(file))
+  await b.whenBlob(att.h, 20000)
+  assert.ok(b.blobs.read(att.h).equals(file))
   assert.equal(b.blobProgress(att.h).done, true)
   // un tercero que llega tarde no baja el archivo, pero sí la imagen
   const c = await spawn(a.groupKey)
