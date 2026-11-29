@@ -1,6 +1,6 @@
 'use strict'
-// Gobierno de la sala con nodos reales sobre una DHT local: constitución, invitaciones, votar, callar, delegar, expulsar,
-// cambio de llave y que quien estuvo ausente la reciba al volver.
+// Gobierno de la sala con nodos reales sobre una DHT local: constitución, entrar por votación, callar, representantes (solo por
+// quien está ausente), expulsar, cambio de llave y que quien estuvo ausente la reciba al volver.
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
@@ -22,7 +22,7 @@ async function waitFor(fn, ms = 20000, what = 'condición') {
 }
 let testnet
 const nodes = []
-const GOV = { cfg: { PROBATION_MS: 0, TURN_MS: 400 }, tickMs: 300, constituteMs: 600 }
+const GOV = { cfg: { TURN_MS: 400 }, tickMs: 300, constituteMs: 600, offlineMs: 1500 }
 async function spawn(key, o = {}) {
   const dir = o.dir || tmp()
   const { dir: _d, ...rest } = o
@@ -35,20 +35,28 @@ async function spawn(key, o = {}) {
 const texts = (n, ch = 'general') => n.history(ch, { limit: 100 }).map((e) => e.text)
 const role = (n) => n.govView().me.role
 const connected = (...ns) => ns.every((n) => ns.filter((m) => m !== n).every((m) => n.peers.has(m.id)))
+const entryOf = (n, who) => n.govView().proposals.find((p) => p.s === 'admitir' && p.w === who.id)
 
-/** Fundador + invitados, todos votantes y conectados entre sí. */
+/** Los miembros `out` votan a favor de admitir a `n` (los que hagan falta: tras aprobarse, los demás ya no pueden). */
+async function admitir(out, n) {
+  await waitFor(() => out.every((x) => entryOf(x, n)), 60000, 'llega la petición de entrada a todos') // con la máquina cargada (CI) la DHT local puede tardar
+  const id = entryOf(out[0], n).id
+  for (const m of out) { try { m.vote(id, true) } catch { /* ya aprobada */ } }
+  await waitFor(() => [...out, n].every((x) => role(x) === 'miembro'), 30000, 'queda admitido en todos')
+}
+
+/** Fundador + gente admitida por votación, todos miembros y conectados entre sí. */
 async function sala(cuantos) {
   const K = newKey()
   const a = await spawn(K, { founder: true })
   const out = [a]
   for (let i = 1; i < cuantos; i++) {
-    const inv = a.invite()
-    const n = await spawn(K, { anchor: inv.anchor, joinNonce: inv.nonce })
+    const n = await spawn(K) // llega con el código de la sala y nada más
+    await admitir(out, n)
     out.push(n)
-    await waitFor(() => out.every((x) => x.govView().members.some((m) => m.id === n.id)), 60000, `entra el ${i + 1}º`) // con la máquina cargada (CI) la DHT local puede tardar
   }
   await waitFor(() => connected(...out), 60000, 'malla completa')
-  await waitFor(() => out.every((n) => role(n) === 'votante'), 10000, 'todos votantes')
+  await waitFor(() => out.every((n) => n.govView().members.length === cuantos), 15000, 'todos ven a todos como miembros')
   return { K, nodes: out }
 }
 
@@ -59,35 +67,46 @@ test.after(async () => {
   await testnet.destroy()
 })
 
-test('una sala nueva se constituye sola, y quien entra con una invitación queda de miembro sin que nadie haga nada más', async () => {
-  const { nodes: [a, b, c] } = await sala(3)
+test('una sala nueva se constituye sola; quien llega con el código pide entrar solo y entra cuando la mayoría de los miembros lo vota', async () => {
+  const { K, nodes: [a, b, c] } = await sala(3)
   for (const n of [a, b, c]) {
     const v = n.govView()
     assert.equal(v.governed, true)
     assert.equal(v.members.length, 3)
-    assert.equal(v.anchor, a.govView().anchor)
+    assert.equal(v.voters, 3)
   }
-  // la invitación es de un solo uso: una segunda persona con la misma queda de visitante
-  const inv = a.invite()
-  const d = await spawn(a.groupKey, { anchor: inv.anchor, joinNonce: inv.nonce })
-  await waitFor(() => d.govView().me.role === 'votante', 25000, 'D entra')
-  assert.notEqual(a.invite().nonce, inv.nonce, 'tras usarse, la siguiente invitación es otra')
-  const e = await spawn(a.groupKey, { anchor: inv.anchor, joinNonce: inv.nonce }) // la misma otra vez
-  await waitFor(() => e.govView().governed && a.peers.has(e.id), 25000, 'E conectado')
-  await new Promise((r) => setTimeout(r, 1500))
-  assert.equal(role(e), 'visitante')
+  // un cuarto llega con el código: no entra solo, pide entrar y puede chatear mientras tanto
+  const d = await spawn(K)
+  await waitFor(() => [a, b, c].every((n) => entryOf(n, d)), 30000, 'la petición llega a los miembros')
+  assert.equal(role(d), 'pendiente')
+  const p = entryOf(a, d)
+  assert.deepEqual([p.need, p.total, p.yes, p.canVote], [2, 3, 0, true], 'más de la mitad de 3 miembros; quien pide entrar no cuenta a favor')
+  assert.throws(() => d.propose({ s: 'callar', w: a.id, d: 3600000 }), /Solo pueden proponer/)
+  assert.throws(() => d.vote(p.id, true), /no puedes votar/, 'ni vota en su propia admisión')
+  d.send('general', 'hola, acabo de llegar')
+  await waitFor(() => texts(a).includes('hola, acabo de llegar'), 10000, 'se le oye')
+  a.vote(p.id, true)
+  await new Promise((r) => setTimeout(r, 1200))
+  assert.equal(role(d), 'pendiente', 'uno de tres no es más de la mitad')
+  b.vote(p.id, true)
+  await waitFor(() => [a, b, c, d].every((n) => n.govView().members.length === 4), 20000, 'entra en todos')
+  assert.equal(role(d), 'miembro')
+  assert.equal(d.govView().proposals.find((x) => x.id === p.id).status, 'approved')
+  // y ya es uno más: propone con normalidad
+  assert.doesNotThrow(() => d.propose({ s: 'callar', w: a.id, d: 3600000 }))
 })
 
 test('callar: se vota, hace falta más de la mitad, y los mensajes del callado dejan de verse (también para él lo que escribe)', async () => {
   const { nodes: [a, b, c, d] } = await sala(4)
   d.send('general', 'mensaje de D antes')
   await waitFor(() => texts(a).includes('mensaje de D antes'), 10000, 'llega el primero')
-  a.propose({ s: 'callar', w: d.id, d: 3600000 }) // votantes sin D: A B C → hacen falta 2; A ya cuenta
-  await waitFor(() => [b, c].every((n) => n.govView().proposals.length === 1), 10000, 'la propuesta llega')
-  assert.equal(a.govView().proposals[0].status, 'open', 'uno solo no basta')
-  assert.throws(() => d.vote(a.govView().proposals[0].id, true), /no puedes votar/, 'el afectado no vota')
-  b.vote(b.govView().proposals[0].id, true)
-  await waitFor(() => [a, b, c, d].every((n) => n.govView().proposals[0].status === 'approved'), 10000, 'aprobada en todos')
+  a.propose({ s: 'callar', w: d.id, d: 3600000 }) // miembros sin D: A B C → hacen falta 2; A ya cuenta
+  await waitFor(() => [b, c].every((n) => n.govView().proposals.some((p) => p.s === 'callar')), 10000, 'la propuesta llega')
+  const prop = (n) => n.govView().proposals.find((p) => p.s === 'callar')
+  assert.equal(prop(a).status, 'open', 'uno solo no basta')
+  assert.throws(() => d.vote(prop(a).id, true), /no puedes votar/, 'el afectado no vota')
+  b.vote(prop(b).id, true)
+  await waitFor(() => [a, b, c, d].every((n) => prop(n).status === 'approved'), 10000, 'aprobada en todos')
   assert.ok(d.govView().members.find((m) => m.id === d.id).muted, 'D sabe que está callado')
   d.send('general', 'mensaje de D callado')
   c.send('general', 'mensaje de C normal')
@@ -99,24 +118,67 @@ test('callar: se vota, hace falta más de la mitad, y los mensajes del callado d
   }
 })
 
-test('representantes: el voto va con quien lo representa y uno directo manda', async () => {
+test('representantes: solo votan por quien está ausente; con la persona conectada no existe esa opción, y un voto directo manda', async () => {
   const { nodes: [a, b, c, d, e] } = await sala(5)
+  const cDir = c.testDir
   c.delegate(b.id)
   d.delegate(b.id)
   await waitFor(() => a.govView().members.filter((m) => m.delegate === b.id).length === 2, 10000, 'se saben los representantes')
-  a.propose({ s: 'silenciar', w: e.id, d: 0 }) // votantes sin E: A B C D → hacen falta 3
-  await waitFor(() => c.govView().proposals.length === 1, 10000, 'llega')
-  const id = a.govView().proposals[0].id
-  assert.equal(a.govView().proposals[0].yes, 1)
-  b.vote(id, true) // A + B + C (por B) + D (por B) = 4
-  await waitFor(() => [a, b, c, d, e].every((n) => n.govView().proposals[0].status === 'approved'), 10000, 'aprobada')
-  const miC = c.govView().proposals[0].mine
-  assert.deepEqual([miC.how, miC.via, miC.y], ['delegated', b.id, true])
-  assert.equal(b.govView().proposals[0].mine.how, 'direct')
+  assert.deepEqual(b.govView().me.represents.sort(), [c.id, d.id].sort(), 'B sabe a quién representa')
+  a.propose({ s: 'silenciar', w: e.id, d: 0 }) // miembros sin E: A B C D → hacen falta 3
+  await waitFor(() => [b, c, d].every((n) => n.govView().proposals.some((p) => p.s === 'silenciar')), 10000, 'llega')
+  const prop = (n) => n.govView().proposals.find((p) => p.s === 'silenciar')
+  const id = prop(a).id
+  // C y D están conectados: el voto de B cuenta solo por B, aunque lo hayan elegido
+  b.vote(id, true)
+  await waitFor(() => prop(a).yes === 2, 10000, 'llega el voto de B')
+  await new Promise((r) => setTimeout(r, 2500)) // más que el tiempo sin conexión exigido: aun así nadie está ausente
+  assert.equal(prop(a).yes, 2)
+  assert.equal(prop(a).status, 'open', 'A + B: el representante no vota por quien está conectado')
+  assert.deepEqual(prop(b).covers, [])
+  assert.equal(prop(c).mine.how, 'none')
+  assert.equal(prop(d).mine.how, 'none')
+  // C se desconecta: pasado el tiempo sin conexión, el voto de B cuenta también por él y se aprueba sin esperarle
+  await c.stop()
+  await waitFor(() => ['approved'].includes(prop(a).status), 25000, 'B vota también por C, que se ha ido')
+  assert.deepEqual(prop(b).covers, [c.id])
+  assert.equal(prop(d).mine.how, 'none', 'D sigue conectado: nadie votó por él')
+  // al volver, C ve que su representante votó por él mientras no estaba
+  const c2 = await spawn(a.groupKey, { dir: cDir })
+  await waitFor(() => c2.govView().proposals.some((p) => p.id === id && p.status === 'approved'), 30000, 'C se pone al día')
+  const mine = c2.govView().proposals.find((p) => p.id === id).mine
+  assert.deepEqual([mine.how, mine.via, mine.y], ['delegated', b.id, true])
+  assert.ok(c2.govDigest().some((i) => i.k === 'decision' && i.id === id && i.mine.how === 'delegated'))
   // cambiar o quitar el representante vale en cualquier momento
-  c.delegate(null)
-  await waitFor(() => a.govView().members.find((m) => m.id === c.id).delegate === null, 10000, 'C quita su representante')
-  assert.throws(() => c.delegate(c.id), /no puede ser tu representante/)
+  c2.delegate(null)
+  await waitFor(() => a.govView().members.find((m) => m.id === c2.id).delegate === null, 15000, 'C quita su representante')
+  assert.throws(() => c2.delegate(c2.id), /no puede ser tu representante/)
+})
+
+test('representantes: el voto directo de quien vuelve gana al de su representante mientras la votación siga abierta', async () => {
+  const { nodes: [a, b, c, d, e, f] } = await sala(6)
+  const cDir = c.testDir
+  c.delegate(b.id)
+  await waitFor(() => a.govView().members.find((m) => m.id === c.id).delegate === b.id, 10000, 'se sabe')
+  await c.stop()
+  await waitFor(() => !a.peers.has(c.id) && !b.peers.has(c.id), 15000, 'se nota que C se fue')
+  a.propose({ s: 'callar', w: f.id, d: 3600000 }) // miembros sin F: A B C D E → hacen falta 3
+  await waitFor(() => b.govView().proposals.some((p) => p.s === 'callar'), 10000, 'llega')
+  const prop = (n) => n.govView().proposals.find((p) => p.s === 'callar')
+  b.vote(prop(b).id, true) // A + B = 2; C lleva un rato ausente: B vota también por él, y llegan a 3
+  await waitFor(() => prop(a).status === 'approved', 25000, 'se aprueba por el voto de B por C ausente')
+  // otra votación en la que C ya ha vuelto y vota él mismo en contra
+  const c2 = await spawn(a.groupKey, { dir: cDir })
+  await waitFor(() => c2.peers.has(a.id) && c2.peers.has(b.id), 30000, 'C vuelve')
+  d.propose({ s: 'silenciar', w: f.id, d: 0 }) // miembros sin F: A B C D E → hacen falta 3
+  await waitFor(() => c2.govView().proposals.some((p) => p.s === 'silenciar'), 15000, 'llega a C')
+  const s2 = (n) => n.govView().proposals.find((p) => p.s === 'silenciar')
+  c2.vote(s2(c2).id, false) // C está conectado: vota él, y B (su representante) no puede hacerlo por él
+  b.vote(s2(b).id, true)
+  await waitFor(() => s2(a).no === 1 && s2(a).yes === 2, 15000, 'cuentan D (propone) y B a favor, C en contra')
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.deepEqual([s2(a).yes, s2(a).no, s2(a).status], [2, 1, 'open'])
+  assert.ok(e)
 })
 
 test('expulsar: se vota, se corta al expulsado, la llave cambia sola y quien estaba ausente la recibe al volver', async () => {
@@ -125,13 +187,14 @@ test('expulsar: se vota, se corta al expulsado, la llave cambia sola y quien est
   await c.stop() // C se va y no verá la votación
   await waitFor(() => !a.peers.has(c.id), 15000, 'se nota que C se fue')
   assert.equal(a.groupKey, K)
-  a.propose({ s: 'echar', w: e.id }) // votantes sin E: A B C D → 3; C está ausente
-  await waitFor(() => [b, d].every((n) => n.govView().proposals.length === 1), 10000, 'llega')
-  const id = a.govView().proposals[0].id
+  a.propose({ s: 'echar', w: e.id }) // miembros sin E: A B C D → 3; C está ausente
+  await waitFor(() => [b, d].every((n) => n.govView().proposals.some((p) => p.s === 'echar')), 10000, 'llega')
+  const prop = (n) => n.govView().proposals.find((p) => p.s === 'echar')
+  const id = prop(a).id
   b.vote(id, true)
-  assert.equal(a.govView().proposals[0].status, 'open', 'dos de cuatro no es más de la mitad')
+  assert.equal(prop(a).status, 'open', 'dos de cuatro no es más de la mitad')
   d.vote(id, true)
-  await waitFor(() => a.govView().proposals[0].status === 'approved', 10000, 'aprobada')
+  await waitFor(() => prop(a).status === 'approved', 10000, 'aprobada')
   // E queda fuera: sin conexión, sabe que lo expulsaron y la llave de los demás cambia sin que nadie haga nada
   await waitFor(() => !a.peers.has(e.id) && !b.peers.has(e.id) && !d.peers.has(e.id), 15000, 'E desconectado')
   await waitFor(() => e.expelledMe, 15000, 'E se entera')
@@ -143,7 +206,7 @@ test('expulsar: se vota, se corta al expulsado, la llave cambia sola y quien est
   a.send('general', 'tras la expulsión')
   await waitFor(() => texts(d).includes('tras la expulsión'), 10000, 'siguen hablando')
   assert.ok(!texts(e).includes('tras la expulsión'), 'E ya no recibe nada')
-  assert.ok(!a.govView().members.find((m) => m.id === e.id) || a.govView().members.find((m) => m.id === e.id).role === 'expulsado')
+  assert.ok(!a.govView().members.find((m) => m.id === e.id), 'E ya no figura entre los miembros')
   // C vuelve con la llave antigua: la gracia le entrega la nueva y se pone al día
   const c2 = await spawn(K, { dir: cDir })
   assert.equal(c2.groupKey, K)
@@ -154,39 +217,30 @@ test('expulsar: se vota, se corta al expulsado, la llave cambia sola y quien est
   assert.equal(vc.proposals.find((p) => p.id === id).mine.how, 'none', 'C no votó: el aviso al volver se lo cuenta')
   const resumen = c2.govDigest()
   assert.ok(resumen.some((i) => i.k === 'decision' && i.id === id), 'el resumen de lo ocurrido incluye la expulsión')
-  // E intenta volver con la llave antigua: se le cierra
+  assert.equal(role(c2), 'miembro', 'C sigue siendo miembro: no pide entrar otra vez')
+  // E intenta volver con la llave antigua: se le cierra y no vuelve a pedir entrar
   const e2 = await spawn(K, { dir: e.testDir })
   await new Promise((r) => setTimeout(r, 6000))
   assert.equal(e2.peers.size, 0, 'el expulsado no vuelve a entrar')
   assert.equal(e2.groupKey, K)
 })
 
-test('visitantes: entran con la llave pero no votan ni proponen hasta que un miembro los da de alta; renovar la llave los deja fuera', async () => {
+test('quien aún espera entrar no recibe la llave nueva si se renueva: tiene que volver a pedirla', async () => {
   const { K, nodes: [a, b, c] } = await sala(3)
-  const v = await spawn(K) // sin invitación
-  await waitFor(() => a.peers.has(v.id) && v.govView().governed, 25000, 'V conectado')
-  assert.equal(role(v), 'visitante')
-  assert.throws(() => v.propose({ s: 'callar', w: a.id, d: 3600000 }), /Solo pueden proponer/)
-  v.send('general', 'hola, soy un visitante') // puede escribir
-  await waitFor(() => texts(a).includes('hola, soy un visitante'), 10000, 'se le oye')
-  // dar de alta
-  assert.throws(() => v.vouch(c.id), /ya es miembro|Solo los miembros/)
-  b.vouch(v.id)
-  await waitFor(() => role(v) === 'votante' && role(a) === 'votante', 15000, 'V es miembro')
-  // otro visitante, y se renueva la llave sin echar a nadie
-  const w = await spawn(K)
-  await waitFor(() => a.peers.has(w.id), 25000, 'W conectado')
+  const w = await spawn(K) // llega con el código y queda pendiente
+  await waitFor(() => a.peers.has(w.id) && entryOf(a, w), 30000, 'W conectado y pidiendo entrar')
+  assert.equal(role(w), 'pendiente')
   a.propose({ s: 'llave' })
-  await waitFor(() => b.govView().proposals.length === 1, 10000, 'llega')
-  b.vote(b.govView().proposals[0].id, true)
-  assert.equal(a.govView().proposals[0].need, 3, 'votantes: A B C V → hacen falta 3')
-  c.vote(c.govView().proposals[0].id, true)
-  await waitFor(() => [a, b, c, v].every((n) => n.epoch === 1), 30000, 'todos los miembros cambian de llave')
+  await waitFor(() => b.govView().proposals.some((p) => p.s === 'llave'), 10000, 'llega')
+  const prop = (n) => n.govView().proposals.find((p) => p.s === 'llave')
+  assert.equal(prop(a).need, 2, 'miembros: A B C → hacen falta 2')
+  b.vote(prop(b).id, true)
+  await waitFor(() => [a, b, c].every((n) => n.epoch === 1), 30000, 'los miembros cambian de llave')
   await waitFor(() => !a.peers.has(w.id), 15000, 'W queda fuera')
   assert.equal(w.groupKey, K)
 })
 
 test('en una sala de dos nadie puede sancionar al otro', async () => {
   const { nodes: [a, b] } = await sala(2)
-  assert.throws(() => a.propose({ s: 'echar', w: b.id }), /al menos dos votantes/)
+  assert.throws(() => a.propose({ s: 'echar', w: b.id }), /al menos dos miembros/)
 })

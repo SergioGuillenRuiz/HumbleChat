@@ -2,41 +2,41 @@
 // Gobierno de la sala: nadie manda, todo se decide votando.
 //
 // Todos los miembros tienen el mismo rango. Nadie puede echar, callar ni silenciar a nadie por su cuenta: hay que proponerlo y
-// que lo apruebe MÁS DE LA MITAD de los votantes (sin contar al afectado). Quien no está puede elegir un representante y su voto
-// va con él (democracia líquida: se puede cambiar en cualquier momento, y un voto directo siempre gana al del representante).
+// que lo apruebe MÁS DE LA MITAD de los miembros (sin contar al afectado). Tampoco entra nadie por su cuenta: quien llega con el
+// código de la sala pide entrar y los miembros lo votan igual que cualquier otra cosa.
+//
+// Representante: cada miembro puede elegir a otro. Su representante vota por él SOLO mientras no está conectado: al votar, la
+// aplicación del representante añade a su voto (campo `f`) a quienes lo eligieron y llevan un rato sin conexión. A quien está
+// conectado nadie le vota: vota él. Un voto directo siempre gana al del representante.
 //
 // Todo son eventos firmados dentro del registro de la sala (t: 'gov'), y el estado se DERIVA de ellos con una función pura:
 // mismos eventos, mismo resultado en todos los equipos, lleguen en el orden que lleguen. Este fichero no sabe nada de red ni
 // de disco; el nodo (node.js) lo usa para aplicar las decisiones.
 //
 // Eventos (campo k):
-//   gen   {ms}            constitución: los primeros votantes (la raíz de confianza; ver `anchor`)
-//   inv   {nonce}         un miembro crea una invitación (el código que da a un amigo lleva su nonce)
-//   join  {nonce}         quien entra con esa invitación: queda dado de alta (sin votar durante la prueba)
-//   aval  {w}             un miembro da de alta a quien entró sin invitación («visitante»)
+//   gen   {ms}            constitución: los primeros miembros (la raíz de confianza; la primera que se ve queda fijada)
+//   join  {}              quien no es miembro pide entrar: abre una votación de admisión (la propuesta es este mismo evento)
 //   dele  {w|null}        elijo representante (o lo quito)
 //   prop  {s,w,d,x}       propuesta: echar · callar · silenciar · levantar (callar|silenciar) · llave (renovarla)
-//   vote  {p,y}           voto a favor o en contra de la propuesta p
+//   vote  {p,y,f?}        voto a favor o en contra de la propuesta p; f = a quién más representa mi voto (están sin conexión)
 //   epoch {p,box}         la llave nueva tras una decisión que la renueva, sellada para cada miembro que se queda
 const crypto = require('crypto')
 
 const HEX64 = /^[0-9a-f]{64}$/
-const HEX16 = /^[0-9a-f]{16}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 const H = 3600 * 1000
 const DEFAULTS = {
-  PROBATION_MS: 24 * H, // un miembro nuevo no vota hasta pasado este tiempo desde que lo dio de alta quien lo invitó
-  TTL_MS: 7 * 24 * H, // una propuesta sin aprobar caduca a los 7 días
-  MIN_ELECTORATE: 2, // con menos votantes (sin contar al afectado) nadie puede sancionar a nadie
-  MAX_OPEN: 3, // propuestas abiertas a la vez por persona
-  DEPTH: 8, // cadena máxima de representantes
+  TTL_MS: 7 * 24 * H, // una propuesta (o una petición de entrada) sin aprobar caduca a los 7 días
+  MIN_ELECTORATE: 2, // con menos miembros (sin contar al afectado) nadie puede sancionar a nadie (entrar no lo exige)
+  MAX_OPEN: 3, // propuestas abiertas a la vez por persona (las peticiones de entrada no cuentan)
   DURATIONS: [10 * 60 * 1000, H, 24 * H, 7 * 24 * H, 0], // callar/silenciar: 10 min, 1 h, 1 día, 7 días o hasta que se levante (0)
   TURN_MS: 20 * 1000, // entre un turno y el siguiente para publicar la llave nueva
   GRACE_MS: 30 * 24 * H // cuánto se sigue escuchando la llave anterior para entregar la nueva a quien estaba ausente
 }
 const MAX_MEMBERS = 200
+const MAX_PROXY = 100 // a cuántos puede representar un solo voto
 const SANCTIONS = new Set(['echar', 'callar', 'silenciar', 'levantar', 'llave'])
 const TIMED = new Set(['callar', 'silenciar'])
 
@@ -55,14 +55,7 @@ function cleanGov(e) {
       if (!Array.isArray(e.ms) || e.ms.length < 1 || e.ms.length > MAX_MEMBERS || !e.ms.every((x) => typeof x === 'string' && HEX64.test(x))) return null
       out.ms = uniqSorted(e.ms)
       return out
-    case 'inv':
     case 'join':
-      if (typeof e.nonce !== 'string' || !HEX16.test(e.nonce)) return null
-      out.nonce = e.nonce
-      return out
-    case 'aval':
-      if (typeof e.w !== 'string' || !HEX64.test(e.w)) return null
-      out.w = e.w
       return out
     case 'dele':
       if (e.w === undefined || e.w === null) { out.w = null; return out }
@@ -92,6 +85,10 @@ function cleanGov(e) {
       if (typeof e.p !== 'string' || !EVENT_ID.test(e.p) || typeof e.y !== 'boolean') return null
       out.p = e.p
       out.y = e.y
+      if (e.f !== undefined) {
+        if (!Array.isArray(e.f) || e.f.length > MAX_PROXY || !e.f.every((x) => typeof x === 'string' && HEX64.test(x))) return null
+        if (e.f.length) out.f = uniqSorted(e.f)
+      }
       return out
     case 'epoch': {
       if (typeof e.p !== 'string' || !EVENT_ID.test(e.p) || !Array.isArray(e.box) || e.box.length < 1 || e.box.length > MAX_MEMBERS) return null
@@ -115,58 +112,45 @@ function cleanGov(e) {
  * @param {object[]} all eventos del registro
  * @param {object} [o]
  * @param {string|null} [o.pinnedGen] id del evento de constitución ya fijado por este equipo
- * @param {string|null} [o.anchor] huella (16 hex) del evento de constitución que trae la invitación con la que se entró
  * @param {number} [o.now]
  * @param {object} [o.cfg] tiempos (pruebas)
  */
-function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = {} } = {}) {
+function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
   const C = { ...DEFAULTS, ...cfg }
   const evs = all.filter((e) => e.t === 'gov').sort(cmp)
   let gen = null
   if (pinnedGen) gen = evs.find((e) => e.k === 'gen' && idOf(e) === pinnedGen) || null
-  else gen = evs.find((e) => e.k === 'gen' && e.ms.includes(e.a) && (!anchor || sha(idOf(e)).slice(0, 16) === anchor)) || null
+  else gen = evs.find((e) => e.k === 'gen' && e.ms.includes(e.a)) || null
 
   const S = {
     governed: !!gen,
     genesis: gen ? { id: idOf(gen), ts: gen.ts, by: gen.a } : null,
-    members: new Map(), // id -> { since, votingFrom, via, by }
+    members: new Map(), // id -> { since, via, p }
     expelled: new Map(), // id -> { at, p }
     proposals: new Map(), // id -> propuesta
     sanctions: [], // callar / silenciar: { kind, w, from, until, p }
     epochs: [],
     delegations: new Map(), // id -> { to, ts }
-    invites: new Map(), // nonce -> { a, ts, used }
     now,
     cfg: C
   }
   if (!gen) return S
-  for (const id of gen.ms) S.members.set(id, { since: gen.ts, votingFrom: gen.ts, via: 'gen', by: gen.a })
+  for (const id of gen.ms) S.members.set(id, { since: gen.ts, via: 'gen', p: null })
 
   const isMember = (id) => S.members.has(id) && !S.expelled.has(id)
-  const isVoter = (id, t) => isMember(id) && S.members.get(id).votingFrom <= t
-  const electorate = (t, target) => [...S.members.keys()].filter((id) => id !== target && isVoter(id, t)).sort()
+  const electorate = (target) => [...S.members.keys()].filter((id) => id !== target && !S.expelled.has(id)).sort()
+  const admissionOf = (id) => { for (const P of S.proposals.values()) if (P.s === 'admitir' && P.w === id && P.status === 'open') return P; return null }
 
-  function resolveVote(P, v) {
-    const seen = new Set([v])
-    let cur = v
-    for (let depth = 0; depth <= C.DEPTH; depth++) {
-      const d = P.votes.get(cur)
-      if (d) return { y: d.y, via: cur === v ? null : cur }
-      const to = S.delegations.get(cur)?.to
-      if (!to || seen.has(to) || !P.Eset.has(to) || S.expelled.has(to)) return null
-      seen.add(to)
-      cur = to
-    }
-    return null
-  }
-
+  /** Cuenta los votos: el directo de cada uno y, si no ha votado, el de su representante (si éste lo representó al votar). */
   function count(P) {
     let yes = 0
     let no = 0
     P.how = new Map()
     for (const v of P.E) {
-      const r = resolveVote(P, v)
-      if (r) { P.how.set(v, { y: r.y, via: r.via, how: r.via ? 'delegated' : 'direct' }); if (r.y) yes++; else no++ } else P.how.set(v, { y: null, via: null, how: 'none' })
+      const d = P.votes.get(v)
+      const x = d ? null : P.proxy.get(v)
+      const r = d || x
+      if (r) { P.how.set(v, { y: r.y, via: x ? x.by : null, how: x ? 'delegated' : 'direct' }); if (r.y) yes++; else no++ } else P.how.set(v, { y: null, via: null, how: 'none' })
     }
     P.yes = yes
     P.no = no
@@ -176,7 +160,9 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
   function apply(P, t) {
     P.status = 'approved'
     P.at = t
-    if (P.s === 'echar') {
+    if (P.s === 'admitir') {
+      if (!S.members.has(P.w) && !S.expelled.has(P.w)) S.members.set(P.w, { since: t, via: 'voto', p: P.id })
+    } else if (P.s === 'echar') {
       S.expelled.set(P.w, { at: t, p: P.id })
       P.remaining = [...S.members.keys()].filter((id) => !S.expelled.has(id))
     } else if (P.s === 'llave') P.remaining = [...S.members.keys()].filter((id) => !S.expelled.has(id))
@@ -193,7 +179,7 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
 
   /** null si vale; si no, el motivo. La usa la derivación y también la interfaz para avisar antes de proponer. */
   function check(a, ts, f) {
-    if (!isVoter(a, ts)) return 'no-voter'
+    if (!isMember(a)) return 'no-voter'
     if (!SANCTIONS.has(f.s)) return 'bad'
     if (f.s !== 'llave') {
       if (!HEX64.test(f.w || '')) return 'bad'
@@ -204,10 +190,10 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
       if (!TIMED.has(f.x)) return 'bad'
       if (!S.sanctions.some((s) => s.kind === f.x && s.w === f.w && s.from <= ts && s.until > ts)) return 'nothing'
     }
-    if (electorate(ts, f.w ?? null).length < C.MIN_ELECTORATE) return 'quorum'
+    if (electorate(f.w ?? null).length < C.MIN_ELECTORATE) return 'quorum'
     let open = 0
     for (const P of S.proposals.values()) {
-      if (P.status !== 'open') continue
+      if (P.status !== 'open' || P.s === 'admitir') continue
       if (P.s === f.s && (P.w ?? null) === (f.w ?? null) && (P.x ?? null) === (f.x ?? null)) return 'duplicate'
       if (P.a === a) open++
     }
@@ -219,32 +205,25 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
     if (ev.k === 'gen' || ev.ts < gen.ts) continue
     expire(ev.ts)
     switch (ev.k) {
-      case 'inv':
-        if (isMember(ev.a) && !S.invites.has(ev.nonce)) S.invites.set(ev.nonce, { a: ev.a, ts: ev.ts, used: null })
-        break
-      case 'join': {
-        const inv = S.invites.get(ev.nonce)
-        if (inv && !inv.used && isMember(inv.a) && !S.members.has(ev.a) && !S.expelled.has(ev.a)) {
-          inv.used = ev.a
-          S.members.set(ev.a, { since: inv.ts, votingFrom: inv.ts + C.PROBATION_MS, via: 'inv', by: inv.a })
-        }
+      case 'join': { // petición de entrada: abre la votación de admisión (quien pide no vota ni cuenta como a favor)
+        if (S.members.has(ev.a) || S.expelled.has(ev.a) || admissionOf(ev.a)) break
+        const E = electorate(ev.a)
+        const P = { id: idOf(ev), a: ev.a, ts: ev.ts, s: 'admitir', w: ev.a, d: 0, x: null, status: 'open', E, Eset: new Set(E), need: Math.floor(E.length / 2) + 1, votes: new Map(), proxy: new Map(), yes: 0, no: 0, at: null, how: new Map() }
+        S.proposals.set(P.id, P)
+        settle(ev.ts)
         break
       }
-      case 'aval':
-        if (isMember(ev.a) && !S.members.has(ev.w) && !S.expelled.has(ev.w)) S.members.set(ev.w, { since: ev.ts, votingFrom: ev.ts + C.PROBATION_MS, via: 'aval', by: ev.a })
-        break
-      case 'dele':
-        if (isVoter(ev.a, ev.ts)) {
+      case 'dele': // el representante solo cuenta cuando vota (y solo por quien está ausente): elegirlo no cambia ningún recuento
+        if (isMember(ev.a)) {
           if (ev.w && ev.w !== ev.a && isMember(ev.w)) S.delegations.set(ev.a, { to: ev.w, ts: ev.ts })
           else if (!ev.w) S.delegations.delete(ev.a)
-          settle(ev.ts)
         }
         break
       case 'prop': {
         const f = { s: ev.s, w: ev.w, d: ev.d, x: ev.x }
         if (check(ev.a, ev.ts, f)) break
-        const E = electorate(ev.ts, ev.w ?? null)
-        const P = { id: idOf(ev), a: ev.a, ts: ev.ts, s: ev.s, w: ev.w ?? null, d: ev.d || 0, x: ev.x ?? null, status: 'open', E, Eset: new Set(E), need: Math.floor(E.length / 2) + 1, votes: new Map(), yes: 0, no: 0, at: null, how: new Map() }
+        const E = electorate(ev.w ?? null)
+        const P = { id: idOf(ev), a: ev.a, ts: ev.ts, s: ev.s, w: ev.w ?? null, d: ev.d || 0, x: ev.x ?? null, status: 'open', E, Eset: new Set(E), need: Math.floor(E.length / 2) + 1, votes: new Map(), proxy: new Map(), yes: 0, no: 0, at: null, how: new Map() }
         P.votes.set(ev.a, { y: true, ts: ev.ts }) // quien propone vota a favor
         S.proposals.set(P.id, P)
         settle(ev.ts)
@@ -254,6 +233,12 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
         const P = S.proposals.get(ev.p)
         if (P && P.status === 'open' && P.Eset.has(ev.a) && !S.expelled.has(ev.a) && ev.ts >= P.ts) {
           P.votes.set(ev.a, { y: ev.y, ts: ev.ts })
+          // Poderes: lo que representa este voto sustituye a lo que representaba el anterior del mismo votante. Solo vale por quien lo
+          // eligió representante, no ha votado él y es de la votación (que esté sin conexión lo comprueba la aplicación de quien vota).
+          for (const [d, x] of P.proxy) if (x.by === ev.a) P.proxy.delete(d)
+          for (const d of ev.f || []) {
+            if (d !== ev.a && P.Eset.has(d) && !S.expelled.has(d) && !P.votes.has(d) && S.delegations.get(d)?.to === ev.a) P.proxy.set(d, { y: ev.y, by: ev.a, ts: ev.ts })
+          }
           settle(ev.ts)
         }
         break
@@ -282,17 +267,16 @@ function derive(all, { pinnedGen = null, anchor = null, now = Date.now(), cfg = 
     else notBefore = Math.max(notBefore, P.at)
   })
   S.check = check // para la interfaz: ¿puedo proponer esto ahora?
-  S.electorateAt = (t, target) => electorate(t, target ?? null)
+  S.admissionOf = admissionOf // la petición de entrada abierta de `id`, o null
+  S.electorateOf = (target) => electorate(target ?? null)
   return S
 }
 
 // ───────────── Consultas ─────────────
 
-const roleOf = (S, id, t = S.now) => {
+const roleOf = (S, id) => {
   if (S.expelled.has(id)) return 'expulsado'
-  const m = S.members.get(id)
-  if (!m) return 'visitante'
-  return m.votingFrom <= t ? 'votante' : 'prueba'
+  return S.members.has(id) ? 'miembro' : 'pendiente' // pendiente: tiene la llave de la sala pero aún no la han admitido
 }
 
 /** Sanción vigente (callar/silenciar) de `id` en el instante t: { until } o null. */
@@ -331,44 +315,47 @@ function proposalView(S, P, me) {
   return {
     id: P.id, s: P.s, w: P.w, d: P.d, x: P.x, author: P.a, ts: P.ts, status: P.status, at: P.at,
     expires: P.ts + S.cfg.TTL_MS, need: P.need, total: P.E.length, yes: P.yes, no: P.no,
-    canVote: P.status === 'open' && P.Eset.has(me) && !S.expelled.has(me), mine
+    canVote: P.status === 'open' && P.Eset.has(me) && !S.expelled.has(me), mine,
+    covers: [...P.proxy.entries()].filter(([, x]) => x.by === me).map(([d]) => d).sort() // a quién más cuenta mi voto (están ausentes)
   }
 }
 
 /** Todo lo que necesita la interfaz, en datos simples. */
 function view(S, me, now = S.now) {
-  const my = S.members.get(me)
   const props = [...S.proposals.values()].sort((a, b) => b.ts - a.ts).map((P) => proposalView(S, P, me))
   return {
     governed: S.governed,
-    me: { role: roleOf(S, me, now), votingFrom: my ? my.votingFrom : null, delegate: S.delegations.get(me)?.to || null },
-    members: [...S.members.entries()].map(([id, m]) => ({
-      id, role: roleOf(S, id, now), via: m.via, by: m.by, votingFrom: m.votingFrom,
+    me: {
+      role: roleOf(S, me),
+      delegate: S.delegations.get(me)?.to || null,
+      represents: [...S.delegations.entries()].filter(([d, x]) => x.to === me && S.members.has(d) && !S.expelled.has(d)).map(([d]) => d).sort() // quienes me eligieron
+    },
+    members: [...S.members.entries()].filter(([id]) => !S.expelled.has(id)).map(([id, m]) => ({
+      id, role: 'miembro', via: m.via,
       muted: sanctionOf(S, id, 'callar', now), silenced: sanctionOf(S, id, 'silenciar', now), delegate: S.delegations.get(id)?.to || null
     })),
     expelled: [...S.expelled.entries()].map(([id, x]) => ({ id, at: x.at, p: x.p })),
     proposals: props,
-    voters: [...S.members.keys()].filter((id) => isVoterAt(S, id, now)).length,
+    voters: [...S.members.keys()].filter((id) => !S.expelled.has(id)).length,
     epoch: S.epochs.filter((e) => e.ready).length
   }
 }
-
-const isVoterAt = (S, id, t) => S.members.has(id) && !S.expelled.has(id) && S.members.get(id).votingFrom <= t
 
 /**
  * Lo que ha pasado desde `since` y le importa a `me` (para avisar al volver de una ausencia):
  *  decision  una propuesta aprobada (y cómo contó mi voto)
  *  expired   una propuesta que caducó sin aprobarse
- *  open      una propuesta abierta que nadie cuenta en mi nombre (o que cubre mi representante, y es nueva)
+ *  open      una propuesta abierta que nadie cuenta en mi nombre (o que ya cubrió mi representante)
  *  rep       mi representante ya no puede representarme (lo expulsaron)
  */
 function digest(S, me, since = 0) {
   const out = []
   for (const P of S.proposals.values()) {
     const v = proposalView(S, P, me)
-    if (P.status === 'approved' && P.at > since) out.push({ k: 'decision', at: P.at, ...v })
-    else if (P.status === 'expired' && P.ts + S.cfg.TTL_MS > since) out.push({ k: 'expired', at: P.ts + S.cfg.TTL_MS, ...v })
-    else if (P.status === 'open' && v.canVote && (v.mine?.how === 'none' || (v.mine?.how === 'delegated' && P.ts > since))) out.push({ k: 'open', at: P.ts, ...v })
+    // `at` va después de los campos de la vista: `v.at` (cuándo se aprobó) es null en las abiertas y no debe pisarlo
+    if (P.status === 'approved' && P.at > since) out.push({ ...v, k: 'decision', at: P.at })
+    else if (P.status === 'expired' && P.ts + S.cfg.TTL_MS > since) out.push({ ...v, k: 'expired', at: P.ts + S.cfg.TTL_MS })
+    else if (P.status === 'open' && v.canVote && (v.mine?.how === 'none' || (v.mine?.how === 'delegated' && P.ts > since))) out.push({ ...v, k: 'open', at: P.ts })
   }
   const d = S.delegations.get(me)
   const x = d && S.expelled.get(d.to)
@@ -376,4 +363,4 @@ function digest(S, me, since = 0) {
   return out.sort((a, b) => a.at - b.at)
 }
 
-module.exports = { derive, cleanGov, roleOf, sanctionOf, hidden, rank, pendingEpoch, view, digest, proposalView, DEFAULTS, MAX_MEMBERS, SANCTIONS, TIMED, sha, idOf }
+module.exports = { derive, cleanGov, roleOf, sanctionOf, hidden, rank, pendingEpoch, view, digest, proposalView, DEFAULTS, MAX_MEMBERS, MAX_PROXY, SANCTIONS, TIMED, sha, idOf }

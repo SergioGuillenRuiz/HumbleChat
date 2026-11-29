@@ -18,7 +18,6 @@ const LEGACY_DIR = 'data'
 const NAME_MAX = 32
 const ID = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/
 const HEX64 = /^[0-9a-f]{64}$/
-const HEX16 = /^[0-9a-f]{16}$/
 
 function cleanRoomName(s) {
   return String(s ?? '').replace(/\p{Cc}/gu, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
@@ -68,9 +67,7 @@ class RoomStore {
         addedAt: Number(r.addedAt) || 0,
         ...(Number.isInteger(r.epoch) && r.epoch > 0 ? { epoch: r.epoch } : {}),
         ...(Array.isArray(r.oldKeys) ? { oldKeys: r.oldKeys.filter((k) => k && HEX64.test(k.key) && k.until > now).slice(0, 4).map((k) => ({ key: k.key, until: k.until })) } : {}),
-        ...(r.founder === true ? { founder: true } : {}),
-        ...(typeof r.anchor === 'string' && HEX16.test(r.anchor) ? { anchor: r.anchor } : {}),
-        ...(typeof r.joinNonce === 'string' && HEX16.test(r.joinNonce) ? { joinNonce: r.joinNonce } : {})
+        ...(r.founder === true ? { founder: true } : {})
       })
     }
     this.activeId = this.rooms.some((r) => r.id === data.active) ? data.active : this.rooms[0]?.id ?? null
@@ -107,9 +104,9 @@ class RoomStore {
   /**
    * Añade una sala (si esa llave ya está, no se duplica: se devuelve la que hay).
    * `adoptLegacy`: la llave de antes de las salas múltiples; su historial ya está en `data/` y se queda ahí.
-   * `founder`: la sala la acaba de crear esta persona (ella constituye las votaciones). `anchor` y `joinNonce`: vienen en la invitación.
+   * `founder`: la sala la acaba de crear esta persona (ella constituye las votaciones).
    */
-  add(key, { name, adoptLegacy = false, founder = false, anchor = null, joinNonce = null } = {}) {
+  add(key, { name, adoptLegacy = false, founder = false } = {}) {
     if (this.locked) throw new Error('La sala está fijada por la variable HUMBLECHAT_KEY y no se puede cambiar desde aquí.')
     const id = fingerprint(key)
     const existing = this.byKey(key)
@@ -120,9 +117,7 @@ class RoomStore {
       name: cleanRoomName(name) || (this.rooms.length ? this.nextName() : this.defaultName),
       dir: legacyHistory ? LEGACY_DIR : path.join('rooms', id),
       addedAt: Date.now(),
-      ...(founder ? { founder: true } : {}),
-      ...(anchor && HEX16.test(anchor) ? { anchor } : {}),
-      ...(joinNonce && HEX16.test(joinNonce) ? { joinNonce } : {})
+      ...(founder ? { founder: true } : {})
     }
     this.rooms.push(room)
     if (!this.activeId) this.activeId = id

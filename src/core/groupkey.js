@@ -47,25 +47,10 @@ function parseCode(text) {
   return /^[0-9a-f]{64}$/.test(hex) ? hex : null
 }
 
-// ───────────── Invitación personal: la llave + el nonce de un solo uso + la huella de la constitución de las votaciones ─────────────
-/** "8 grupos de la llave - 2 del nonce - 2 de la huella". Con la llave sola no se entra como miembro, solo como visitante. */
-function formatInvite(key, nonce, anchor) {
-  if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{16}$/.test(nonce || '') || !/^[0-9a-f]{16}$/.test(anchor || '')) return formatCode(key)
-  return (key + nonce + anchor).match(/.{8}/g).join('-')
-}
-
-/** Un código de sala (64) o una invitación (96): { key, nonce|null, anchor|null }, o null si no vale. */
-function parseInvite(text) {
-  const hex = String(text || '').replace(/[\s-]+/g, '').toLowerCase()
-  if (/^[0-9a-f]{64}$/.test(hex)) return { key: hex, nonce: null, anchor: null }
-  if (/^[0-9a-f]{96}$/.test(hex)) return { key: hex.slice(0, 64), nonce: hex.slice(64, 80), anchor: hex.slice(80, 96) }
-  return null
-}
-
 /** Huella corta de la sala: dos personas con la misma huella tienen la misma llave. */
 function fingerprint(key) {
   const h = crypto.createHash('sha256').update('humblechat/fingerprint/v1').update(key).digest('hex')
   return h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12)
 }
 
-module.exports = { findGroupKey, topicOf, proofOf, generateKey, formatCode, parseCode, formatInvite, parseInvite, fingerprint }
+module.exports = { findGroupKey, topicOf, proofOf, generateKey, formatCode, parseCode, fingerprint }

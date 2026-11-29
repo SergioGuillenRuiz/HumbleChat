@@ -4,7 +4,7 @@ const path = require('path')
 const fs = require('fs')
 const os = require('os')
 const { ChatNode } = require('../core/node')
-const { findGroupKey, generateKey, formatCode, formatInvite, parseInvite, fingerprint } = require('../core/groupkey')
+const { findGroupKey, generateKey, formatCode, parseCode, fingerprint } = require('../core/groupkey')
 const { checkNat, EXPLAIN } = require('../core/natcheck')
 const { createSettings } = require('./settings')
 const { startUpdates } = require('./updates')
@@ -156,7 +156,7 @@ function createRoomNode(room) {
   }
   const n = new ChatNode({
     dir: rooms.dirOf(room), identityDir: rooms.identityDir, groupKey: room.key, bootstrap, dhtOpts, appVersion: app.getVersion(),
-    oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder, anchor: room.anchor || null, joinNonce: room.joinNonce || null,
+    oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder,
     gov: testGov()
   })
   const active = () => hub?.node === n
@@ -484,22 +484,21 @@ function setupIpc() {
   handle('idle:get', () => osIdleSeconds({ powerMonitor, wayland: IS_WAYLAND, platform: process.platform }))
 
   // ── Salas ──
-  const BAD_CODE = 'Ese código no es válido. Tiene que ser el que te pasó tu amigo (letras y números, sin cambiar nada).'
-  /** Mi invitación personal (un solo uso) o, si las votaciones aún no están activas, el código de sala de siempre. */
-  const inviteOf = (n) => { const i = n.invite(); return i ? formatInvite(n.groupKey, i.nonce, i.anchor) : formatCode(n.groupKey) }
+  const BAD_CODE = 'Ese código no es válido. Tiene que ser el que te pasó tu amigo (64 letras y números).'
   const roomOf = (id) => { const r = typeof id === 'string' ? rooms.get(id) : null; if (!r) throw new Error('Esa sala no existe.'); return r }
   handle('room:info', () => ({
     id: hub.room?.id ?? null, name: hub.room?.name ?? null,
-    code: node ? inviteOf(node) : null, fingerprint: currentKey ? fingerprint(currentKey) : null,
+    code: node ? formatCode(node.groupKey) : null, // la llave actual: cambia cuando se echa a alguien fingerprint: currentKey ? fingerprint(currentKey) : null,
     envKey: !!rooms.locked
   }))
   handle('room:create', () => formatCode(generateKey())) // solo genera: el usuario lo copia y luego "entra" con rooms:add
   handle('rooms:list', () => roomsPayload())
-  // entrar con un código o una invitación (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones)
+  // entrar con un código (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones;
+  // en una sala ajena quien entra pide ser admitido y los miembros lo votan)
   const enter = async (text, opts) => {
-    const inv = parseInvite(text)
-    if (!inv) throw new Error(BAD_CODE)
-    await hub.add(inv.key, { ...opts, ...(inv.nonce ? { anchor: inv.anchor, joinNonce: inv.nonce } : {}) })
+    const key = parseCode(text)
+    if (!key) throw new Error(BAD_CODE)
+    await hub.add(key, opts)
     reloadUi()
     return true
   }
@@ -507,7 +506,7 @@ function setupIpc() {
   handle('room:join', (_e, text, created) => enter(text, { founder: created === true })) // pantalla de bienvenida: la primera sala
   handle('rooms:switch', (_e, id) => { roomOf(id); if (id !== hub.room?.id) { hub.switchTo(id); reloadUi() } return true })
   handle('rooms:rename', (_e, id, name) => hub.rename(roomOf(id).id, name))
-  handle('rooms:code', (_e, id) => { const e = hub.entry(roomOf(id).id); return e ? inviteOf(e.node) : formatCode(roomOf(id).key) })
+  handle('rooms:code', (_e, id) => { const e = hub.entry(roomOf(id).id); return formatCode(e ? e.node.groupKey : roomOf(id).key) })
   handle('rooms:leave', async (_e, id, deleteData) => {
     const r = roomOf(id)
     const wasActive = hub.room?.id === id
@@ -525,7 +524,6 @@ function setupIpc() {
   handle('gov:propose', (_e, f) => { node.propose(proposalOf(f)); return node.govView() })
   handle('gov:vote', (_e, p, y) => { node.vote(String(p), !!y); return node.govView() })
   handle('gov:delegate', (_e, w) => { node.delegate(w ? hexId(w) : null); return node.govView() })
-  handle('gov:vouch', (_e, w) => { node.vouch(hexId(w)); return node.govView() })
   handle('gov:digest', () => node.govDigest())
   handle('gov:seen', () => { node.govSeen(); return true })
 

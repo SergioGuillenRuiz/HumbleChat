@@ -10,7 +10,7 @@ const crypto = require('crypto')
 const { startNet, launch, sleep, waitFor, capturarFallo } = require('./lib')
 const { file: WAV } = require('./make-wav')
 const { execSync } = require('child_process')
-const { formatCode, fingerprint, parseInvite } = require('../src/core/groupkey')
+const { formatCode, fingerprint, parseCode } = require('../src/core/groupkey')
 
 const only = process.argv[2]
 const count = (p, sel) => p.page.locator(sel).count()
@@ -740,18 +740,19 @@ async function salas() {
 }
 
 /**
- * Votaciones de la sala sin ningún administrador: invitaciones, visitantes, representante, callar, levantar y echar
- * (con cambio de llave), todo con tres instancias reales y plazos cortos.
+ * Votaciones de la sala sin ningún administrador: entrar se vota, el representante solo vota por quien no está conectado,
+ * callar, levantar y echar (con cambio de llave), todo con tres instancias reales y plazos cortos.
  */
 async function gobierno() {
   const net = await startNet()
   const apps = []
   const close = async () => { for (const p of apps.splice(0)) await p.app.close().catch(() => {}) }
-  const GOV = JSON.stringify({ cfg: { PROBATION_MS: 2500, TURN_MS: 1500 }, tickMs: 400, constituteMs: 500 })
+  const GOV = JSON.stringify({ cfg: { TURN_MS: 1500 }, tickMs: 400, constituteMs: 500, offlineMs: 2000 })
   const opts = { noKey: true, ready: '.setup', env: { HUMBLECHAT_GOV: GOV } }
   const texts = (p) => p.page.locator('.msg').allTextContents()
   const view = (p) => p.page.evaluate(() => window.humble.govView())
   const row = (p, name) => p.page.locator('.member', { hasText: name })
+  const tags = async (p, name) => (await row(p, name).locator('.m-tag').allTextContents()).join()
   const enter = async (p, code) => { await p.page.fill('#code', code); await p.page.click('#join'); await p.page.waitForSelector('.sb-header', { timeout: 20000 }) }
   const openPanel = async (p) => { await p.page.locator('.gov-btn').click(); await p.page.waitForSelector('.modal.wide') }
   const closePanel = async (p) => { await p.page.locator('.modal.wide .btn', { hasText: 'Cerrar' }).click() }
@@ -774,6 +775,8 @@ async function gobierno() {
     await closePanel(p)
   }
   const locked = (p) => p.page.locator('.composer textarea:disabled').count()
+  const entry = (v, name) => v.proposals.find((x) => x.s === 'admitir' && x.status === 'open' && x.w === name)
+  const idOf = async (p) => (await view(p)).me_id
   try {
     console.log('Votaciones de la sala: sin administradores, decide la mayoría')
     // Ana crea la sala (ella constituye las votaciones) y se ve el botón de Votaciones
@@ -786,54 +789,69 @@ async function gobierno() {
     await ana.page.waitForSelector('.gov-btn')
     ok('quien crea la sala activa las votaciones, sin ningún administrador')
 
-    // Beto entra con una invitación personal: miembro (tras la prueba, votante). Carla con el código a secas: visitante
-    const inv = await ana.page.evaluate(() => window.humble.roomInfo())
-    if (!/^([0-9a-f]{8}-){11}[0-9a-f]{8}$/.test(inv.code)) throw new Error('la invitación personal debería tener 96 caracteres: ' + inv.code)
+    // Beto llega con el código de la sala y nada más: pide entrar solo, puede chatear y entra cuando Ana lo vota
+    const code = (await ana.page.evaluate(() => window.humble.roomInfo())).code
+    if (!/^([0-9a-f]{8}-){7}[0-9a-f]{8}$/.test(code)) throw new Error('el código de sala debería ser el de siempre (64 caracteres): ' + code)
     const beto = await launch(net, 'Beto', opts); apps.push(beto)
-    await enter(beto, inv.code)
-    const bare = formatCode(parseInvite(inv.code).key)
+    await enter(beto, code)
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'Ana y Beto se ven')
+    const betoId = await idOf(beto)
+    await waitFor(async () => !!entry(await view(ana), betoId), 20000, 'llega la petición de entrada de Beto')
+    await waitFor(async () => (await tags(ana, 'Beto')).includes('pendiente'), 10000, 'Beto figura como pendiente')
+    await say(beto, 'hola, acabo de llegar')
+    await waitFor(async () => (await texts(ana)).some((t) => t.includes('hola, acabo de llegar')), 15000, 'el pendiente chatea')
+    await vote(ana, 'Beto quiere entrar', 'Admitir')
+    await waitFor(async () => (await view(beto)).me.role === 'miembro', 20000, 'Beto es miembro')
+    await waitFor(async () => !(await tags(ana, 'Beto')).includes('pendiente'), 10000, 'se quita la etiqueta')
+    ok('quien llega con el código pide entrar solo y entra cuando los miembros lo votan; mientras tanto chatea')
+
+    // Carla llega también: con dos miembros hacen falta los dos votos (más de la mitad de dos)
     const carla = await launch(net, 'Carla', opts); apps.push(carla)
-    await enter(carla, bare)
+    await enter(carla, code)
+    const carlaId = await idOf(carla)
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 3, 30000, 'se ven los tres')
-    await waitFor(async () => (await view(beto)).me.role !== 'visitante', 15000, 'Beto es miembro')
-    await waitFor(async () => (await row(ana, 'Carla').locator('.m-tag').allTextContents()).join().includes('visitante'), 15000, 'Carla es visitante')
-    ok('invitación personal: Beto entra como miembro; con el código a secas Carla entra como visitante')
+    await waitFor(async () => !!entry(await view(beto), carlaId), 20000, 'la petición de Carla llega a Beto')
+    await vote(ana, 'Carla quiere entrar', 'Admitir')
+    await sleep(2000)
+    if ((await view(carla)).me.role !== 'pendiente') throw new Error('con un solo voto de dos miembros no debería entrar')
+    await vote(beto, 'Carla quiere entrar', 'Admitir')
+    await waitFor(async () => (await view(carla)).me.role === 'miembro', 20000, 'Carla es miembro')
+    ok('cada persona que llega necesita más de la mitad de los miembros: con dos miembros no basta un voto')
 
-    // Carla puede chatear, pero no votar; Ana la da de alta
-    await say(carla, 'hola desde la visita')
-    await waitFor(async () => (await texts(ana)).some((t) => t.includes('hola desde la visita')), 15000, 'el visitante chatea')
-    await profile(ana, 'Carla')
-    await ana.page.locator('.profile-card .btn', { hasText: 'Dar de alta como miembro' }).click()
-    await waitFor(async () => (await view(carla)).me.role === 'votante', 20000, 'Carla pasa a votante tras la prueba')
-    await waitFor(async () => (await view(beto)).me.role === 'votante', 20000, 'Beto votante')
-    ok('un visitante chatea pero no vota; un miembro lo da de alta y, pasada la prueba, vota')
-
-    // Beto elige a Ana como representante y se va
+    // Beto elige a Ana como representante. Con Beto conectado, el voto de Ana NO cuenta por él
     await openPanel(beto)
     await beto.page.locator('.gov-rep select').selectOption({ label: 'Ana' })
-    const anaId = (await view(ana)).me_id
-    const betoId = (await view(beto)).me_id
-    await waitFor(async () => (await view(ana)).members.find((m) => m.id === betoId)?.delegate === anaId, 15000, 'Ana ve a su representada')
+    const anaId = await idOf(ana)
+    await waitFor(async () => (await view(ana)).members.find((m) => m.id === betoId)?.delegate === anaId, 15000, 'Ana ve a su representado')
     await closePanel(beto)
+    await propose(ana, 'Carla', 'Callar', '10 minutos')
+    const cal = async (p) => (await view(p)).proposals.find((x) => x.s === 'callar')
+    await waitFor(async () => !!(await cal(beto)), 15000, 'la votación llega a Beto')
+    await sleep(4500) // más que el tiempo sin conexión exigido, con Beto conectado
+    if ((await cal(ana)).status !== 'open' || (await cal(ana)).yes !== 1) throw new Error('el representante no debe votar por quien está conectado: ' + JSON.stringify(await cal(ana)))
+    if ((await locked(carla)) !== 0) throw new Error('Carla no debería estar callada todavía')
+    await openPanel(beto) // Beto conectado: la tarjeta le pide su voto, no el de su representante
+    const mine = await beto.page.locator('.gov-card', { hasText: 'Callar a Carla' }).textContent()
+    if (!mine.includes('Mientras estés conectado, vota tú')) throw new Error('a Beto debería decirle que vote él: ' + mine)
+    await closePanel(beto)
+    ok('con el representado conectado, el representante no vota por él: la votación sigue abierta esperando su voto')
+
+    // Beto se desconecta: pasado un rato, el voto de Ana cuenta también por él y se aprueba sin esperarle
     await beto.app.close()
     apps.splice(apps.indexOf(beto), 1)
-    ok('Beto elige a Ana como representante y se desconecta')
-
-    // Ana propone callar a Carla: el voto de Beto lo emite su representante, se aprueba sin esperarle
-    await propose(ana, 'Carla', 'Callar', '10 minutos')
-    await waitFor(async () => (await locked(carla)) === 1, 20000, 'el compositor de Carla se bloquea')
+    await waitFor(async () => (await locked(carla)) === 1, 30000, 'el voto de Ana pasa a contar por Beto ausente y Carla queda callada')
     if (!(await carla.page.locator('.composer textarea').getAttribute('placeholder')).includes('callado')) throw new Error('el aviso de Carla debería decir que la han callado')
-    ok('callar se vota: con el voto de su representante se aprueba sin esperar a Beto, y a Carla se le bloquea el chat')
+    ok('con el representado sin conexión, su representante vota por él y la decisión sale sin esperarle')
 
     // Beto vuelve y se le cuenta lo que pasó
     const beto2 = await launch(net, 'Beto', { profile: beto.profile, noKey: true, env: { HUMBLECHAT_GOV: GOV } }); apps.push(beto2)
     await beto2.page.waitForSelector('.gov-digest', { timeout: 20000 })
-    const digest = (await beto2.page.locator('.gov-digest').textContent())
-    if (!digest.includes('Aprobada') || !digest.includes('Callar a Carla') || !digest.includes('Ana votó a favor por ti')) throw new Error('el resumen debería contar la decisión y el voto de su representante: ' + digest)
+    const digest = await beto2.page.locator('.gov-digest').textContent()
+    if (!digest.includes('Aprobada') || !digest.includes('Callar a Carla') || !digest.includes('Ana votó a favor por ti mientras no estabas conectado')) throw new Error('el resumen debería contar la decisión y el voto de su representante: ' + digest)
     await beto2.page.locator('.modal .btn.brand', { hasText: 'Entendido' }).click()
     ok('al volver, «mientras no estabas» cuenta la decisión y que su representante votó por él')
 
-    // Levantar la mordaza: Beto propone, Ana vota a favor a mano (su voto directo)
+    // Levantar la mordaza: Beto propone, Ana vota a favor a mano
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 3, 30000, 'Beto vuelve a verse')
     await propose(beto2, 'Carla', 'Levantar la mordaza')
     await vote(ana, 'Levantar la mordaza')
@@ -842,14 +860,11 @@ async function gobierno() {
     await waitFor(async () => (await texts(ana)).some((t) => t.includes('ya puedo hablar')), 15000, 'Carla escribe otra vez')
     ok('levantar la sanción también se vota; con la mayoría, Carla vuelve a escribir')
 
-    // Beto cambia de idea: ya no quiere representante (se puede cambiar en cualquier momento) y vota él mismo
-    await openPanel(beto2)
-    await beto2.page.locator('.gov-rep select').selectOption({ label: 'Nadie: voto yo cuando estoy' })
-    await waitFor(async () => (await view(ana)).members.find((m) => m.id === betoId)?.delegate === null, 15000, 'Ana ve que Beto ya no la tiene de representante')
-    await closePanel(beto2)
-
-    // Echar a Carla: la llave de la sala cambia y Ana y Beto siguen hablando sin ella
+    // Echar a Carla: Beto sigue teniendo a Ana de representante pero está conectado, así que tiene que votar él
     await propose(ana, 'Carla', 'Echar')
+    await sleep(4500)
+    const ech = async (p) => (await view(p)).proposals.find((x) => x.s === 'echar')
+    if ((await ech(ana)).status !== 'open') throw new Error('con Beto conectado, la votación de echar no debe cerrarse sin su voto')
     await vote(beto2, 'Echar a Carla')
     await carla.page.waitForSelector('.modal', { timeout: 20000 })
     if (!(await carla.page.locator('.modal h2').textContent()).includes('echado')) throw new Error('Carla debería ver que la han echado')
@@ -858,7 +873,7 @@ async function gobierno() {
     await waitFor(() => JSON.parse(fs.readFileSync(path.join(ana.profile, 'rooms.json'), 'utf8')).rooms[0].epoch === 1, 40000, 'Ana guarda la llave nueva')
     await waitFor(() => JSON.parse(fs.readFileSync(path.join(beto.profile, 'rooms.json'), 'utf8')).rooms[0].epoch === 1, 40000, 'Beto guarda la llave nueva')
     const reg = JSON.parse(fs.readFileSync(path.join(ana.profile, 'rooms.json'), 'utf8')).rooms[0]
-    if (reg.key === parseInvite(inv.code).key || reg.oldKeys.length !== 1) throw new Error('la llave debería haber cambiado y quedar la anterior en gracia: ' + JSON.stringify(reg))
+    if (reg.key === parseCode(code) || reg.oldKeys.length !== 1) throw new Error('la llave debería haber cambiado y quedar la anterior en gracia: ' + JSON.stringify(reg))
     await sleep(2500)
     await say(ana, 'ya sin Carla en la sala')
     await waitFor(async () => (await texts(beto2)).some((t) => t.includes('ya sin Carla en la sala')), 30000, 'Beto sigue recibiendo con la llave nueva')
@@ -866,7 +881,7 @@ async function gobierno() {
     const seen = await texts(carla)
     if (seen.some((t) => t.includes('ya sin Carla en la sala'))) throw new Error('Carla no debería recibir nada tras ser echada')
     if (!seen.some((t) => t.includes('ya puedo hablar'))) throw new Error('lo que Carla ya tenía debería seguir en su equipo')
-    ok('echar se vota: la llave cambia sola, Ana y Beto siguen hablando y Carla se queda con lo que ya tenía, sin lo nuevo')
+    ok('echar se vota (con el representado conectado vota él): la llave cambia sola, Ana y Beto siguen hablando y Carla se queda con lo que ya tenía, sin lo nuevo')
   } catch (e) {
     for (const p of apps) { // qué capas (modales) había abiertas en cada instancia: si algo tapa la interfaz, aquí se ve cuál
       try { console.error(`Capas abiertas en ${p.name}:`, JSON.stringify(await p.page.$$eval('.layer', (els) => els.map((x) => `${x.className} → ${x.textContent.trim().slice(0, 300)}`)))) } catch {}
