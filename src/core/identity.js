@@ -7,6 +7,7 @@ const path = require('path')
 const crypto = require('crypto')
 const DHT = require('hyperdht')
 const { LIMITS } = require('./constants')
+const { Vault } = require('./vault')
 
 function defaultName() {
   let n = 'Amigo'
@@ -19,14 +20,14 @@ function cleanName(s) {
   return String(s || '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.name)
 }
 
-function loadIdentity(dir) {
+function loadIdentity(dir, vault = null) {
+  vault = vault || new Vault(null)
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, 'identity.json')
-  let data = null
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8')) } catch {}
+  let data = vault.readJson(file, 'identity') // cifrada en disco; si no se puede abrir, lanza (nunca se crea otra identidad encima)
   if (!data || !/^[0-9a-f]{64}$/.test(data.seed || '')) {
     data = { seed: crypto.randomBytes(32).toString('hex'), name: defaultName() }
-    fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600 })
+    vault.writeJson(file, data, 'identity')
   }
   const keyPair = DHT.keyPair(Buffer.from(data.seed, 'hex'))
   const id = keyPair.publicKey.toString('hex')
@@ -36,7 +37,7 @@ function loadIdentity(dir) {
     get name() { return cleanName(data.name) || defaultName() },
     setName(n) {
       data.name = cleanName(n) || defaultName()
-      fs.writeFileSync(file, JSON.stringify(data), { mode: 0o600 })
+      vault.writeJson(file, data, 'identity')
       return data.name
     }
   }

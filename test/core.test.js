@@ -116,7 +116,7 @@ test('los adjuntos se replican por contenido y se verifican', async () => {
   const att = a.addBlob(img, { name: 'foto.png', mime: 'image/png', w: 10, ht: 10 })
   a.send('fotos', '', [att])
   await waitFor(() => b.blobs.has(att.h), 10000, 'B descarga el adjunto')
-  assert.ok(fs.readFileSync(b.blobs.path(att.h)).equals(img))
+  assert.ok(b.blobs.read(att.h).equals(img))
   // Un nodo que llega tarde también lo recibe al sincronizar.
   const c = await spawn(K)
   await waitFor(() => c.blobs.has(att.h), 15000, 'C (tardío) descarga el adjunto')

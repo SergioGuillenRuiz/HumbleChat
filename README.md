@@ -94,7 +94,7 @@ Lo que se cede a cambio de no depender de nadie, dicho claro:
 - Si nadie de la sala está conectado, no hay forma de recibir lo que se escribió mientras tanto.
 - Echar a alguien se vota y cambia la llave de la sala, pero esa persona se queda con lo que ya había recibido: no se puede «des-enviar». Una sala sin al menos dos miembros además del afectado no puede sancionar a nadie (entrar sí se puede votar con uno solo).
 - Los mensajes directos ocultan su contenido, no su existencia: el resto de la sala puede ver que dos personas se escriben y cuándo.
-- El historial se guarda **sin cifrar** en el disco de cada equipo: quien tenga acceso a tu ordenador puede leerlo.
+- El historial, los archivos, tu identidad y las llaves de las salas se guardan **cifrados** en el disco (AES-256), con una clave que la aplicación crea sola y guarda en el llavero del sistema (Windows, macOS, Linux con llavero): no hay contraseña ni pantalla de verificación, y fuera de la aplicación son bytes sin sentido. Protege frente a copiar el disco o el perfil, o entrar con otro usuario del sistema; no frente a un programa malicioso que corra con tu mismo usuario y la sesión abierta. En Linux sin llavero la clave queda en un archivo junto a los datos: solo evita lecturas casuales (Ajustes, Diagnóstico lo indica). Lo que ya tenías en claro se cifra solo al actualizar.
 - El audio del sistema al compartir pantalla solo existe en Windows y puede incluir las voces de la llamada. En Wayland la tecla global de pulsar para hablar puede no funcionar.
 
 ## Servicios externos

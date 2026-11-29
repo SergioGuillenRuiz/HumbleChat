@@ -289,6 +289,7 @@ async function buildReport(voice) {
     'HumbleChat ' + d.version + ' · ' + d.platform + ' ' + d.arch + ' · Electron ' + d.electron,
     line('Red P2P', { online: 'conectada', connecting: 'buscando…', offline: 'sin Internet' }[d.status.state] || d.status.state),
     line('Servicios de red', d.network),
+    line('Cifrado de datos', { os: 'activo (llavero del sistema)', file: 'activo, pero SIN llavero del sistema: la clave está en un archivo junto a los datos (protege poco)', env: 'activo (clave de pruebas)' }[d.vault] || 'no'),
     ...(state.nat ? [line('Tipo de red (NAT)', { cone: 'cono (bueno)', symmetric: 'simétrico (problemático)', unknown: 'desconocido', blocked: 'UDP bloqueado' }[state.nat.type]), '                       ' + state.nat.text] : []),
     ...(d.status.mismatch ? [line('¡Atención!', 'un amigo tiene OTRA VERSIÓN de la app y no puede conectarse')] : []),
     line('Amigos conectados', d.peers.length + (d.peers.length ? '  (' + d.peers.map((p) => `${p.name} ${p.link}, ${p.app ? 'versión ' + p.app : 'versión anterior a la 0.2.2'}`).join('; ') + ')' : '')),

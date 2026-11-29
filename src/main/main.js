@@ -1,5 +1,5 @@
 'use strict'
-const { app, BrowserWindow, ipcMain, protocol, session, shell, desktopCapturer, powerMonitor, Notification, Menu, dialog, nativeImage } = require('electron')
+const { app, BrowserWindow, ipcMain, protocol, session, shell, desktopCapturer, powerMonitor, Notification, Menu, dialog, nativeImage, safeStorage } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
@@ -10,6 +10,8 @@ const { createSettings } = require('./settings')
 const { startUpdates } = require('./updates')
 const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
+const { Vault } = require('../core/vault')
+const { loadVaultKey, VaultLocked } = require('./vaultkey')
 const { RoomHub } = require('./roomhub')
 const { osIdleSeconds } = require('./idle')
 const { createMusicPlayer } = require('./musicplayer')
@@ -101,6 +103,8 @@ const MIME = {
 // Cada sala tiene su nodo (su red y su historial) y todos están conectados a la vez; la interfaz enseña la activa.
 const userKeyFile = () => path.join(app.getPath('userData'), 'group.key')
 let rooms = null // RoomStore: lista de salas (rooms.json)
+let vault = new Vault(null) // cifrado en reposo; se abre al arrancar (ver vaultkey.js)
+let vaultMode = 'ninguno'
 let hub = null // RoomHub: los nodos de las salas
 
 /**
@@ -110,14 +114,18 @@ let hub = null // RoomHub: los nodos de las salas
  */
 function openRooms() {
   const env = process.env.HUMBLECHAT_KEY ? process.env.HUMBLECHAT_KEY.trim() : null
-  rooms = new RoomStore(app.getPath('userData'), { fixedKey: env, defaultName: SERVER_NAME })
+  rooms = new RoomStore(app.getPath('userData'), { fixedKey: env, defaultName: SERVER_NAME, vault })
   if (env || rooms.list().length) return
   const found = findGroupKey({
     userDataDir: app.getPath('userData'),
     resourcesDir: app.isPackaged ? process.resourcesPath : null,
     repoRoot: app.isPackaged || process.env.HUMBLECHAT_NO_AUTOKEY ? null : ROOT // NO_AUTOKEY: solo pruebas
   })
-  if (found) { rooms.add(found.key, { adoptLegacy: true }); return }
+  if (found) {
+    rooms.add(found.key, { adoptLegacy: true })
+    if (found.source === userKeyFile()) try { fs.rmSync(userKeyFile(), { force: true }) } catch {} // la llave ya está en rooms.json (cifrado): no queda en claro
+    return
+  }
   if (!app.isPackaged && !process.env.HUMBLECHAT_NO_AUTOKEY) {
     const key = generateKey()
     fs.writeFileSync(path.join(ROOT, 'group.key'), key + '\n', { mode: 0o600 })
@@ -157,7 +165,7 @@ function createRoomNode(room) {
   const n = new ChatNode({
     dir: rooms.dirOf(room), identityDir: rooms.identityDir, groupKey: room.key, bootstrap, dhtOpts, appVersion: app.getVersion(),
     oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder,
-    gov: testGov()
+    gov: testGov(), vault
   })
   const active = () => hub?.node === n
   // Los eventos se agrupan en lotes de 40 ms: al sincronizar un historial largo no se satura la interfaz.
@@ -345,9 +353,9 @@ function registerProtocol() {
         const hash = url.pathname.slice(1)
         const mime = /^image\/[a-z0-9.+-]+$/.test(url.searchParams.get('m') || '') ? url.searchParams.get('m') : 'application/octet-stream'
         if (!/^[0-9a-f]{64}$/.test(hash)) return new Response('bad', { status: 400 })
-        const file = await node.whenBlob(hash, 25000)
-        const body = await fs.promises.readFile(file)
-        return new Response(body, { headers: { 'content-type': mime, 'cache-control': 'max-age=31536000, immutable' } })
+        await node.whenBlob(hash, 25000)
+        const body = node.blobs.read(hash) // se descifra al servirlo; nada en claro en disco
+        return new Response(body, { headers: { 'content-type': mime, 'cache-control': 'no-store' } }) // y sin caché en disco del navegador
       }
     } catch {
       return new Response('not found', { status: 404 })
@@ -453,10 +461,10 @@ function setupIpc() {
   })
   handle('saveBlob', async (_e, hash, name) => {
     if (!/^[0-9a-f]{64}$/.test(hash)) return false
-    const file = await node.whenBlob(hash, 5000)
+    await node.whenBlob(hash, 5000)
     const r = await dialog.showSaveDialog(win, { defaultPath: String(name || 'imagen').replace(/[\\/:*?"<>|]/g, '_') })
     if (r.canceled || !r.filePath) return false
-    await fs.promises.copyFile(file, r.filePath)
+    await node.blobs.copyTo(hash, r.filePath) // la copia que eliges guardar sí queda en claro
     return true
   })
   handle('listScreens', async () => {
@@ -478,6 +486,7 @@ function setupIpc() {
     electron: process.versions.electron,
     network: network.source === 'por defecto' ? 'públicos (DHT Hyperswarm + STUN)' : 'propios (' + path.basename(network.source) + ')',
     update: updates?.lastCheck?.() ?? null,
+    vault: vaultMode,
     ...node.diagnostics()
   }))
   handle('openExternal', (_e, url) => openExternal(url))
@@ -610,6 +619,17 @@ app.on('window-all-closed', () => app.quit())
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
   settings = createSettings(app.getPath('userData'))
+  try { // el cifrado en reposo: la clave se abre sola (llavero del sistema), sin preguntar nada
+    const k = loadVaultKey({ dir: app.getPath('userData'), safeStorage })
+    vault = new Vault(k.key)
+    vaultMode = k.mode
+  } catch (e) {
+    dialog.showErrorBox('HumbleChat no puede abrir tus datos', e instanceof VaultLocked
+      ? 'Tus datos están cifrados con una clave del llavero de este usuario del sistema y ahora no se puede abrir (¿otro usuario, o se reinició el llavero?). No se ha tocado nada.'
+      : `No se pudo preparar el cifrado de tus datos: ${e.message}`)
+    app.exit(1)
+    return
+  }
   registerProtocol()
   setupSession()
   music = createMusicPlayer({ fake: process.env.HUMBLECHAT_FAKE_MUSIC === 'watch' ? 'watch' : !!process.env.HUMBLECHAT_FAKE_MUSIC, onEvent: (evt) => send('music', { evt }) })

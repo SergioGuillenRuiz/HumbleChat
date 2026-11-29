@@ -21,6 +21,7 @@ const { loadIdentity } = require('./identity')
 const { Store, cleanEvent, cleanChannelName, CHAN_ID } = require('./store')
 const dmcrypto = require('./dmcrypto')
 const { Blobs } = require('./blobs')
+const { Vault } = require('./vault')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
@@ -131,8 +132,9 @@ class ChatNode extends EventEmitter {
    * @param {object} [o.dhtOpts]  opciones extra para la DHT (solo tests: host 127.0.0.1)
    * @param {object} [o.relay]    tiempos del relé de presencia y señales (solo tests)
    */
-  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, gov = {} }) {
+  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, gov = {}, vault = null }) {
     super()
+    this.vault = vault || new Vault(null) // cifrado en reposo (vault.js); sin clave, todo en claro (pruebas)
     this.identityDir = identityDir || dir // la identidad es una sola para todas las salas; el historial, de cada una
     this.rediscoverCfg = { firstMs: 15000, maxMs: 120000, connectedMs: 180000, tickMs: 2000, ...rediscover }
     this.appVersion = String(appVersion || '').slice(0, 20)
@@ -187,10 +189,11 @@ class ChatNode extends EventEmitter {
   get name() { return this.store.names.get(this.id)?.name || this.identity.name }
 
   async start() {
-    this.identity = loadIdentity(this.identityDir)
-    this.store = new Store(path.join(this.dir, 'log'))
+    this.identity = loadIdentity(this.identityDir, this.vault)
+    this.store = new Store(path.join(this.dir, 'log'), this.vault)
     this.store.open()
-    this.blobs = new Blobs(path.join(this.dir, 'blobs'))
+    this.blobs = new Blobs(path.join(this.dir, 'blobs'), this.vault)
+    this.blobs.migrate().catch(() => {}) // adjuntos de antes del cifrado: se cifran en segundo plano
     this.lastTs = 0
     this._loadGovMeta()
     this._refreshGov()
@@ -305,6 +308,7 @@ class ChatNode extends EventEmitter {
   }
 
   _members() {
+    if (this._pending()) return [] // quien aún no es miembro no ve a nadie de la sala
     const ids = new Set(this.store.members().keys())
     const waiting = new Set([...this.limited].filter((p) => p.limited === 'pending').map((p) => p.id)) // conectados esperando que los admitan
     for (const id of waiting) ids.add(id)
@@ -464,7 +468,7 @@ class ChatNode extends EventEmitter {
     }
     if (bytes.length > LIMITS.avatar) throw new Error('El avatar pesa demasiado.')
     const { h, size } = this.blobs.put(Buffer.from(bytes))
-    try { fs.writeFileSync(file, Buffer.from(bytes)) } catch {}
+    try { this.vault.writeFile(file, Buffer.from(bytes), 'avatar') } catch {}
     this._author({ t: 'prof', name: this.name, av: h, avs: size })
     return h
   }
@@ -474,9 +478,9 @@ class ChatNode extends EventEmitter {
     const mine = this.store.names.get(this.id)
     const file = path.join(this.identityDir, 'avatar.bin')
     let bytes = null
-    try { bytes = fs.readFileSync(file) } catch {}
+    try { bytes = this.vault.openFile(fs.readFileSync(file), 'avatar') } catch {}
     if (!bytes && mine?.av) { // avatar de antes de tener varias salas: solo estaba como adjunto de esta sala
-      try { bytes = fs.readFileSync(this.blobs.path(mine.av)); fs.writeFileSync(file, bytes) } catch { bytes = null }
+      try { bytes = this.blobs.read(mine.av); this.vault.writeFile(file, bytes, 'avatar') } catch { bytes = null }
     }
     if (bytes && bytes.length > 0 && bytes.length <= LIMITS.avatar) {
       const { h, size } = this.blobs.put(bytes)
@@ -551,14 +555,14 @@ class ChatNode extends EventEmitter {
     return { h, size, name, mime: meta.mime, w: meta.w, ht: meta.ht }
   }
 
-  /** Ruta local de un adjunto; si falta lo pide a los demás (reintentando) y espera. */
+  /** Espera a tener un adjunto (si falta, lo pide a los demás reintentando). Se lee después con `blobs.read(h)` (descifrado). */
   whenBlob(h, timeout = 20000) {
-    if (this.blobs.has(h)) return Promise.resolve(this.blobs.path(h))
+    if (this.blobs.has(h)) return Promise.resolve(h)
     return new Promise((resolve, reject) => {
       const done = (fn, v) => { clearTimeout(t); clearInterval(retry); this.off('blob', onBlob); fn(v) }
       const t = setTimeout(() => done(reject, new Error('timeout')), timeout)
       const retry = setInterval(() => this._pumpBlobs(h), 3000)
-      const onBlob = (got) => { if (got === h) done(resolve, this.blobs.path(h)) }
+      const onBlob = (got) => { if (got === h) done(resolve, h) }
       this.on('blob', onBlob)
       this._pumpBlobs(h)
     })
@@ -756,14 +760,14 @@ class ChatNode extends EventEmitter {
   _govFile() { return path.join(this.dir, 'gov.json') }
 
   _loadGovMeta() {
-    try { this.govMeta = JSON.parse(fs.readFileSync(this._govFile(), 'utf8')) || {} } catch { this.govMeta = {} }
+    try { this.govMeta = this.vault.readJson(this._govFile(), 'gov') || {} } catch { this.govMeta = {} }
     if (typeof this.govMeta !== 'object' || Array.isArray(this.govMeta)) this.govMeta = {}
     this.hadHistory = this.store.events.size > 0 // antes de que esta ejecución escriba nada: ¿es una sala que ya tenía historia?
     if (this.govMeta.seen === undefined) { this.govMeta.seen = Date.now(); this._saveGovMeta() }
   }
 
   _saveGovMeta() {
-    try { fs.writeFileSync(this._govFile() + '.tmp', JSON.stringify(this.govMeta)); fs.renameSync(this._govFile() + '.tmp', this._govFile()) } catch {}
+    try { this.vault.writeJson(this._govFile(), this.govMeta, 'gov') } catch {}
   }
 
   _liveOldKeys() {

@@ -12,6 +12,7 @@
 // Con HUMBLECHAT_KEY (pruebas y despliegues fijos) hay una sola sala, fijada, y rooms.json ni se lee ni se escribe.
 const fs = require('fs')
 const path = require('path')
+const { Vault } = require('../core/vault')
 const { fingerprint } = require('../core/groupkey')
 
 const LEGACY_DIR = 'data'
@@ -29,8 +30,10 @@ class RoomStore {
    * @param {object} [o]
    * @param {string} [o.fixedKey] sala fijada por el entorno: modo de una sola sala sin persistencia
    * @param {string} [o.defaultName] nombre de la primera sala
+   * @param {import('../core/vault').Vault} [o.vault] cifrado en reposo (rooms.json lleva las llaves de las salas)
    */
-  constructor(userDataDir, { fixedKey = null, defaultName = 'HumbleChat' } = {}) {
+  constructor(userDataDir, { fixedKey = null, defaultName = 'HumbleChat', vault = null } = {}) {
+    this.vault = vault || new Vault(null)
     this.root = userDataDir
     this.file = path.join(userDataDir, 'rooms.json')
     this.defaultName = defaultName
@@ -46,13 +49,16 @@ class RoomStore {
 
   _load() {
     let data = null
-    try { data = JSON.parse(fs.readFileSync(this.file, 'utf8')) } catch (e) {
-      if (e.code !== 'ENOENT') { // un rooms.json estropeado no se pisa: se guarda aparte por si hay que recuperar llaves
-        try { fs.copyFileSync(this.file, this.file + '.corrupto') } catch {}
-      }
+    let raw
+    try { raw = fs.readFileSync(this.file) } catch { return } // aún no hay salas guardadas
+    const plain = this.vault.openFile(raw, 'rooms')
+    if (!plain) throw new Error('No se pueden descifrar las salas guardadas: falta la clave de cifrado o es otra') // nunca se pisa
+    try { data = JSON.parse(plain.toString('utf8')) } catch { // un rooms.json estropeado no se pisa: se guarda aparte por si hay que recuperar llaves
+      try { fs.copyFileSync(this.file, this.file + '.corrupto') } catch {}
       return
     }
     if (!data || !Array.isArray(data.rooms)) return
+    this._migrate = this.vault.on && !this.vault.isSealedFile(raw) // estaba en claro (versión anterior): se guarda cifrado al terminar de cargar
     const seen = new Set()
     for (const r of data.rooms) {
       if (!r || typeof r.key !== 'string' || r.key.length < 16) continue
@@ -71,14 +77,13 @@ class RoomStore {
       })
     }
     this.activeId = this.rooms.some((r) => r.id === data.active) ? data.active : this.rooms[0]?.id ?? null
+    if (this._migrate) this.save()
   }
 
   save() {
     if (this.locked) return
     fs.mkdirSync(this.root, { recursive: true })
-    const tmp = this.file + '.tmp'
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, active: this.activeId, rooms: this.rooms }, null, 1), { mode: 0o600 })
-    fs.renameSync(tmp, this.file)
+    this.vault.writeFile(this.file, Buffer.from(JSON.stringify({ v: 1, active: this.activeId, rooms: this.rooms }, null, 1)), 'rooms')
   }
 
   list() { return this.rooms.slice() }

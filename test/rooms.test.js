@@ -295,7 +295,7 @@ test('tu nombre y tu avatar te siguen a una sala nueva (y al actualizar desde an
     const mine = b.store.names.get(b.id)
     assert.equal(mine.name, 'Marta')
     assert.equal(mine.av, hash)
-    assert.ok(fs.readFileSync(b.blobs.path(hash)).equals(png), 'el adjunto del avatar está también en la sala nueva')
+    assert.ok(b.blobs.read(hash).equals(png), 'el adjunto del avatar está también en la sala nueva')
     // quitar el avatar lo quita en las salas nuevas
     a.setAvatar(null)
     const c = await mk(path.join(home, 'rooms', 'C'))

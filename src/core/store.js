@@ -13,6 +13,7 @@ const { CHANNELS, LIMITS } = require('./constants')
 const { cleanName } = require('./identity')
 const { verify, HEX128 } = require('./sign')
 const { cleanGov } = require('./gov')
+const { Vault } = require('./vault')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
@@ -113,8 +114,9 @@ const idOf = (ev) => `${ev.a}:${ev.n}`
 const cmp = (x, y) => x.ts - y.ts || (idOf(x) < idOf(y) ? -1 : idOf(x) > idOf(y) ? 1 : 0)
 
 class Store {
-  constructor(dir) {
+  constructor(dir, vault = null) {
     this.dir = dir
+    this.vault = vault || new Vault(null) // el historial se guarda cifrado línea a línea (vault.js)
     this.file = path.join(dir, 'events.jsonl')
     this.events = new Map() // id -> evento (todos)
     this.contig = new Map() // autor -> mayor n sin huecos
@@ -137,17 +139,38 @@ class Store {
 
   open() {
     fs.mkdirSync(this.dir, { recursive: true })
+    let plainLines = 0
+    let sealedLines = 0
+    let unreadable = 0
     try {
       for (const line of fs.readFileSync(this.file, 'utf8').split('\n')) {
         if (!line) continue
+        const got = this.vault.openLine(line)
+        if (!got) { unreadable++; continue }
+        if (got.plain) plainLines++
+        else sealedLines++
         try {
-          const ev = cleanEvent(JSON.parse(line))
+          const ev = cleanEvent(JSON.parse(got.text))
           if (ev) this._insert(ev)
         } catch {}
       }
     } catch {}
-    this.out = fs.createWriteStream(this.file, { flags: 'a' })
+    // Si había historial cifrado y no se ha podido abrir NADA, la clave no es la de este historial: se para, para no mezclarlo ni pisarlo.
+    if (unreadable && !sealedLines && !plainLines) throw new Error('No se puede descifrar el historial de esta sala: falta la clave de cifrado o es otra')
+    // Historial de antes del cifrado: se reescribe cifrado (temporal + renombrar, comprobando antes que se lee igual)
+    if (this.vault.on && plainLines) this._encryptInPlace()
+    this.out = fs.createWriteStream(this.file, { flags: 'a', mode: 0o600 })
     this.out.on('error', () => {})
+  }
+
+  _encryptInPlace() {
+    const lines = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean)
+    const out = lines.map((l) => { const g = this.vault.openLine(l); return g ? this.vault.sealLine(g.text) : l })
+    const tmp = this.file + '.enc'
+    fs.writeFileSync(tmp, out.join('\n') + '\n', { mode: 0o600 })
+    const back = fs.readFileSync(tmp, 'utf8').split('\n').filter(Boolean)
+    if (back.length !== lines.length || !back.every((l, i) => this.vault.openLine(l)?.text === this.vault.openLine(lines[i])?.text)) { fs.rmSync(tmp, { force: true }); return }
+    fs.renameSync(tmp, this.file)
   }
 
   close() {
@@ -173,7 +196,7 @@ class Store {
     if (this.events.has(idOf(ev))) return 'dup'
     if (!verify(ev)) return 'bad'
     this._insert(ev)
-    this.pendingWrite.push(JSON.stringify(ev) + '\n')
+    this.pendingWrite.push(this.vault.sealLine(JSON.stringify(ev)) + '\n')
     if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => { this.flushTimer = null; this._flush() }, 50)
       this.flushTimer.unref?.()

@@ -7,7 +7,7 @@ const os = require('os')
 const path = require('path')
 const http = require('http')
 const crypto = require('crypto')
-const { startNet, launch, sleep, waitFor, capturarFallo } = require('./lib')
+const { startNet, launch, sleep, waitFor, capturarFallo, vault, readRooms, readLog, readBlob } = require('./lib')
 const { file: WAV } = require('./make-wav')
 const { execSync } = require('child_process')
 const { formatCode, fingerprint, parseCode } = require('../src/core/groupkey')
@@ -119,7 +119,7 @@ async function content() {
     if ((await count(c, '.ch.dm')) !== 0) throw new Error('Carla no debería ver ninguna conversación')
     const leaked = await c.page.evaluate(() => document.body.innerText.includes('4711'))
     if (leaked) throw new Error('Carla ve el contenido del directo')
-    const carlaStore = fs.readFileSync(path.join(c.profile, 'data', 'log', 'events.jsonl'), 'utf8')
+    const carlaStore = readLog(c.profile) // en disco está cifrado: se descifra con la clave de pruebas
     if (carlaStore.includes('candado')) throw new Error('el texto en claro se guardó en el disco de Carla')
     if (!carlaStore.includes('"t":"dm"')) throw new Error('Carla debería replicar el evento cifrado')
     ok('el tercero replica el evento pero no lo lee: ni en pantalla ni en su disco')
@@ -147,7 +147,7 @@ async function content() {
     await b.page.locator('.file .btn', { hasText: 'Descargar' }).click()
     await b.page.locator('.file .btn', { hasText: 'Guardar como' }).waitFor({ timeout: 20000 })
     const h = crypto.createHash('sha256').update(pdf).digest('hex')
-    if (!fs.readFileSync(path.join(b.profile, 'data', 'blobs', h)).equals(pdf)) throw new Error('contenido distinto')
+    if (!readBlob(b.profile, h).equals(pdf)) throw new Error('contenido distinto')
     ok('"Descargar" lo trae (verificado por hash) y ofrece "Guardar como…"')
 
     console.log('Avatares')
@@ -731,13 +731,19 @@ async function salas() {
     await waitFor(async () => (await texts(prev)).some((t) => t.includes('historial de antes')), 10000, 'se guarda')
     await prev.app.close()
     fs.writeFileSync(path.join(prev.profile, 'group.key'), net.key + '\n') // el formato de llave de antes
-    const logAntes = fs.readFileSync(path.join(prev.profile, 'data', 'log', 'events.jsonl'), 'utf8')
+    // y el historial en claro, como lo dejaba la versión anterior (sin cifrado)
+    const logFile = path.join(prev.profile, 'data', 'log', 'events.jsonl')
+    const enClaro = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => vault.openLine(l).text).join('\n') + '\n'
+    fs.writeFileSync(logFile, enClaro)
     const upd = await launch(net, 'Dani', { profile: prev.profile, noKey: true }); apps.push(upd)
     await waitFor(async () => (await texts(upd)).some((t) => t.includes('historial de antes de actualizar')), 15000, 'el historial de antes sigue ahí')
-    const reg = JSON.parse(fs.readFileSync(path.join(prev.profile, 'rooms.json'), 'utf8'))
+    const reg = readRooms(prev.profile)
     if (reg.rooms.length !== 1 || reg.rooms[0].dir !== 'data') throw new Error('la sala de antes debería conservar su carpeta data: ' + JSON.stringify(reg.rooms))
-    if (!fs.readFileSync(path.join(prev.profile, 'data', 'log', 'events.jsonl'), 'utf8').startsWith(logAntes)) throw new Error('el historial de antes se alteró')
-    ok('actualizar desde una versión anterior: la sala de siempre conserva su historial sin moverlo')
+    const ahora = fs.readFileSync(logFile, 'utf8')
+    if (ahora.includes('historial de antes')) throw new Error('el historial de antes debería haberse cifrado al actualizar')
+    if (!ahora.split('\n').filter(Boolean).every((l) => l.startsWith('~'))) throw new Error('todas las líneas del historial deberían estar cifradas')
+    if (fs.existsSync(path.join(prev.profile, 'group.key'))) throw new Error('la llave en claro (group.key) debería haberse borrado al pasarla a rooms.json cifrado')
+    ok('actualizar desde una versión anterior: la sala de siempre conserva su historial (ahora cifrado) y su llave deja de estar en claro')
   } catch (e) {
     await capturarFallo('e2e2-salas')
     throw e
@@ -892,9 +898,9 @@ async function gobierno() {
     if (!(await carla.page.locator('.modal h2').textContent()).includes('echado')) throw new Error('Carla debería ver que la han echado')
     await carla.page.locator('.modal .btn.link').click() // seguir viendo el historial
     await waitFor(async () => (await locked(carla)) === 1, 10000, 'compositor bloqueado al expulsarla')
-    await waitFor(() => JSON.parse(fs.readFileSync(path.join(ana.profile, 'rooms.json'), 'utf8')).rooms[0].epoch === 1, 40000, 'Ana guarda la llave nueva')
-    await waitFor(() => JSON.parse(fs.readFileSync(path.join(beto.profile, 'rooms.json'), 'utf8')).rooms[0].epoch === 1, 40000, 'Beto guarda la llave nueva')
-    const reg = JSON.parse(fs.readFileSync(path.join(ana.profile, 'rooms.json'), 'utf8')).rooms[0]
+    await waitFor(() => readRooms(ana.profile).rooms[0].epoch === 1, 40000, 'Ana guarda la llave nueva')
+    await waitFor(() => readRooms(beto.profile).rooms[0].epoch === 1, 40000, 'Beto guarda la llave nueva')
+    const reg = readRooms(ana.profile).rooms[0]
     if (reg.key === parseCode(code) || reg.oldKeys.length !== 1) throw new Error('la llave debería haber cambiado y quedar la anterior en gracia: ' + JSON.stringify(reg))
     await sleep(2500)
     await say(ana, 'ya sin Carla en la sala')
@@ -912,6 +918,43 @@ async function gobierno() {
     throw e
   } finally {
     await close()
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
+/** Cifrado en reposo con el llavero de verdad (sin la clave de pruebas): lo guardado no se lee y todo vuelve al reabrir. */
+async function cifrado() {
+  const net = await startNet()
+  const apps = []
+  try {
+    console.log('Cifrado en reposo: nada legible en disco')
+    const secreto = 'texto-secreto-' + crypto.randomBytes(5).toString('hex')
+    let ana = await launch(net, 'Ana', { realVault: true }); apps.push(ana)
+    await say(ana, secreto)
+    await waitFor(async () => (await ana.page.locator('.msg').allTextContents()).some((t) => t.includes(secreto)), 10000, 'se escribe')
+    await sleep(500)
+    await ana.app.close()
+    apps.length = 0
+    const todos = []
+    const rec = (p) => { for (const f of fs.readdirSync(p, { withFileTypes: true })) { const q = path.join(p, f.name); f.isDirectory() ? rec(q) : todos.push(q) } }
+    rec(path.join(ana.profile, 'data'))
+    for (const f of todos) {
+      const bytes = fs.readFileSync(f)
+      if (bytes.includes(Buffer.from(secreto))) throw new Error(`${path.relative(ana.profile, f)} tiene el mensaje en claro`)
+      if (path.basename(f) === 'identity.json' && bytes.includes(Buffer.from('seed'))) throw new Error('identity.json tiene la clave de identidad en claro')
+    }
+    const log = fs.readFileSync(path.join(ana.profile, 'data', 'log', 'events.jsonl'), 'utf8').split('\n').filter(Boolean)
+    if (!log.length || !log.every((l) => l.startsWith('~'))) throw new Error('el historial debería estar cifrado línea a línea')
+    if (!fs.existsSync(path.join(ana.profile, 'vault.bin'))) throw new Error('debería haberse creado la clave en vault.bin')
+    ok('historial e identidad ilegibles en disco, con la clave creada sola')
+    ana = await launch(net, 'Ana', { profile: ana.profile, realVault: true }); apps.push(ana)
+    await waitFor(async () => (await ana.page.locator('.msg').allTextContents()).some((t) => t.includes(secreto)), 15000, 'el historial vuelve al reabrir')
+    ok('al volver a abrir la aplicación, el historial se lee sin que el usuario haga nada')
+  } catch (e) {
+    await capturarFallo('e2e2-cifrado')
+    throw e
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
     await net.testnet.destroy().catch(() => {})
   }
 }
@@ -971,6 +1014,7 @@ async function tunel() {
   if (!only || only === 'tunel') await tunel()
   if (!only || only === 'salas') await salas()
   if (!only || only === 'gobierno') await gobierno()
+  if (!only || only === 'cifrado') await cifrado()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
   if (!only || only === 'musica') await musica('embed')
