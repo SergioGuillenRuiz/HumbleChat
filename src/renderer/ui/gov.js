@@ -29,7 +29,7 @@ export const roleOfMember = (id) => state.byId.get(id)?.gov?.role || null
 
 /** «Callar a Ana durante 1 h», «Echar a Luis de la sala»… */
 export function describe(p) {
-  const who = p.w ? member(p.w).name : ''
+  const who = p.name || (p.w ? member(p.w).name : '') // quien pide entrar: el nombre que trae su petición
   const dur = p.d ? ` durante ${fmtDur(p.d)}` : ' hasta que se levante'
   switch (p.s) {
     case 'echar': return `Echar a ${who} de la sala`
@@ -103,7 +103,7 @@ function sections() {
 }
 
 function roleNote(role) {
-  if (role === 'pendiente') return h('div.gov-note', 'Los miembros están votando si te admiten. Mientras tanto puedes leer y escribir, pero no votar ni proponer.')
+  if (role === 'pendiente') return h('div.gov-note', 'Los miembros están votando si te admiten. Hasta entonces no puedes ver ni escribir nada de la sala.')
   if (role === 'expulsado') return h('div.gov-note.bad', 'Te han echado de esta sala por votación.')
   return null
 }
@@ -245,14 +245,10 @@ export function onNotice(items) {
     toast(text, kind === 'new' ? 'warn' : 'info', 9000)
     if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title, body: text, ch: state.view.ch }).catch(() => {})
   }
-  // Quien pide entrar no avisa de uno en uno: si llegan varias a la vez (alguien intentando colar gente), un solo aviso
-  const entries = items.filter((it) => it.k === 'new' && it.s === 'admitir')
-  if (entries.length === 1) show('new', `${member(entries[0].w).name} quiere entrar en la sala. Vota en «Votaciones».`, 'Quiere entrar alguien')
-  else if (entries.length > 1) show('new', `${entries.length} personas quieren entrar en la sala. Míralo en «Votaciones».`, 'Quieren entrar varias personas')
+  // Un aviso por cada petición o propuesta: el grupo es pequeño y cada entrada hay que votarla
   for (const it of items) {
-    if (it.s === 'admitir' && it.k === 'new') continue
-    if (it.k === 'new') show('new', `${member(it.author).name} propone: ${describe(it)}. Vota en «Votaciones».`, 'Nueva votación')
-    else if (it.s === 'admitir' && it.w === state.me.id) show('decision', 'Los miembros te han admitido en la sala: ya puedes votar y proponer.', 'Te han admitido')
+    if (it.k === 'new' && it.s === 'admitir') show('new', `${describe(it)}. Vota en «Votaciones».`, 'Quiere entrar alguien')
+    else if (it.k === 'new') show('new', `${member(it.author).name} propone: ${describe(it)}. Vota en «Votaciones».`, 'Nueva votación')
     else show('decision', `Se ha aprobado: ${describe(it)}.`, 'Votación aprobada')
   }
   if (state.notify.sounds) play('message')
@@ -288,4 +284,40 @@ export function memberTag(m) {
   if (g.silenced) return h('span.m-tag.bad', { tip: 'Silenciado en las llamadas por votación' }, 'silenciado')
   if (g.role === 'pendiente') return h('span.m-tag', { tip: 'Los miembros están votando si lo admiten' }, 'pendiente')
   return null
+}
+
+// ───────────── Quien aún no es miembro: no ve ni escribe nada de la sala ─────────────
+/**
+ * Tapa toda la sala (menos la barra de salas) mientras los miembros votan la entrada. La aplicación ya no recibe nada de la sala
+ * (ver node.js: conexión limitada); esto solo lo dice con claridad. Al ser admitido se recarga la interfaz con la sala entera.
+ */
+export function mountEntering() {
+  let wall = null
+  let was = !!state.gov?.entering
+  const render = () => {
+    const entering = !!state.gov?.entering
+    if (!entering) {
+      wall?.remove()
+      wall = null
+      if (was) location.reload() // lo han admitido: se vuelve a cargar con lo que ya le llega
+      was = false
+      return
+    }
+    was = true
+    const shell = document.querySelector('.shell')
+    if (!shell) return
+    const mineP = (state.gov.proposals || []).find((p) => p.s === 'admitir' && p.status === 'open' && p.w === state.gov.me_id)
+    const room = state.rooms.find((r) => r.active) || { id: state.roomId, name: state.server }
+    const content = h('div.wall-box',
+      h('div.setup-logo', icon('people', 34)),
+      h('h1', 'Esperando a que te admitan'),
+      h('p.muted', 'Los miembros de la sala tienen que aprobar tu entrada por votación (hace falta más de la mitad). Hasta entonces no puedes ver ni escribir nada de la sala. No tienes que hacer nada: cuando te admitan, entrarás solo.'),
+      mineP && h('p.wall-count', `${mineP.yes} a favor de los ${mineP.need} que hacen falta · caduca en ${fmtLeft(mineP.expires)}`),
+      !mineP && h('p.muted', 'Enviando tu petición…'),
+      h('button.btn.secondary', { onclick: () => leaveRoomFlow(room) }, 'Salir de esta sala'))
+    if (!wall) { wall = h('div.pending-wall'); shell.append(wall) }
+    fill(wall, content)
+  }
+  bus.on('gov', render)
+  render()
 }

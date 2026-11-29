@@ -8,7 +8,7 @@ import { mountRail } from './ui/rail.js'
 import { startAfk } from './afk.js'
 import { mountTools } from './ui/tools.js'
 import { mountMusic } from './ui/music.js'
-import { openDigest, onNotice, onExpelled } from './ui/gov.js'
+import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
 import { mountVoiceView, render as renderVoiceView } from './ui/voiceview.js'
 import { voice, musicBus } from './voice.js'
 import { toast, setVoiceApi } from './ui/overlays.js'
@@ -106,6 +106,7 @@ async function boot() {
   mountMusic()
   onView()
   bus.emit('unread')
+  mountEntering() // quien aún no es miembro ve solo una pantalla de espera
   catchUpGov()
   if (state.gov?.expelledMe) setTimeout(onExpelled, 600)
   if (isFirstLaunch) setTimeout(() => toast(`Tus amigos te verán como «${state.me.name}». Puedes cambiarlo en Ajustes (⚙ abajo a la izquierda).`), 1500)

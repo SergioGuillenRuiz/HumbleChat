@@ -275,7 +275,7 @@ export async function openInvite() {
       h('p.muted', 'No hay cuentas: tu amigo solo necesita la aplicación y el código de la sala.'),
       step(1, 'Pásale la aplicación', 'Que la descargue de la página del proyecto (instalador de Windows o AppImage de Linux). Se actualiza sola.'),
       state.releasesUrl && h('div.code-box', h('code', state.releasesUrl), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(state.releasesUrl).then(() => toast('Enlace de descarga copiado', 'ok')) }, 'Copiar')),
-      step(2, 'Pásale el código de sala', 'Al abrirla por primera vez le pide el código: que lo pegue y listo. Al entrar, los miembros votan su admisión (hace falta más de la mitad); hasta entonces puede leer y escribir, pero no votar.'),
+      step(2, 'Pásale el código de sala', 'Al abrirla por primera vez le pide el código: que lo pegue y listo. Al entrar, los miembros votan su admisión (hace falta más de la mitad); hasta entonces no ve ni escribe nada de la sala.'),
       h('div.code-box', h('code', info.code || '—'), h('button.btn.secondary.small', { onclick: () => navigator.clipboard.writeText(info.code).then(() => toast('Código de sala copiado', 'ok')) }, 'Copiar')),
       step(3, 'Misma versión para todos', `Estás usando la ${d.version ? 'versión ' + d.version : 'versión actual'}. La aplicación solo funciona con la última versión publicada: si alguien no te ve, que la actualice.`)),
     h('div.modal-foot', h('button.btn.brand', { onclick: close }, 'Entendido'))))

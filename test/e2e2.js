@@ -789,7 +789,8 @@ async function gobierno() {
     await ana.page.waitForSelector('.gov-btn')
     ok('quien crea la sala activa las votaciones, sin ningún administrador')
 
-    // Beto llega con el código de la sala y nada más: pide entrar solo, puede chatear y entra cuando Ana lo vota
+    // Beto llega con el código de la sala y nada más: pide entrar solo, NO ve ni escribe nada y entra cuando Ana lo vota
+    await say(ana, 'secreto de la sala')
     const code = (await ana.page.evaluate(() => window.humble.roomInfo())).code
     if (!/^([0-9a-f]{8}-){7}[0-9a-f]{8}$/.test(code)) throw new Error('el código de sala debería ser el de siempre (64 caracteres): ' + code)
     const beto = await launch(net, 'Beto', opts); apps.push(beto)
@@ -798,12 +799,21 @@ async function gobierno() {
     const betoId = await idOf(beto)
     await waitFor(async () => !!entry(await view(ana), betoId), 20000, 'llega la petición de entrada de Beto')
     await waitFor(async () => (await tags(ana, 'Beto')).includes('pendiente'), 10000, 'Beto figura como pendiente')
-    await say(beto, 'hola, acabo de llegar')
-    await waitFor(async () => (await texts(ana)).some((t) => t.includes('hola, acabo de llegar')), 15000, 'el pendiente chatea')
+    await beto.page.waitForSelector('.pending-wall', { timeout: 20000 })
+    await sleep(2500)
+    if ((await texts(beto)).length !== 0) throw new Error('quien aún no es miembro no debe ver ningún mensaje')
+    if (await beto.page.locator('.pending-wall').count() !== 1 || !(await beto.page.locator('.pending-wall').textContent()).includes('Esperando a que te admitan')) throw new Error('debería ver solo la pantalla de espera')
+    if ((await count(beto, '.member')) !== 0) throw new Error('quien aún no es miembro no debe ver a nadie de la sala')
+    await waitFor(async () => (await ana.page.locator('.toast', { hasText: 'Beto quiere entrar' }).count()) >= 1, 15000, 'aviso a Ana de que Beto quiere entrar')
     await vote(ana, 'Beto quiere entrar', 'Admitir')
     await waitFor(async () => (await view(beto)).me.role === 'miembro', 20000, 'Beto es miembro')
+    await waitFor(async () => (await beto.page.locator('.pending-wall').count()) === 0, 20000, 'se quita la pantalla de espera')
+    await waitFor(async () => (await texts(beto)).some((t) => t.includes('secreto de la sala')), 30000, 'al entrar ve lo que ya había')
+    await beto.page.waitForSelector('.gov-digest', { timeout: 20000 })
+    if (!(await beto.page.locator('.gov-digest').textContent()).includes('Te han admitido')) throw new Error('el resumen debería decirle que lo han admitido')
+    await beto.page.locator('.modal .btn.brand', { hasText: 'Entendido' }).click()
     await waitFor(async () => !(await tags(ana, 'Beto')).includes('pendiente'), 10000, 'se quita la etiqueta')
-    ok('quien llega con el código pide entrar solo y entra cuando los miembros lo votan; mientras tanto chatea')
+    ok('quien llega con el código pide entrar solo y no ve ni escribe nada hasta que los miembros lo votan; entonces entra y ve lo que había')
 
     // Carla llega también: con dos miembros hacen falta los dos votos (más de la mitad de dos)
     const carla = await launch(net, 'Carla', opts); apps.push(carla)
@@ -811,12 +821,16 @@ async function gobierno() {
     const carlaId = await idOf(carla)
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 3, 30000, 'se ven los tres')
     await waitFor(async () => !!entry(await view(beto), carlaId), 20000, 'la petición de Carla llega a Beto')
+    await carla.page.waitForSelector('.pending-wall', { timeout: 20000 })
+    for (const m of [ana, beto]) await waitFor(async () => (await m.page.locator('.toast', { hasText: 'Carla quiere entrar' }).count()) >= 1, 15000, 'un aviso para cada miembro')
     await vote(ana, 'Carla quiere entrar', 'Admitir')
     await sleep(2000)
     if ((await view(carla)).me.role !== 'pendiente') throw new Error('con un solo voto de dos miembros no debería entrar')
     await vote(beto, 'Carla quiere entrar', 'Admitir')
     await waitFor(async () => (await view(carla)).me.role === 'miembro', 20000, 'Carla es miembro')
-    ok('cada persona que llega necesita más de la mitad de los miembros: con dos miembros no basta un voto')
+    await carla.page.waitForSelector('.gov-digest', { timeout: 20000 })
+    await carla.page.locator('.modal .btn.brand', { hasText: 'Entendido' }).click()
+    ok('cada persona que llega necesita más de la mitad de los miembros: con dos miembros no basta un voto, y cada petición avisa a todos')
 
     // Beto elige a Ana como representante. Con Beto conectado, el voto de Ana NO cuenta por él
     await openPanel(beto)
