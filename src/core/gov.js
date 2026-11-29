@@ -15,7 +15,8 @@
 //
 // Eventos (campo k):
 //   gen   {ms}            constitución: los primeros miembros (la raíz de confianza; la primera que se ve queda fijada)
-//   join  {}              quien no es miembro pide entrar: abre una votación de admisión (la propuesta es este mismo evento)
+//   join  {name}          quien no es miembro pide entrar: abre una votación de admisión (la propuesta es este mismo evento; el nombre
+//                         es lo único que los miembros saben de él: no se le manda nada de la sala hasta que lo admitan)
 //   dele  {w|null}        elijo representante (o lo quito)
 //   prop  {s,w,d,x}       propuesta: echar · callar · silenciar · levantar (callar|silenciar) · llave (renovarla)
 //   vote  {p,y,f?}        voto a favor o en contra de la propuesta p; f = a quién más representa mi voto (están sin conexión)
@@ -55,8 +56,11 @@ function cleanGov(e) {
       if (!Array.isArray(e.ms) || e.ms.length < 1 || e.ms.length > MAX_MEMBERS || !e.ms.every((x) => typeof x === 'string' && HEX64.test(x))) return null
       out.ms = uniqSorted(e.ms)
       return out
-    case 'join':
+    case 'join': {
+      const name = typeof e.name === 'string' ? e.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) : ''
+      if (name) out.name = name
       return out
+    }
     case 'dele':
       if (e.w === undefined || e.w === null) { out.w = null; return out }
       if (typeof e.w !== 'string' || !HEX64.test(e.w)) return null
@@ -208,7 +212,7 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
       case 'join': { // petición de entrada: abre la votación de admisión (quien pide no vota ni cuenta como a favor)
         if (S.members.has(ev.a) || S.expelled.has(ev.a) || admissionOf(ev.a)) break
         const E = electorate(ev.a)
-        const P = { id: idOf(ev), a: ev.a, ts: ev.ts, s: 'admitir', w: ev.a, d: 0, x: null, status: 'open', E, Eset: new Set(E), need: Math.floor(E.length / 2) + 1, votes: new Map(), proxy: new Map(), yes: 0, no: 0, at: null, how: new Map() }
+        const P = { id: idOf(ev), a: ev.a, ts: ev.ts, s: 'admitir', w: ev.a, d: 0, x: null, status: 'open', E, Eset: new Set(E), need: Math.floor(E.length / 2) + 1, votes: new Map(), proxy: new Map(), yes: 0, no: 0, at: null, how: new Map(), name: ev.name || null }
         S.proposals.set(P.id, P)
         settle(ev.ts)
         break
@@ -313,7 +317,7 @@ const myVote = (P, me) => P.how.get(me) || { y: null, via: null, how: 'none' }
 function proposalView(S, P, me) {
   const mine = P.E.includes(me) ? myVote(P, me) : null
   return {
-    id: P.id, s: P.s, w: P.w, d: P.d, x: P.x, author: P.a, ts: P.ts, status: P.status, at: P.at,
+    id: P.id, s: P.s, w: P.w, d: P.d, x: P.x, name: P.name || null, author: P.a, ts: P.ts, status: P.status, at: P.at,
     expires: P.ts + S.cfg.TTL_MS, need: P.need, total: P.E.length, yes: P.yes, no: P.no,
     canVote: P.status === 'open' && P.Eset.has(me) && !S.expelled.has(me), mine,
     covers: [...P.proxy.entries()].filter(([, x]) => x.by === me).map(([d]) => d).sort() // a quién más cuenta mi voto (están ausentes)

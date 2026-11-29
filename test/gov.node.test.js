@@ -9,6 +9,7 @@ const path = require('path')
 const crypto = require('crypto')
 const createTestnet = require('hyperdht/testnet')
 const { ChatNode } = require('../src/core/node')
+const { sign } = require('../src/core/sign')
 
 const newKey = () => crypto.randomBytes(32).toString('hex')
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hc-gov-'))
@@ -67,32 +68,67 @@ test.after(async () => {
   await testnet.destroy()
 })
 
-test('una sala nueva se constituye sola; quien llega con el código pide entrar solo y entra cuando la mayoría de los miembros lo vota', async () => {
+test('una sala nueva se constituye sola; quien llega con el código pide entrar solo y NO ve ni escribe nada hasta que la mayoría de los miembros lo vota', async () => {
   const { K, nodes: [a, b, c] } = await sala(3)
+  a.send('general', 'secreto del grupo')
+  a.createChannel('text', 'reservado')
+  await waitFor(() => texts(c).includes('secreto del grupo'), 10000, 'lo ven los miembros')
   for (const n of [a, b, c]) {
     const v = n.govView()
     assert.equal(v.governed, true)
     assert.equal(v.members.length, 3)
     assert.equal(v.voters, 3)
+    assert.equal(v.entering, false)
   }
-  // un cuarto llega con el código: no entra solo, pide entrar y puede chatear mientras tanto
+  // un cuarto llega con el código: no entra solo, pide entrar
   const d = await spawn(K)
   await waitFor(() => [a, b, c].every((n) => entryOf(n, d)), 30000, 'la petición llega a los miembros')
   assert.equal(role(d), 'pendiente')
+  assert.equal(d.govView().entering, true)
   const p = entryOf(a, d)
   assert.deepEqual([p.need, p.total, p.yes, p.canVote], [2, 3, 0, true], 'más de la mitad de 3 miembros; quien pide entrar no cuenta a favor')
-  assert.throws(() => d.propose({ s: 'callar', w: a.id, d: 3600000 }), /Solo pueden proponer/)
+  assert.equal(p.name, d.name, 'los miembros saben cómo se llama: es lo único que saben de él')
   assert.throws(() => d.vote(p.id, true), /no puedes votar/, 'ni vota en su propia admisión')
-  d.send('general', 'hola, acabo de llegar')
-  await waitFor(() => texts(a).includes('hola, acabo de llegar'), 10000, 'se le oye')
+  assert.throws(() => d.propose({ s: 'callar', w: a.id, d: 3600000 }), /Solo pueden proponer/)
+
+  // NO ve nada de la sala: ni mensajes, ni canales, ni gente, ni presencia
+  await new Promise((r) => setTimeout(r, 2500))
+  const ajenos = [...d.store.events.values()].filter((e) => e.t !== 'gov' && e.a !== d.id)
+  assert.deepEqual(ajenos.map((e) => e.t), [], 'no ha recibido ningún evento de la sala, solo el gobierno')
+  assert.deepEqual(d.history('general'), [])
+  assert.deepEqual(d.search('secreto'), [])
+  assert.deepEqual([d.snapshot().channels, d.snapshot().members], [[], []], 'ni canales ni lista de miembros')
+  assert.ok(d.all.size > 0, 'está conectado a los miembros')
+  assert.ok(![...d.all].some((x) => x.voice || x.name || x.app), 'ni cómo se llaman ni quién está en una llamada: el saludo que recibe no lo trae')
+
+  // NO escribe nada: su aplicación se lo impide...
+  assert.throws(() => d.send('general', 'hola'), /Aún no te han admitido/)
+  assert.throws(() => d.dm(a.id, 'hola'), /Aún no te han admitido/)
+  assert.throws(() => d.createChannel('text', 'colado'), /Aún no te han admitido/)
+  // ...y aunque una aplicación modificada lo intentase, los miembros no lo aceptan
+  const ev = { a: d.id, n: d.store.nextN(d.id), ts: Date.now(), t: 'msg', ch: 'general', text: 'intruso' }
+  ev.sig = sign(d.identity.keyPair.secretKey, d._canonical(ev))
+  for (const peer of d.all) peer.send({ t: 'ev', e: ev })
+  await new Promise((r) => setTimeout(r, 2000))
+  for (const n of [a, b, c]) {
+    assert.ok(!texts(n).includes('intruso'), 'un miembro no acepta mensajes de quien no lo es')
+    assert.ok(!n.peers.has(d.id), 'para los miembros no es un amigo conectado')
+  }
+
   a.vote(p.id, true)
   await new Promise((r) => setTimeout(r, 1200))
   assert.equal(role(d), 'pendiente', 'uno de tres no es más de la mitad')
+  assert.deepEqual([...d.store.events.values()].filter((e) => e.t === 'msg'), [], 'sigue sin ver nada')
   b.vote(p.id, true)
+  // al ser admitido, la misma conexión se abre del todo y recibe lo que ya había
   await waitFor(() => [a, b, c, d].every((n) => n.govView().members.length === 4), 20000, 'entra en todos')
   assert.equal(role(d), 'miembro')
-  assert.equal(d.govView().proposals.find((x) => x.id === p.id).status, 'approved')
-  // y ya es uno más: propone con normalidad
+  assert.equal(d.govView().entering, false)
+  await waitFor(() => texts(d).includes('secreto del grupo'), 30000, 'ya ve lo que había')
+  await waitFor(() => d.store.channels().some((x) => x.name === 'reservado'), 15000, 'y los canales')
+  d.send('general', 'ya estoy dentro')
+  await waitFor(() => texts(a).includes('ya estoy dentro'), 15000, 'y ya escribe')
+  assert.ok(a.peers.has(d.id), 'ya es un amigo conectado más')
   assert.doesNotThrow(() => d.propose({ s: 'callar', w: a.id, d: 3600000 }))
 })
 
@@ -228,7 +264,7 @@ test('expulsar: se vota, se corta al expulsado, la llave cambia sola y quien est
 test('quien aún espera entrar no recibe la llave nueva si se renueva: tiene que volver a pedirla', async () => {
   const { K, nodes: [a, b, c] } = await sala(3)
   const w = await spawn(K) // llega con el código y queda pendiente
-  await waitFor(() => a.peers.has(w.id) && entryOf(a, w), 30000, 'W conectado y pidiendo entrar')
+  await waitFor(() => [a, b, c].every((n) => entryOf(n, w)), 30000, 'W pide entrar y lo ven todos')
   assert.equal(role(w), 'pendiente')
   a.propose({ s: 'llave' })
   await waitFor(() => b.govView().proposals.some((p) => p.s === 'llave'), 10000, 'llega')
@@ -236,8 +272,11 @@ test('quien aún espera entrar no recibe la llave nueva si se renueva: tiene que
   assert.equal(prop(a).need, 2, 'miembros: A B C → hacen falta 2')
   b.vote(prop(b).id, true)
   await waitFor(() => [a, b, c].every((n) => n.epoch === 1), 30000, 'los miembros cambian de llave')
-  await waitFor(() => !a.peers.has(w.id), 15000, 'W queda fuera')
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.ok(!a.peers.has(w.id), 'W queda fuera')
   assert.equal(w.groupKey, K)
+  assert.equal(w.epoch, 0)
+  assert.deepEqual([...w.store.events.values()].filter((e) => e.t !== 'gov' && e.a !== w.id), [], 'ni la llave nueva ni nada de la sala')
 })
 
 test('en una sala de dos nadie puede sancionar al otro', async () => {

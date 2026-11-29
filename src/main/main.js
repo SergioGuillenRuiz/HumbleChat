@@ -418,8 +418,8 @@ function setupIpc() {
     return ev
   })
   handle('dm:send', (_e, to, text) => node.openDm(node.dm(to, text)))
-  handle('around', (_e, ch, id) => (typeof ch === 'string' && typeof id === 'string' ? node.store.around(ch, id) : null))
-  handle('pinned', (_e, ch) => node.store.pinned(String(ch)))
+  handle('around', (_e, ch, id) => (typeof ch === 'string' && typeof id === 'string' ? node.around(ch, id) : null))
+  handle('pinned', (_e, ch) => node.pinned(String(ch)))
   handle('pin', (_e, id, on) => node.pin(String(id), !!on))
   handle('search', (_e, q, ch) => node.search(String(q || '').slice(0, 200), { ch: typeof ch === 'string' ? ch : null }))
   handle('channel:create', (_e, kind, name) => node.createChannel(kind === 'voice' ? 'voice' : 'text', name))

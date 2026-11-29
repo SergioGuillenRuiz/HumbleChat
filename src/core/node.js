@@ -306,6 +306,8 @@ class ChatNode extends EventEmitter {
 
   _members() {
     const ids = new Set(this.store.members().keys())
+    const waiting = new Set([...this.limited].filter((p) => p.limited === 'pending').map((p) => p.id)) // conectados esperando que los admitan
+    for (const id of waiting) ids.add(id)
     for (const id of this.peers.keys()) ids.add(id)
     for (const id of this.relay.reachable().keys()) ids.add(id)
     ids.add(this.id)
@@ -317,10 +319,10 @@ class ChatNode extends EventEmitter {
       const g = this.gov?.governed ? this._govOf(id) : null
       out.push({
         id,
-        name: (me ? this.name : this.store.names.get(id)?.name || peer?.name) || 'Amigo ' + id.slice(0, 4),
+        name: (me ? this.name : this.store.names.get(id)?.name || peer?.name || this.gov?.admissionOf?.(id)?.name) || 'Amigo ' + id.slice(0, 4),
         av: this.store.names.get(id)?.av || null,
         ...(g ? { gov: g } : {}),
-        online: me || !!peer || !!via,
+        online: me || !!peer || !!via || waiting.has(id),
         ...(via ? { indirect: true } : {}),
         voice: me ? this.voice : peer ? peer.voice : via ? via.voice : null
       })
@@ -340,6 +342,7 @@ class ChatNode extends EventEmitter {
   }
 
   snapshot() {
+    if (this._pending()) return { me: { id: this.id, name: this.name }, members: [], status: this.status(), channels: [], last: {}, dms: [] } // nada de la sala hasta que lo admitan
     const channels = this.store.channels()
     const last = {}
     for (const c of channels) if (c.type === 'text') {
@@ -350,7 +353,10 @@ class ChatNode extends EventEmitter {
     return { me: { id: this.id, name: this.name }, members: this._members(), status: this.status(), channels, last, dms: [...this.store.dmPeers(this.id).keys()] }
   }
 
-  history(ch, opts) { return this.store.history(ch, opts) }
+  // Quien aún no es miembro no lee nada de la sala, ni siquiera lo que ya tuviera en su equipo de antes
+  history(ch, opts) { return this._pending() ? [] : this.store.history(ch, opts) }
+  around(ch, id) { return this._pending() ? null : this.store.around(ch, id) }
+  pinned(ch) { return this._pending() ? [] : this.store.pinned(ch) }
 
   /** Estado de la red para la pestaña Diagnóstico (sin IPs). */
   diagnostics() {
@@ -367,6 +373,8 @@ class ChatNode extends EventEmitter {
   // ───────────────────────── acciones locales ─────────────────────────
 
   _author(fields) {
+    // Quien aún no es miembro no escribe nada en la sala (solo su petición de entrada y su perfil, que no sale de su equipo)
+    if (fields.t !== 'gov' && fields.t !== 'prof' && this._pending()) throw new Error('Aún no te han admitido en la sala: los miembros están votando tu entrada.')
     const ts = Math.max(Date.now(), this.lastTs + 1)
     this.lastTs = ts
     const ev = { a: this.id, n: this.store.nextN(this.id), ts, ...fields }
@@ -406,7 +414,7 @@ class ChatNode extends EventEmitter {
 
   /** "Está escribiendo…": efímero, solo a los conectados directamente. */
   typing(ch) {
-    if (typeof ch === 'string' && CHAN_ID.test(ch)) this._broadcast({ t: 'typ', ch })
+    if (typeof ch === 'string' && CHAN_ID.test(ch) && !this._pending()) this._broadcast({ t: 'typ', ch })
   }
 
   // ── canales ──
@@ -493,13 +501,13 @@ class ChatNode extends EventEmitter {
   }
 
   dmHistory(peer, { beforeTs = null, beforeId = null, limit = 60 } = {}) {
-    if (!HEX64.test(peer)) return []
+    if (!HEX64.test(peer) || this._pending()) return []
     let list = this.store.dmThread(this.id, peer)
     if (beforeTs !== null) list = list.filter((e) => e.ts < beforeTs || (e.ts === beforeTs && `${e.a}:${e.n}` < String(beforeId)))
     return list.slice(-limit).map((e) => this.openDm(e)).filter(Boolean)
   }
 
-  search(query, opts) { return this.store.search(query, opts) }
+  search(query, opts) { return this._pending() ? [] : this.store.search(query, opts) }
 
   remove(id) {
     if (typeof id !== 'string' || !id.startsWith(this.id + ':')) return null
@@ -519,13 +527,14 @@ class ChatNode extends EventEmitter {
   }
 
   setVoice(v) {
-    this.voice = cleanVoice(v)
+    this.voice = this._pending() ? null : cleanVoice(v) // quien aún no es miembro no entra en llamadas
     this._broadcast({ t: 'pres', voice: this.voice })
     this.relay.announce()
     this._emitMembers()
   }
 
   signal(to, data) {
+    if (this._pending()) return false
     const p = this.peers.get(to)
     if (p) p.send({ t: 'sig', data })
     return p ? true : this.relay.sendSignal(to, data) // sin conexión directa: por el amigo que nos une
@@ -578,10 +587,25 @@ class ChatNode extends EventEmitter {
       v: PROTOCOL,
       proof: proofOf(this.groupKey, conn.handshakeHash),
       ...(this._liveOldKeys().length ? { proofs: this._liveOldKeys().map((k) => proofOf(k.key, conn.handshakeHash)) } : {}),
-      name: this.name,
-      app: this.appVersion, // versión de la aplicación (solo informativa: sirve para diagnosticar amigos con versión antigua)
-      voice: this.voice
+      // A quien aún no es miembro no se le cuenta nada de la sala, ni siquiera cómo me llamo o si estoy en una llamada
+      ...(this._notMember(peer.id) ? {} : {
+        name: this.name,
+        app: this.appVersion, // versión de la aplicación (solo informativa: sirve para diagnosticar amigos con versión antigua)
+        voice: this.voice
+      })
     })
+  }
+
+  /** ¿La sala tiene votaciones y esa persona aún no es miembro? (tiene la llave, pero no se le ha admitido) */
+  _notMember(id) {
+    const S = this.gov
+    return !!S?.governed && !S.members.has(id) && id !== this.id
+  }
+
+  /** ¿Soy yo quien aún no es miembro? */
+  _pending() {
+    const S = this.gov
+    return !!S?.governed && !S.members.has(this.id) && !S.expelled.has(this.id)
   }
 
   _onPeerClose(peer) {
@@ -617,23 +641,16 @@ class ChatNode extends EventEmitter {
         this.emit('status', this.status())
         return peer.close()
       }
-      peer.ready = true
-      peer.name = typeof m.name === 'string' ? m.name.slice(0, LIMITS.name) : null
-      peer.app = typeof m.app === 'string' && /^[0-9A-Za-z.+-]{1,20}$/.test(m.app) ? m.app : null
-      peer.voice = cleanVoice(m.voice)
-      const old = this.peers.get(peer.id)
-      this.peers.set(peer.id, peer)
-      if (old && old !== peer) old.close()
-      peer.send({ t: 'sync', vec: this.store.vector() })
-      this.relay.peerJoined(peer.id)
-      this.relay.greet(peer)
-      this._emitMembers()
-      this.emit('status', this.status())
-      return
+      // Tiene la llave, pero la sala no lo conoce como miembro: solo se intercambia el gobierno (para que pueda pedir entrar y
+      // enterarse del resultado). No se le manda historial, canales, nombres, presencia ni archivos, y nada que escriba se acepta.
+      if (this._notMember(peer.id)) { peer.helloMsg = m; return this._onLimited(peer, 'pending') }
+      return this._ready(peer, m)
     }
-    if (peer.limited && m.t !== 'ev' && m.t !== 'evs' && m.t !== 'bye') return // solo gobierno
+    if (peer.limited && m.t !== 'ev' && m.t !== 'evs' && m.t !== 'gsync' && m.t !== 'bye') return // solo gobierno
     switch (m.t) {
       case 'sync': return this._onSync(peer, m)
+      case 'gsync': return this._onGovSync(peer, m)
+      case 'resync': return peer.send({ t: 'sync', vec: this.store.vector() }) // me admitieron: pide de nuevo todo lo que te faltaba
       case 'ev': return this._ingest(peer, [m.e])
       case 'evs': return Array.isArray(m.list) && this._ingest(peer, m.list.slice(0, 500))
       case 'want': return this._onWant(peer, m)
@@ -656,7 +673,40 @@ class ChatNode extends EventEmitter {
     }
   }
 
+  /** La conexión ya es de un amigo de verdad (miembro): se sincroniza todo y se le ve en línea. */
+  _ready(peer, m) {
+    peer.ready = true
+    peer.name = typeof m.name === 'string' ? m.name.slice(0, LIMITS.name) : null
+    peer.app = typeof m.app === 'string' && /^[0-9A-Za-z.+-]{1,20}$/.test(m.app) ? m.app : null
+    peer.voice = cleanVoice(m.voice)
+    const old = this.peers.get(peer.id)
+    this.peers.set(peer.id, peer)
+    if (old && old !== peer) old.close()
+    peer.send({ t: 'sync', vec: this.store.vector() })
+    this.relay.peerJoined(peer.id)
+    this.relay.greet(peer)
+    this._emitMembers()
+    this.emit('status', this.status())
+  }
+
+  /** Lo admitieron mientras estaba conectado: la misma conexión pasa a ser de un amigo, sin cortar ni volver a conectar. */
+  _promote(peer) {
+    if (peer.closed || peer.limited !== 'pending' || !peer.helloMsg) return
+    this.limited.delete(peer)
+    peer.limited = false
+    this._ready(peer, peer.helloMsg)
+    peer.send({ t: 'resync' })
+  }
+
   // ───────────────────────── replicación ─────────────────────────
+
+  /** Solo el gobierno que le falta (para quien aún no es miembro o va con una llave antigua). */
+  _onGovSync(peer, m) {
+    for (const batch of this.store.missingFor(cleanVector(m.vec))) {
+      const govs = batch.filter((e) => e.t === 'gov')
+      if (govs.length) peer.send({ t: 'evs', list: govs })
+    }
+  }
 
   _onSync(peer, m) {
     for (const batch of this.store.missingFor(cleanVector(m.vec))) peer.send({ t: 'evs', list: batch })
@@ -670,7 +720,7 @@ class ChatNode extends EventEmitter {
   }
 
   _ingest(peer, list) {
-    if (peer.limited) list = list.filter((e) => e && e.t === 'gov') // con una llave antigua solo se acepta gobierno
+    if (peer.limited) list = list.filter((e) => e && e.t === 'gov') // de quien aún no es miembro (o va con una llave antigua) solo se acepta gobierno
     const fresh = []
     for (const raw of list) {
       if (this.store.add(raw) !== 'new') continue
@@ -769,8 +819,21 @@ class ChatNode extends EventEmitter {
     }
     this._adoptEpoch()
     this._epochTick()
+    this._enforceMembership(prev, S)
     this._requestEntry(S)
     this._noticeGov(prev, S)
+  }
+
+  /**
+   * Quien aún no es miembro no recibe nada de la sala. Al activarse las votaciones se cortan las conexiones normales con quien no
+   * lo es (al volver a conectar queda como «limitada»); y cuando un limitado pasa a ser miembro se le abre del todo sin cortar.
+   */
+  _enforceMembership(prev, S) {
+    if (!prev?.governed) for (const p of [...this.peers.values()]) if (!S.members.has(p.id)) p.close()
+    for (const p of [...this.limited]) if (p.limited === 'pending' && S.members.has(p.id) && !S.expelled.has(p.id)) this._promote(p)
+    // Si acabo de ser admitido, pido otra vez todo lo que me faltaba a quienes ya me tenían como amigo
+    const was = !!prev?.governed && prev.members.has(this.id)
+    if (S.members.has(this.id) && !was && prev?.governed) for (const p of this.peers.values()) p.send({ t: 'sync', vec: this.store.vector() })
   }
 
   /** Quien tiene la llave pero aún no es miembro pide entrar (solo): los miembros lo votan. Si caduca sin aprobarse, vuelve a pedirlo. */
@@ -778,7 +841,7 @@ class ChatNode extends EventEmitter {
     if (this.stopped || !S.governed || S.members.has(this.id) || S.expelled.has(this.id) || S.admissionOf(this.id)) return
     if (Date.now() - this.joinAt < 30000) return
     this.joinAt = Date.now()
-    this._author({ t: 'gov', k: 'join' })
+    this._author({ t: 'gov', k: 'join', name: this.name })
   }
 
   // ── Representantes: votan por quien está ausente, nunca por quien está conectado ──
@@ -847,12 +910,17 @@ class ChatNode extends EventEmitter {
     return false
   }
 
-  /** Conexión con una llave antigua: no es un amigo más, solo se intercambia el gobierno (ahí viaja la llave nueva). */
-  _onLimited(peer) {
+  /**
+   * Conexión «limitada»: solo se intercambia el gobierno. `kind` 'old': llave antigua (ahí viaja la llave nueva);
+   * 'pending': tiene la llave actual pero aún no es miembro (ahí viaja su petición de entrada y el resultado de la votación).
+   */
+  _onLimited(peer, kind = 'old') {
     peer.ready = true
-    peer.limited = true
+    peer.limited = kind
     this.limited.add(peer)
     this._sendGov(peer)
+    peer.send({ t: 'gsync', vec: this.store.vector() }) // y pide su gobierno por si va por delante (p. ej. lo admitieron mientras yo estaba fuera)
+    this._emitMembers()
   }
 
   /** Nueva llave de la sala (sellada para cada miembro que se queda). Solo se adopta la última lista: son independientes. */
@@ -932,7 +1000,7 @@ class ChatNode extends EventEmitter {
   // ── lo que usa la interfaz ──
 
   govView() {
-    return { ...G.view(this.gov, this.id, Date.now()), me_id: this.id, epoch: this.epoch, expelledMe: this.expelledMe }
+    return { ...G.view(this.gov, this.id, Date.now()), me_id: this.id, epoch: this.epoch, expelledMe: this.expelledMe, entering: this._pending() }
   }
 
   /** Cuánto hay que esperar y por qué, o null si se puede proponer (para avisar antes de abrir el cuadro). */
