@@ -105,7 +105,8 @@ async function content() {
     await a.page.locator('.profile-card .btn', { hasText: 'Enviar mensaje' }).click()
     await a.page.waitForSelector('.ch.dm.selected')
     if (!/@Beto/.test(await a.page.getAttribute('.composer textarea', 'placeholder'))) throw new Error('placeholder de DM')
-    if (await a.page.locator('.attach[aria-label="Adjuntar archivo"]').isVisible()) throw new Error('los directos no admiten adjuntos')
+    // En un directo los archivos no se adjuntan al historial: el botón existe y abre el envío directo (se prueba en el bloque «envio»).
+    if (!(await a.page.locator('.attach[aria-label="Adjuntar archivo"]').isVisible())) throw new Error('los directos ofrecen enviar archivos')
     const secret = 'el código del candado es 4711'
     await say(a, secret)
     await waitFor(async () => (await count(b, '.ch.dm')) === 1, 10000, 'Beto ve la conversación')
