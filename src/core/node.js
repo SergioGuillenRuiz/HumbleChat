@@ -147,6 +147,7 @@ class ChatNode extends EventEmitter {
     this.founder = founder // sala recién creada por esta persona: ella la constituye
     this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, offlineMs: 60000, ...gov } // offlineMs: cuánto sin conexión para votar por él su representante
     this.startedAt = Date.now()
+    this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
     this.lastSeen = new Map() // id -> cuándo se le vio conectado por última vez (para saber quién está ausente)
     this.joinAt = 0
     this.gov = null
@@ -552,7 +553,7 @@ class ChatNode extends EventEmitter {
   addBlob(buf, meta) {
     const { h, size } = this.blobs.put(buf)
     const name = String(meta.name || 'archivo').replace(/\p{Cc}/gu, '').slice(0, 120) || 'archivo'
-    return { h, size, name, mime: meta.mime, w: meta.w, ht: meta.ht }
+    return { h, size, name, mime: meta.mime, w: meta.w, ht: meta.ht, ...(typeof meta.th === 'string' && meta.th.length <= LIMITS.thumb ? { th: meta.th } : {}) }
   }
 
   /** Espera a tener un adjunto (si falta, lo pide a los demás reintentando). Se lee después con `blobs.read(h)` (descifrado). */
@@ -748,7 +749,7 @@ class ChatNode extends EventEmitter {
       this._refreshGov()
     }
     for (const ev of fresh) {
-      if (ev.att) for (const a of ev.att) if (isAuto(a)) this._wantBlob(a, peer)
+      if (ev.att) for (const a of ev.att) if (isAuto(a) && this._autoOk(ev.ts)) this._wantBlob(a, peer)
       if (ev.t === 'prof' && ev.av) this._wantBlob({ h: ev.av, size: ev.avs }, peer)
     }
   }
@@ -1061,6 +1062,19 @@ class ChatNode extends EventEmitter {
 
   // ───────────────────────── adjuntos ─────────────────────────
 
+  /** ¿Se baja solo un adjunto de este mensaje? Solo lo reciente y mientras haya espacio (`blobPolicy` lo pone la aplicación). */
+  _autoOk(ts) {
+    return ts > Date.now() - 30 * 24 * 3600 * 1000 && this.blobPolicy()
+  }
+
+  /** Adjuntos que no se liberan nunca: avatares y lo de los mensajes fijados. */
+  protectedBlobs() {
+    const keep = new Set()
+    for (const n of this.store.names.values()) if (n.av) keep.add(n.av)
+    for (const [id, pin] of this.store.pins) { const ev = pin.on ? this.store.events.get(id) : null; if (ev?.att) for (const a of ev.att) keep.add(a.h) }
+    return keep
+  }
+
   _wantBlob(att, peer) {
     if (this.blobs.has(att.h) || this.wanted.has(att.h)) return
     const at = peer.misses.get(att.h)
@@ -1073,8 +1087,8 @@ class ChatNode extends EventEmitter {
     const peers = [...this.peers.values()]
     if (!peers.length) return
     let i = 0
-    for (const att of this.store.attachments()) {
-      if (only ? att.h !== only : !isAuto(att)) continue // los archivos grandes o no imagen solo se bajan al pedirlos
+    for (const { a: att, ts } of this.store.attachmentsDated()) {
+      if (only ? att.h !== only : !(isAuto(att) && this._autoOk(ts))) continue // los archivos grandes o no imagen, y lo antiguo, solo se bajan al pedirlos
       if (this.blobs.has(att.h) || this.wanted.has(att.h)) continue
       for (let k = 0; k < peers.length; k++) {
         const p = peers[(i + k) % peers.length]

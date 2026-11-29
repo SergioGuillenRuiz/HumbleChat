@@ -91,7 +91,7 @@ class Blobs {
   /** Empieza (o reanuda desde cero) la recepción de un adjunto pedido por nosotros. */
   begin(h, total, peerId) {
     if (this.has(h) || this.receiving.has(h)) return false
-    if (!HEX64.test(h) || !Number.isInteger(total) || total < 1 || total > LIMITS.blob) return false
+    if (!HEX64.test(h) || !Number.isInteger(total) || total < 1 || total > LIMITS.blobRecv) return false
     const tmp = this.path(h) + '.part'
     const fd = fs.openSync(tmp, 'w', 0o600)
     let enc = null
@@ -160,6 +160,25 @@ class Blobs {
         yield i * CHUNK < start ? plain.subarray(start - i * CHUNK) : plain
       }
     } finally { await fh.close() }
+  }
+
+  /** Los adjuntos guardados: hash, bytes en disco y último uso (para liberar espacio: se libera lo que lleva más sin abrirse). */
+  list() {
+    const out = []
+    for (const f of fs.readdirSync(this.dir)) {
+      if (!HEX64.test(f)) continue
+      try { const st = fs.statSync(this.path(f)); out.push({ h: f, bytes: st.size, used: st.mtimeMs }) } catch {}
+    }
+    return out
+  }
+
+  /** Marca un adjunto como usado ahora (se hace al servirlo a la interfaz). */
+  touch(h) { try { const t = new Date(); fs.utimesSync(this.path(h), t, t) } catch {} }
+
+  /** Borra el archivo local (el mensaje y su miniatura se quedan; se vuelve a pedir a los demás si se abre). */
+  remove(h) {
+    if (!HEX64.test(h) || this.receiving.has(h)) return 0
+    try { const n = fs.statSync(this.path(h)).size; fs.rmSync(this.path(h), { force: true }); return n } catch { return 0 }
   }
 
   /** Cifra los adjuntos que estaban en claro (de antes del cifrado). Se hace en segundo plano, de uno en uno. */
