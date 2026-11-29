@@ -308,6 +308,7 @@ class ChatNode extends EventEmitter {
   }
 
   _members() {
+    if (this._pending()) return [] // quien aún no es miembro no ve a nadie de la sala
     const ids = new Set(this.store.members().keys())
     const waiting = new Set([...this.limited].filter((p) => p.limited === 'pending').map((p) => p.id)) // conectados esperando que los admitan
     for (const id of waiting) ids.add(id)
