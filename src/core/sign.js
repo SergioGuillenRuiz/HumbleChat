@@ -10,7 +10,7 @@ const HEX128 = /^[0-9a-f]{128}$/
 function canon(ev) {
   const base = [DOMAIN, ev.a, ev.n, ev.ts, ev.t]
   if (ev.t === 'msg') {
-    base.push(ev.ch, ev.text, (ev.att || []).map((a) => [a.h, a.name, a.mime, a.size, a.w ?? 0, a.ht ?? 0]), ev.re ?? null)
+    base.push(ev.ch, ev.text, (ev.att || []).map((a) => [a.h, a.name, a.mime, a.size, a.w ?? 0, a.ht ?? 0, ...(a.th ? [a.th] : [])]), ev.re ?? null)
   } else if (ev.t === 'del') base.push(ev.x)
   else if (ev.t === 'edit') base.push(ev.x, ev.text)
   else if (ev.t === 'react') base.push(ev.x, ev.e, ev.on ? 1 : 0)

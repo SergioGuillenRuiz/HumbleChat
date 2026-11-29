@@ -36,8 +36,9 @@ function cleanAttachment(a) {
   if (!a || typeof a !== 'object') return null
   if (!HEX64.test(a.h) || !str(a.name, 120) || !str(a.mime, 80)) return null
   if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(a.mime) || CTRL.test(a.name)) return null
-  if (!isInt(a.size, 1, LIMITS.blob)) return null
+  if (!isInt(a.size, 1, LIMITS.blobRecv)) return null
   const out = { h: a.h, name: a.name, mime: a.mime, size: a.size }
+  if (typeof a.th === 'string' && a.th.length > 0 && a.th.length <= LIMITS.thumb && /^[A-Za-z0-9+/]+={0,2}$/.test(a.th)) out.th = a.th // miniatura WebP: la imagen se sigue viendo aunque el original se libere
   if (isInt(a.w, 1, 30000) && isInt(a.ht, 1, 30000)) { out.w = a.w; out.ht = a.ht }
   return out
 }
@@ -423,6 +424,10 @@ class Store {
   }
 
   /** Mensajes con adjuntos cuyos blobs podrían faltar. */
+  *attachmentsDated() {
+    for (const list of this.chan.values()) for (const ev of list) if (ev.att) for (const a of ev.att) yield { a, ts: ev.ts, id: `${ev.a}:${ev.n}` }
+  }
+
   *attachments() {
     for (const list of this.chan.values()) for (const ev of list) if (ev.att) for (const a of ev.att) yield a
     for (const v of this.names.values()) if (v.av) yield { h: v.av, size: v.avs, mime: 'image/webp', name: 'avatar' }

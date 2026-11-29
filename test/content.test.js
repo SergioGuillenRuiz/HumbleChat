@@ -176,9 +176,9 @@ test('archivos: cualquier tipo, las imágenes pequeñas se bajan solas y el rest
   assert.ok(!c.blobs.has(att.h))
   // límites de validación
   const base = { a: 'a'.repeat(64), n: 1, ts: 1, t: 'msg', ch: 'general', text: 'x', sig: 'b'.repeat(128) }
-  const ok = { h: 'c'.repeat(64), name: 'x.zip', mime: 'application/zip', size: LIMITS.blob }
+  const ok = { h: 'c'.repeat(64), name: 'x.zip', mime: 'application/zip', size: LIMITS.blobRecv }
   assert.ok(cleanEvent({ ...base, att: [ok] }))
-  assert.equal(cleanEvent({ ...base, att: [{ ...ok, size: LIMITS.blob + 1 }] }), null)
+  assert.equal(cleanEvent({ ...base, att: [{ ...ok, size: LIMITS.blobRecv + 1 }] }), null)
   assert.equal(cleanEvent({ ...base, att: [{ ...ok, mime: 'esto no es un mime' }] }), null)
 })
 

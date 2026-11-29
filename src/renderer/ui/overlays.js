@@ -352,7 +352,7 @@ export function openSettings(voice, startTab = 'account') {
 
   const nav = h('nav')
   const content = h('div.st-content')
-  const tabs = [['account', 'Mi cuenta'], ['room', 'Sala'], ['voice', 'Voz y vídeo'], ['notif', 'Notificaciones'], ['app', 'Aplicación'], ['diag', 'Diagnóstico'], ['about', 'Acerca de']]
+  const tabs = [['account', 'Mi cuenta'], ['room', 'Sala'], ['voice', 'Voz y vídeo'], ['notif', 'Notificaciones'], ['storage', 'Almacenamiento'], ['app', 'Aplicación'], ['diag', 'Diagnóstico'], ['about', 'Acerca de']]
 
   function render() {
     meterStop?.(); meterStop = null
@@ -360,7 +360,7 @@ export function openSettings(voice, startTab = 'account') {
       h('div.st-title', 'Ajustes de usuario'),
       ...tabs.map(([id, label]) => h('button.st-item' + (id === tab ? '.active' : ''), { onclick: () => { tab = id; render() } }, label))
     )
-    content.replaceChildren(({ account, room, voice: voiceTab, notif, app: appTab, diag, about })[tab]())
+    content.replaceChildren(({ account, room, voice: voiceTab, notif, storage: storageTab, app: appTab, diag, about })[tab]())
   }
 
   function account() {
@@ -626,6 +626,21 @@ export function openSettings(voice, startTab = 'account') {
           h('p.muted', 'Si alguien ya no debe estar, se vota (pulsa su nombre → «Proponer una sanción»): al echarlo la llave de la sala cambia sola y él se queda fuera. El historial de cada sala se guarda solo en tu equipo.'))
       ].filter(Boolean))
     })()
+    return box
+  }
+
+  // ── Almacenamiento: lo que ocupan fotos y archivos (el texto no cuenta) ──
+  function storageTab() {
+    const box = h('div')
+    const gb = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB')
+    const draw = (i) => box.replaceChildren(
+      h('h2', 'Almacenamiento'),
+      h('p.muted', `Las fotos y los archivos comparten un espacio de ${gb(i.budget)} en este equipo (es el mismo para todos). El texto se guarda siempre y casi no ocupa. Al llenarse, se borran en tu equipo los originales que llevan más tiempo sin abrirse; el mensaje y su miniatura se quedan, y el original se vuelve a bajar si alguien lo tiene cuando lo abres. Nunca se borran los mensajes fijados ni los avatares.`),
+      h('div.field', h('div.label', `${gb(i.used)} de ${gb(i.budget)}`), h('div.f-bar.wide', h('i', { style: { width: Math.min(100, Math.round((i.used / i.budget) * 100)) + '%' } }))),
+      ...i.rooms.map((r) => h('div.kv', h('span', r.name), h('b', gb(r.bytes)))),
+      h('div.field', h('button.btn.secondary', { onclick: async () => { const r = await window.humble.storageFree().catch(() => null); if (r) { draw(r); toast(r.freed ? `Se han liberado ${gb(r.freed)}` : 'No había nada que liberar', 'ok') } } }, 'Liberar espacio'),
+        h('p.muted', 'Libera la mitad de lo que ocupan ahora los originales que más tiempo llevan sin abrirse.')))
+    window.humble.storageInfo().then(draw).catch(() => box.replaceChildren(h('p.muted', 'No se pudo leer el almacenamiento.')))
     return box
   }
 

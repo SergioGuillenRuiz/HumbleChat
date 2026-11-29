@@ -390,9 +390,11 @@ function imageAtt(a) {
   w = Math.round(w * k); hh = Math.round(hh * k)
   const img = h('img.att', { src, alt: a.name, style: a.w ? { width: w + 'px', height: hh + 'px' } : {}, loading: 'lazy', onclick: () => openLightbox(a) })
   const box = h('div.att-box', { style: a.w ? { width: w + 'px', height: hh + 'px' } : {} }, img)
+  // La miniatura va de fondo: si el original se ha liberado para ganar espacio, la imagen se sigue viendo
+  if (a.th) { box.style.backgroundImage = `url(data:image/webp;base64,${a.th})`; box.classList.add('has-thumb') }
   img.addEventListener('error', () => {
-    box.replaceChildren(h('button.att-missing', { onclick: () => { box.replaceChildren(img); img.src = src + '&r=' + Date.now() } },
-      icon('image', 28), h('span', 'Imagen no disponible'), h('small', 'Quien la envió no está conectado. Pulsa para reintentar.')))
+    box.replaceChildren(h('button.att-missing' + (a.th ? '.over-thumb' : ''), { onclick: () => { box.replaceChildren(img); img.src = src + '&r=' + Date.now() } },
+      a.th ? null : icon('image', 28), h('span', a.th ? 'Original no disponible' : 'Imagen no disponible'), h('small', 'Nadie que lo tenga está conectado. Pulsa para reintentar.')))
   })
   return box
 }
@@ -631,7 +633,7 @@ async function submit() {
     if (ch.startsWith('dm:')) await window.humble.dmSend(ch.slice(3), text)
     else {
       const att = []
-      for (const p of files) att.push(await window.humble.addBlob({ data: p.bytes, name: p.name, mime: p.mime, w: p.w, ht: p.ht }))
+      for (const p of files) att.push(await window.humble.addBlob({ data: p.bytes, name: p.name, mime: p.mime, w: p.w, ht: p.ht, th: p.th }))
       await window.humble.send({ ch, text, att, re })
     }
     if (!cur.atEnd) await showChannel(cur.ch, true) // escribías desde un punto antiguo del historial: vuelve al presente
@@ -670,24 +672,37 @@ async function prepareFile(file) {
 async function prepareImage(file) {
   const bmp = await createImageBitmap(file).catch(() => null)
   if (!bmp) return prepareFile(file) // una imagen que el visor no entiende (p. ej. TIFF) viaja como archivo
-  const max = 2400
+  const max = 2560
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height))
   const isGif = file.type === 'image/gif'
   let blob = file
   let w = bmp.width
   let ht = bmp.height
-  if (!isGif && (k < 1 || file.size > 2.5 * 1024 * 1024)) {
+  // Las fotos grandes se reducen (WebP): una de móvil de 5 MB pasa a unos 400 KB y casi no se nota. Los GIF no (perderían la animación).
+  if (!isGif && (k < 1 || file.size > 1024 * 1024)) {
     w = Math.round(bmp.width * k); ht = Math.round(bmp.height * k)
     const c = new OffscreenCanvas(w, ht)
     c.getContext('2d').drawImage(bmp, 0, 0, w, ht)
-    blob = await c.convertToBlob({ type: 'image/webp', quality: 0.9 })
+    const shrunk = await c.convertToBlob({ type: 'image/webp', quality: 0.85 })
+    if (shrunk.size < file.size || k < 1) blob = shrunk
+    else { w = bmp.width; ht = bmp.height }
   }
+  // Miniatura que se queda para siempre en el historial: la imagen se sigue viendo aunque el original se libere para ganar espacio
+  let th
+  try {
+    const tk = Math.min(1, 192 / Math.max(bmp.width, bmp.height))
+    const tc = new OffscreenCanvas(Math.max(1, Math.round(bmp.width * tk)), Math.max(1, Math.round(bmp.height * tk)))
+    tc.getContext('2d').drawImage(bmp, 0, 0, tc.width, tc.height)
+    const tb = await tc.convertToBlob({ type: 'image/webp', quality: 0.6 })
+    const b64 = btoa(String.fromCharCode(...new Uint8Array(await tb.arrayBuffer())))
+    if (b64.length <= state.limits.thumb) th = b64
+  } catch {}
   bmp.close?.()
   if (blob.size > state.limits.blob) throw new Error('La imagen pesa demasiado (máx. ' + fmtBytes(state.limits.blob) + ').')
   const mime = blob.type || file.type
   const base = (file.name || 'imagen').replace(/\.[a-z0-9]+$/i, '')
   const ext = { 'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif' }[mime] || 'img'
-  return { bytes: await blob.arrayBuffer(), mime, w, ht, name: `${base}.${ext}`, url: URL.createObjectURL(blob) }
+  return { bytes: await blob.arrayBuffer(), mime, w, ht, th, name: `${base}.${ext}`, url: URL.createObjectURL(blob) }
 }
 
 // ───────────────────────── panel lateral: fijados y búsqueda ─────────────────────────

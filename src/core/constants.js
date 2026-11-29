@@ -16,8 +16,10 @@ const LIMITS = {
   channelName: 24, // caracteres por nombre de canal
   channels: 40, // canales como máximo (texto + voz)
   attachments: 6, // adjuntos por mensaje
-  blob: 64 * 1024 * 1024, // bytes por archivo
+  blob: 25 * 1024 * 1024, // bytes por adjunto al ENVIAR (lo más grande va por envío directo, sin guardarse en la sala)
+  blobRecv: 64 * 1024 * 1024, // lo que se acepta recibir (adjuntos de versiones anteriores, que dejaban hasta 64 MB)
   autoBlob: 16 * 1024 * 1024, // las imágenes hasta este tamaño se descargan solas; el resto, al pedirlas
+  thumb: 14000, // caracteres (base64) de la miniatura de una imagen: se guarda siempre en el historial
   avatar: 256 * 1024, // bytes por avatar
   frame: 4 * 1024 * 1024, // bytes por trama de red
   blobChunk: 48 * 1024

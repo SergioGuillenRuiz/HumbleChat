@@ -13,6 +13,7 @@ const { RoomStore } = require('./rooms')
 const { Vault } = require('../core/vault')
 const { loadVaultKey, VaultLocked } = require('./vaultkey')
 const { RoomHub } = require('./roomhub')
+const { createStorage } = require('./storage')
 const { osIdleSeconds } = require('./idle')
 const { createMusicPlayer } = require('./musicplayer')
 const { trayHostAvailable, createTray } = require('./tray')
@@ -103,6 +104,7 @@ const MIME = {
 // Cada sala tiene su nodo (su red y su historial) y todos están conectados a la vez; la interfaz enseña la activa.
 const userKeyFile = () => path.join(app.getPath('userData'), 'group.key')
 let rooms = null // RoomStore: lista de salas (rooms.json)
+let storage = null // presupuesto de espacio para fotos y archivos (storage.js)
 let vault = new Vault(null) // cifrado en reposo; se abre al arrancar (ver vaultkey.js)
 let vaultMode = 'ninguno'
 let hub = null // RoomHub: los nodos de las salas
@@ -167,6 +169,7 @@ function createRoomNode(room) {
     oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder,
     gov: testGov(), vault
   })
+  n.blobPolicy = () => !storage?.over // sin espacio, no se bajan adjuntos solos
   const active = () => hub?.node === n
   // Los eventos se agrupan en lotes de 40 ms: al sincronizar un historial largo no se satura la interfaz.
   let batch = []
@@ -355,6 +358,7 @@ function registerProtocol() {
         if (!/^[0-9a-f]{64}$/.test(hash)) return new Response('bad', { status: 400 })
         await node.whenBlob(hash, 25000)
         const body = node.blobs.read(hash) // se descifra al servirlo; nada en claro en disco
+        node.blobs.touch(hash) // «usado ahora»: lo que más se abre es lo último que se libera
         return new Response(body, { headers: { 'content-type': mime, 'cache-control': 'no-store' } }) // y sin caché en disco del navegador
       }
     } catch {
@@ -405,7 +409,7 @@ function setupIpc() {
       server: hub.room?.name || SERVER_NAME,
       rooms: roomsPayload().rooms,
       roomsLocked: !!rooms.locked,
-      limits: { blob: LIMITS.blob, autoBlob: LIMITS.autoBlob, avatar: LIMITS.avatar, attachments: LIMITS.attachments, text: LIMITS.text, name: LIMITS.name, channelName: LIMITS.channelName },
+      limits: { thumb: LIMITS.thumb, blob: LIMITS.blob, autoBlob: LIMITS.autoBlob, avatar: LIMITS.avatar, attachments: LIMITS.attachments, text: LIMITS.text, name: LIMITS.name, channelName: LIMITS.channelName },
       iceServers: network.iceServers,
       platform: process.env.HUMBLECHAT_FAKE_PLATFORM || process.platform, // solo pruebas: ver la barra de título de Windows
       pickerNeeded: !IS_WAYLAND, // en Wayland ya pregunta el portal del sistema
@@ -455,10 +459,12 @@ function setupIpc() {
   handle('tunnel:open', async (_e, id) => (typeof id === 'string' && node?.peers.has(id) && tunnels ? tunnels.open(id) : null)) // devuelve [{ address, port }]
   handle('tunnel:close', (_e, id) => { if (typeof id === 'string') tunnels?.close(id) })
   handle('tunnel:stats', (_e, id) => (typeof id === 'string' ? tunnels?.stats(id) ?? null : null))
-  handle('addBlob', (_e, { data, name, mime, w, ht }) => {
+  handle('addBlob', (_e, { data, name, mime, w, ht, th }) => {
     if (typeof mime !== 'string' || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(mime) || mime.length > 80) mime = 'application/octet-stream'
-    return node.addBlob(Buffer.from(data), { name, mime, w, ht })
+    return node.addBlob(Buffer.from(data), { name, mime, w, ht, th })
   })
+  handle('storage:info', () => storage.info())
+  handle('storage:free', () => { const i = storage.info(); const freed = storage.sweep(Math.min(i.budget, i.used) / 2); return { freed, ...storage.info() } }) // «Liberar espacio»: baja a la mitad
   handle('saveBlob', async (_e, hash, name) => {
     if (!/^[0-9a-f]{64}$/.test(hash)) return false
     await node.whenBlob(hash, 5000)
@@ -649,6 +655,8 @@ app.whenReady().then(async () => {
   openRooms()
   openHub()
   await hub.startAll()
+  storage = createStorage({ hub, onChange: () => send('rooms', roomsPayload()) })
+  storage.start()
   powerMonitor.on('suspend', () => hub.all().forEach((e) => e.node.suspend()))
   powerMonitor.on('resume', () => hub.all().forEach((e) => e.node.resume()))
   await applyTray()

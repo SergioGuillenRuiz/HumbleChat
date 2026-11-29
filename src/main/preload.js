@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('humble', {
   setAvatar: call('avatar:set'),
   blobFetch: call('blob:fetch'),
   blobProgress: call('blob:progress'),
+  storageInfo: call('storage:info'),
+  storageFree: call('storage:free'),
   addBlob: call('addBlob'),
   saveBlob: call('saveBlob'),
   listScreens: call('listScreens'),
