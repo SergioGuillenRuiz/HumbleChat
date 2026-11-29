@@ -109,4 +109,10 @@ async function capturarFallo(etiqueta) {
   await Promise.race([trabajo, sleep(30000)])
 }
 
-module.exports = { startNet, launch, sleep, waitFor, volcarDiagnostico, capturarFallo, ROOT, vault, readRooms }
+/** El historial de un perfil, descifrado (con la clave de pruebas), como texto. */
+const readLog = (profile) => fs.readFileSync(path.join(profile, 'data', 'log', 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => vault.openLine(l).text).join('\n')
+const { Blobs } = require('../src/core/blobs')
+/** El contenido de un adjunto de un perfil, descifrado. */
+const readBlob = (profile, h) => new Blobs(path.join(profile, 'data', 'blobs'), vault).read(h)
+
+module.exports = { readLog, readBlob, startNet, launch, sleep, waitFor, volcarDiagnostico, capturarFallo, ROOT, vault, readRooms }
