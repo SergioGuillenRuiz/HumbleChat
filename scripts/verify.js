@@ -28,6 +28,7 @@ if (!quick) {
     steps.push({ name: 'Varias salas', cmd: ['node', 'test/e2e2.js', 'salas'], gui: true })
     steps.push({ name: 'Votaciones de la sala', cmd: ['node', 'test/e2e2.js', 'gobierno'], gui: true })
     steps.push({ name: 'Cifrado en reposo (llavero del sistema)', cmd: ['node', 'test/e2e2.js', 'cifrado'], gui: true })
+    steps.push({ name: 'Envío directo de archivos grandes', cmd: ['node', 'test/e2e2.js', 'envio'], gui: true })
     steps.push({ name: 'Inactividad en llamada', cmd: ['node', 'test/e2e2.js', 'afk'], gui: true })
     steps.push({ name: 'Utilidades de la llamada', cmd: ['node', 'test/e2e2.js', 'utilidades'], gui: true })
     steps.push({ name: 'Escuchar juntos (música, reproductor incrustado)', cmd: ['node', 'test/e2e2.js', 'musica'], gui: true })

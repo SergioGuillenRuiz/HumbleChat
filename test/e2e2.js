@@ -959,6 +959,60 @@ async function cifrado() {
   }
 }
 
+/** Envío directo de archivos grandes: se ofrece, quien acepta lo recibe en Descargas y en el historial solo queda un aviso. */
+async function envio() {
+  const net = await startNet()
+  const apps = []
+  try {
+    console.log('Envío directo de archivos grandes')
+    const texts = (p) => p.page.locator('.msg').allTextContents()
+    const bajadas = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-bajadas-'))
+    const ana = await launch(net, 'Ana'); apps.push(ana)
+    const beto = await launch(net, 'Beto', { env: { HUMBLECHAT_DOWNLOADS: bajadas } }); apps.push(beto)
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'se ven')
+    const grande = crypto.randomBytes(26 * 1024 * 1024) // más que un adjunto normal (25 MB)
+    const hash = crypto.createHash('sha256').update(grande).digest('hex')
+    const f = tmpFile('pelicula de prueba.mkv', grande)
+    await ana.page.setInputFiles('input[type=file]', f)
+    await ana.page.locator('.modal h2', { hasText: 'envío directo' }).waitFor({ timeout: 10000 })
+    if ((await count(ana, '.pend')) !== 0) throw new Error('un archivo grande no debe quedar como adjunto normal')
+    await ana.page.locator('.modal .btn.brand', { hasText: 'Ofrecer el archivo' }).click()
+    await beto.page.waitForSelector('.xfer:has-text("quiere enviarte")', { timeout: 20000 })
+    if (fs.readdirSync(bajadas).length !== 0) throw new Error('no debe guardarse nada hasta aceptar')
+    await beto.page.locator('.xfer .btn', { hasText: 'Aceptar' }).click()
+    await waitFor(() => fs.existsSync(path.join(bajadas, 'pelicula de prueba.mkv')) && fs.readdirSync(bajadas).length === 1, 60000, 'el archivo llega a Descargas')
+    if (crypto.createHash('sha256').update(fs.readFileSync(path.join(bajadas, 'pelicula de prueba.mkv'))).digest('hex') !== hash) throw new Error('el archivo recibido es distinto')
+    await beto.page.waitForSelector('.xfer:has-text("Recibido de")', { timeout: 15000 })
+    await ana.page.waitForSelector('.xfer:has-text("entregado")', { timeout: 15000 })
+    ok('un archivo de 26 MB se ofrece, se acepta y llega directo, idéntico, a la carpeta de descargas')
+    await waitFor(async () => (await texts(beto)).some((t) => t.includes('por envío directo')), 15000, 'el aviso llega a la sala')
+    const aviso = (await texts(ana)).find((t) => t.includes('por envío directo')) || ''
+    if (!/pelicula de prueba\.mkv/.test(aviso) || !/26\.\d MB/.test(aviso) || !/Beto/.test(aviso)) throw new Error('el aviso debería decir qué, de qué tamaño y a quién: ' + aviso)
+    const adj = await ana.page.evaluate(async () => (await window.humble.history('general', { limit: 20 })).flatMap((m) => m.att || []).length)
+    if (adj !== 0) throw new Error('el archivo no debe guardarse como adjunto de la sala')
+    ok('en el historial solo queda un aviso corto: quién, qué, de qué tamaño y a quién')
+
+    // en un mensaje directo también (allí cualquier archivo va por envío directo)
+    await ana.page.locator('.member', { hasText: 'Beto' }).first().click()
+    await ana.page.locator('.profile-card .btn', { hasText: 'Enviar mensaje' }).click()
+    await ana.page.waitForSelector('.composer textarea')
+    const pequeno = tmpFile('notas.txt', crypto.randomBytes(40000))
+    await ana.page.setInputFiles('input[type=file]', pequeno)
+    await ana.page.locator('.modal h2', { hasText: 'Enviar un archivo' }).waitFor({ timeout: 10000 })
+    await ana.page.locator('.modal .btn.brand', { hasText: 'Ofrecer el archivo' }).click()
+    await beto.page.locator('.xfer:has-text("quiere enviarte") .btn', { hasText: 'Aceptar' }).click({ timeout: 20000 })
+    await waitFor(() => fs.existsSync(path.join(bajadas, 'notas.txt')), 30000, 'llega el del directo')
+    ok('en un mensaje directo también se ofrece y se recibe en Descargas')
+  } catch (e) {
+    for (const p of apps) { try { console.error(`Avisos y capas en ${p.name}:`, JSON.stringify(await p.page.$$eval('.toast, .layer, .xfer', (els) => els.map((x) => x.className + ' → ' + x.textContent.slice(0, 160))))) } catch {} }
+    await capturarFallo('e2e2-envio')
+    throw e
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 /** Voz y cámara sin ningún candidato real de WebRTC: solo el túnel por la red P2P (también se ejecuta en Windows). */
 async function tunel() {
   const apps = []
@@ -1015,6 +1069,7 @@ async function tunel() {
   if (!only || only === 'salas') await salas()
   if (!only || only === 'gobierno') await gobierno()
   if (!only || only === 'cifrado') await cifrado()
+  if (!only || only === 'envio') await envio()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
   if (!only || only === 'musica') await musica('embed')

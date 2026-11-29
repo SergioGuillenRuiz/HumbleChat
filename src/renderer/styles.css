@@ -771,3 +771,11 @@ textarea:disabled { cursor: not-allowed; opacity: .75; }
 .att-box.has-thumb { background-size: cover; background-position: center; border-radius: 8px; }
 .att-missing.over-thumb { background: rgba(0,0,0,.55); color: #fff; border-radius: 8px; width: 100%; height: 100%; }
 .f-bar.wide { width: 100%; height: 8px; margin: 6px 0 14px; }
+
+/* Envío directo de archivos grandes */
+#xfers { position: fixed; right: 16px; bottom: 16px; z-index: 90; display: flex; flex-direction: column; gap: 8px; width: 320px; }
+.xfer { padding: 12px 14px; border-radius: 8px; background: var(--bg-float); box-shadow: 0 8px 16px rgba(0,0,0,.4); border-left: 4px solid var(--brand); font-size: 14px; }
+.x-title { display: flex; align-items: center; gap: 8px; color: var(--text-head); }
+.x-title .pend-x { margin-left: auto; position: static; }
+.x-name { margin: 4px 0; word-break: break-all; }
+.x-actions { display: flex; gap: 8px; margin-top: 8px; }

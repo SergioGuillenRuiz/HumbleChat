@@ -1,6 +1,6 @@
 'use strict'
 // Puente mínimo y explícito entre la interfaz y el proceso principal.
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const call = (name) => (...args) => ipcRenderer.invoke(name, ...args)
 
@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('humble', {
   setAvatar: call('avatar:set'),
   blobFetch: call('blob:fetch'),
   blobProgress: call('blob:progress'),
+  pathOf: (file) => { try { return webUtils.getPathForFile(file) } catch { return '' } }, // ruta de un archivo soltado (para el envío directo de los grandes)
+  xferOffer: call('xfer:offer'),
+  xferAccept: call('xfer:accept'),
+  xferReject: call('xfer:reject'),
+  xferCancel: call('xfer:cancel'),
+  xferShow: call('xfer:show'),
   storageInfo: call('storage:info'),
   storageFree: call('storage:free'),
   addBlob: call('addBlob'),

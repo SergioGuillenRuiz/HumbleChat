@@ -2,6 +2,7 @@
 // Mensajes con respuestas, edición, reacciones, menciones, "escribiendo…" y divisor de nuevos.
 import { h, $, fill, avatar, fmtStamp, fmtClock, fmtDay, fmtFull, dayKey, fmtBytes, debounce } from '../util.js'
 import { writeLock } from './gov.js'
+import { offerBig } from './xfer.js'
 import { icon } from '../icons.js'
 import { state, bus, channel, member, markRead } from '../state.js'
 import { renderMarkdown } from '../markdown.js'
@@ -61,7 +62,7 @@ export function mountChat(el) {
   input.addEventListener('click', checkMention)
   input.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])]
-    if (files.length && !isDm()) { e.preventDefault(); addFiles(files) }
+    if (files.length) { e.preventDefault(); addFiles(files) }
   })
   fileInput.addEventListener('change', () => { addFiles([...fileInput.files]); fileInput.value = '' })
   scroller.addEventListener('scroll', () => {
@@ -72,7 +73,7 @@ export function mountChat(el) {
   root.addEventListener('dragleave', (e) => { if (e.target === root || !root.contains(e.relatedTarget)) root.classList.remove('dropping') })
   root.addEventListener('drop', (e) => {
     e.preventDefault(); root.classList.remove('dropping')
-    if (!isDm()) addFiles([...e.dataTransfer.files])
+    addFiles([...e.dataTransfer.files])
   })
   bus.on('members', () => { if (cur.ch) { renderHeader(); setPlaceholder() } })
   bus.on('gov', () => { if (cur.ch) setPlaceholder() })
@@ -120,7 +121,6 @@ export async function showChannel(ch, reload = false) {
   if (!reload) { editing = null; replyTo = null; mentionMap.clear(); renderReplyBar(); closeMention() }
   if (changed) { pending = []; renderPending(); if (panel?.kind === 'pins') closePanel('pins'); else if (panel?.kind === 'search' && !pendingJump) closePanel('search') }
   setPlaceholder()
-  attachBtn.classList.toggle('hidden', isDm())
   if (!reload) { input.value = drafts.get(ch) || ''; autosize() }
   renderHeader()
   renderTyping()
@@ -647,6 +647,8 @@ async function submit() {
 
 async function addFiles(files) {
   for (const f of files) {
+    // Lo que no cabe en un adjunto normal (y todo archivo en un mensaje directo, que no lleva adjuntos) va por envío directo: se ofrece
+    if (isDm() || f.size > state.limits.blob) { offerBig(f, isDm() ? { dm: cur.ch.slice(3) } : { ch: cur.ch }); continue }
     if (pending.length >= state.limits.attachments) { toast(`Máximo ${state.limits.attachments} archivos por mensaje.`, 'warn'); break }
     try { pending.push(f.type.startsWith('image/') ? await prepareImage(f) : await prepareFile(f)) } catch (e) { toast(e.message || 'No se pudo leer el archivo.', 'warn') }
   }

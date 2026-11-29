@@ -1,11 +1,14 @@
 'use strict'
 // Tramas sobre el stream cifrado de Hyperswarm:  [u32 len][u8 kind][payload]
-//   kind 0 = JSON, kind 1 = trozo binario de un adjunto, kind 2 = datagrama UDP del túnel de voz/vídeo.
+//   kind 0 = JSON, kind 1 = trozo binario de un adjunto, kind 2 = datagrama UDP del túnel de voz/vídeo,
+//   kind 3 = trozo de un envío directo (desplazamiento de 64 bits: archivos de más de 4 GB).
 const { LIMITS } = require('./constants')
 
 const KIND_JSON = 0
 const KIND_BLOB = 1
 const KIND_UDP = 2
+const KIND_XFER = 3
+const XFER_HEADER = 64 + 8 // id hex ascii + desplazamiento (u64)
 const BLOB_HEADER = 64 + 4 + 4 // hash hex ascii + offset + total
 
 function frame(kind, body) {
@@ -28,13 +31,22 @@ function encodeBlob(hash, offset, total, data) {
   return frame(KIND_BLOB, Buffer.concat([head, data]))
 }
 
+/** Un trozo de un envío directo (no se guarda en la sala). `offset` hasta 2^53. */
+function encodeXfer(id, offset, data) {
+  const head = Buffer.allocUnsafe(XFER_HEADER)
+  head.write(id, 0, 64, 'ascii')
+  head.writeBigUInt64BE(BigInt(offset), 64)
+  return frame(KIND_XFER, Buffer.concat([head, data]))
+}
+
 function encodeDatagram(data) {
   return frame(KIND_UDP, data)
 }
 
 class Decoder {
-  constructor(onJSON, onBlob, onError, onDatagram = null) {
+  constructor(onJSON, onBlob, onError, onDatagram = null, onXfer = null) {
     this.onDatagram = onDatagram
+    this.onXfer = onXfer
     this.buf = Buffer.alloc(0)
     this.onJSON = onJSON
     this.onBlob = onBlob
@@ -53,6 +65,7 @@ class Decoder {
       try {
         if (kind === KIND_JSON) this.onJSON(JSON.parse(body.toString('utf8')))
         else if (kind === KIND_UDP) this.onDatagram?.(Buffer.from(body))
+        else if (kind === KIND_XFER && body.length > XFER_HEADER) this.onXfer?.(body.toString('ascii', 0, 64), Number(body.readBigUInt64BE(64)), body.subarray(XFER_HEADER))
         else if (kind === KIND_BLOB && body.length >= BLOB_HEADER) {
           this.onBlob(
             body.toString('ascii', 0, 64),
@@ -68,4 +81,4 @@ class Decoder {
   }
 }
 
-module.exports = { encodeJSON, encodeBlob, encodeDatagram, Decoder }
+module.exports = { encodeJSON, encodeBlob, encodeXfer, encodeDatagram, Decoder }

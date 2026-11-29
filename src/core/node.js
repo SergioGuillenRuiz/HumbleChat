@@ -22,6 +22,7 @@ const { Store, cleanEvent, cleanChannelName, CHAN_ID } = require('./store')
 const dmcrypto = require('./dmcrypto')
 const { Blobs } = require('./blobs')
 const { Vault } = require('./vault')
+const { Transfers, fmtBytes } = require('./xfer')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
@@ -72,7 +73,8 @@ class Peer {
       (msg) => node._onMessage(this, msg),
       (h, off, total, data) => node._onBlobFrame(this, h, off, total, data),
       () => this.close(),
-      (data) => node.emit('datagram', this.id, data)
+      (data) => node.emit('datagram', this.id, data),
+      (id, off, data) => node.xfer?.onData(this, id, off, data)
     )
     conn.on('data', (d) => this.decoder.push(d))
     conn.on('error', () => {})
@@ -148,6 +150,7 @@ class ChatNode extends EventEmitter {
     this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, offlineMs: 60000, ...gov } // offlineMs: cuánto sin conexión para votar por él su representante
     this.startedAt = Date.now()
     this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
+    this.xfer = new Transfers(this) // envíos directos de archivos grandes (xfer.js): no pasan por la sala ni ocupan espacio
     this.lastSeen = new Map() // id -> cuándo se le vio conectado por última vez (para saber quién está ausente)
     this.joinAt = 0
     this.gov = null
@@ -263,6 +266,7 @@ class ChatNode extends EventEmitter {
     clearInterval(this.govTimer)
     clearTimeout(this.constituteTimer)
     this.relay.stop()
+    this.xfer.stop()
     this._saveNodes()
     for (const p of [...this.all]) { p.send({ t: 'bye' }); }
     await new Promise((r) => setTimeout(r, 50))
@@ -550,6 +554,21 @@ class ChatNode extends EventEmitter {
     return !!this.peers.get(to)?.sendDatagram(data)
   }
 
+  /**
+   * Envío directo de un archivo grande: se OFRECE a quienes elijas (conectados ahora) y quien acepta lo recibe directamente, sin pasar
+   * por la sala. En el historial solo queda un aviso corto (en el canal `ch` o en el directo con `dm`).
+   */
+  sendDirect({ to, file, ch = null, dm = null }) {
+    if (this._pending()) throw new Error('Aún no te han admitido en la sala: los miembros están votando tu entrada.')
+    const r = this.xfer.offer(to, file)
+    const names = r.to.map((id) => this.store.names.get(id)?.name || this.peers.get(id)?.name || 'Amigo ' + id.slice(0, 4))
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0]
+    const text = `${this.name} envía «${r.name}» (${fmtBytes(r.size)}) por envío directo a ${list}.`
+    if (dm) this.dm(dm, text)
+    else this.send(ch, text)
+    return r
+  }
+
   addBlob(buf, meta) {
     const { h, size } = this.blobs.put(buf)
     const name = String(meta.name || 'archivo').replace(/\p{Cc}/gu, '').slice(0, 120) || 'archivo'
@@ -622,6 +641,7 @@ class ChatNode extends EventEmitter {
     if (this.peers.get(peer.id) === peer) {
       this.peers.delete(peer.id)
       this.lastSeen.set(peer.id, Date.now())
+      this.xfer.peerGone(peer.id)
       this.relay.peerLeft(peer.id)
       this._emitMembers()
       this.emit('status', this.status())
@@ -655,6 +675,7 @@ class ChatNode extends EventEmitter {
     switch (m.t) {
       case 'sync': return this._onSync(peer, m)
       case 'gsync': return this._onGovSync(peer, m)
+      case 'xo': case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
       case 'resync': return peer.send({ t: 'sync', vec: this.store.vector() }) // me admitieron: pide de nuevo todo lo que te faltaba
       case 'ev': return this._ingest(peer, [m.e])
       case 'evs': return Array.isArray(m.list) && this._ingest(peer, m.list.slice(0, 500))
