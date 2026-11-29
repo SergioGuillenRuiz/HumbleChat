@@ -488,7 +488,8 @@ function setupIpc() {
   const roomOf = (id) => { const r = typeof id === 'string' ? rooms.get(id) : null; if (!r) throw new Error('Esa sala no existe.'); return r }
   handle('room:info', () => ({
     id: hub.room?.id ?? null, name: hub.room?.name ?? null,
-    code: node ? formatCode(node.groupKey) : null, // la llave actual: cambia cuando se echa a alguien fingerprint: currentKey ? fingerprint(currentKey) : null,
+    // el código es la llave ACTUAL (cambia cuando se echa a alguien)
+    code: node ? formatCode(node.groupKey) : null, fingerprint: currentKey ? fingerprint(currentKey) : null,
     envKey: !!rooms.locked
   }))
   handle('room:create', () => formatCode(generateKey())) // solo genera: el usuario lo copia y luego "entra" con rooms:add
