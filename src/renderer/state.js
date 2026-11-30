@@ -38,6 +38,7 @@ export const state = {
   typing: new Map(), // canal -> Map(id -> caduca)
   mentions: new Map(), // canal -> nº de menciones sin leer
   collapsed: store('collapsed') || {}, // categorías plegadas
+  mutes: store('mutes') || {}, // silencios locales: { sala | 'sala|canal': 'all' | 'mentions' | 'off' } (ver mutelogic.js)
   notify: { desktop: store('notifyDesktop') !== false, sounds: store('notifySounds') !== false }
 }
 

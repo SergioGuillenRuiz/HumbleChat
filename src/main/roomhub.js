@@ -38,7 +38,7 @@ class RoomHub {
   async _start(room) {
     if (this.entries.has(room.id)) return this.entries.get(room.id)
     const node = this.createNode(room)
-    const entry = { room, node, tunnels: this.createTunnels(node), unread: 0, mentions: 0, pending: 0, expelled: false }
+    const entry = { room, node, tunnels: this.createTunnels(node), unread: 0, mentions: 0, chans: new Map(), pending: 0, expelled: false }
     this.entries.set(room.id, entry)
     node.on('event', (ev) => this._background(entry, ev))
     // Votaciones que esperan mi voto (se ven en la lista de salas aunque no sea la activa)
@@ -56,8 +56,17 @@ class RoomHub {
     // Los directos de otros equipos también se replican (cifrados): solo cuentan los dirigidos a ti.
     const mine = ev.t === 'dm' ? !!entry.node.openDm?.(ev) : ev.t === 'msg'
     if (!mine) return
+    const mention = ev.t === 'dm' || (typeof ev.text === 'string' && ev.text.includes(`<@${entry.node.id}>`))
     entry.unread++
-    if (ev.t === 'dm' || (typeof ev.text === 'string' && ev.text.includes(`<@${entry.node.id}>`))) entry.mentions++
+    if (mention) entry.mentions++
+    // Por canal (un directo es `dm:<id>`): la interfaz decide qué cuenta según lo que hayas silenciado.
+    const ch = ev.t === 'dm' ? 'dm:' + ev.a : ev.ch
+    if (typeof ch === 'string' && (entry.chans.has(ch) || entry.chans.size < 200)) {
+      const c = entry.chans.get(ch) || [0, 0]
+      c[0]++
+      if (mention) c[1]++
+      entry.chans.set(ch, c)
+    }
     this.onChange()
   }
 
@@ -66,7 +75,7 @@ class RoomHub {
     if (prev && prev.room.id !== id) prev.node.setVoice?.(null) // una llamada no sigue al cambiar de sala
     this.activeId = id
     const cur = this.active
-    if (cur) { cur.unread = 0; cur.mentions = 0 }
+    if (cur) { cur.unread = 0; cur.mentions = 0; cur.chans.clear() }
     if (persist && cur) this.store.setActive(id)
     this.onActivate(cur)
     this.onChange()
@@ -115,7 +124,7 @@ class RoomHub {
   list() {
     return this.all().map((e) => ({
       id: e.room.id, name: e.room.name, fingerprint: fingerprint(e.room.key),
-      active: e.room.id === this.activeId, unread: e.unread, mentions: e.mentions,
+      active: e.room.id === this.activeId, unread: e.unread, mentions: e.mentions, chans: Object.fromEntries(e.chans),
       peers: e.node.peers?.size ?? 0, pending: e.pending, expelled: e.expelled
     }))
   }

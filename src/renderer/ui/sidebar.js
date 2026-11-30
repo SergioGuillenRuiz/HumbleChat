@@ -6,6 +6,7 @@ import { voice, isMuted } from '../voice.js'
 import { openSettings, openVolumeMenu, openContextMenu, openInvite, openChannelModal, openRoomModal, confirmModal, toast } from './overlays.js'
 import { openProfile } from './popout.js'
 import { toggleMusic, musicInfo, musicMini } from './music.js'
+import { muteItems, isMuted as isChMuted } from './mutes.js'
 
 let root
 
@@ -129,7 +130,10 @@ function dmRow(id) {
   const m = member(id)
   const unread = state.unread.has('dm:' + id) && state.view.ch !== 'dm:' + id
   const pings = state.mentions.get('dm:' + id) || 0
-  return h('div.ch.dm' + (state.view.ch === 'dm:' + id ? '.selected' : '') + (unread ? '.unread' : ''), { onclick: () => openChannel('dm:' + id) },
+  return h('div.ch.dm' + (state.view.ch === 'dm:' + id ? '.selected' : '') + (unread ? '.unread' : '') + (isChMuted(state.roomId, 'dm:' + id) ? '.muted' : ''), {
+    onclick: () => openChannel('dm:' + id),
+    oncontextmenu: (e) => { e.preventDefault(); openContextMenu(e.clientX, e.clientY, muteItems(state.roomId, 'dm:' + id)) }
+  },
     h('span.pill'), h('div.dm-avatar', avatar(m, 24), h('span.status-dot.mini' + (m.online ? '.online' : '.off'))),
     h('span.ch-name', m.name),
     pings > 0 && state.view.ch !== 'dm:' + id && h('span.badge', String(pings)))
@@ -138,6 +142,7 @@ function dmRow(id) {
 function channelMenu(e, c) {
   e.preventDefault()
   openContextMenu(e.clientX, e.clientY, [
+    ...(c.type === 'text' ? [...muteItems(state.roomId, c.id), 'sep'] : []),
     { label: 'Editar canal', icon: 'cog', onclick: () => channelDialog({ channel: c }) },
     'sep',
     { label: 'Eliminar canal', icon: 'trash', danger: true, onclick: () => deleteChannelFlow(c) }
@@ -147,7 +152,7 @@ function channelMenu(e, c) {
 function textChannel(c) {
   const unread = state.unread.has(c.id) && state.view.ch !== c.id
   const pings = state.mentions.get(c.id) || 0
-  return h('div.ch' + (state.view.ch === c.id ? '.selected' : '') + (unread ? '.unread' : ''),
+  return h('div.ch' + (state.view.ch === c.id ? '.selected' : '') + (unread ? '.unread' : '') + (isChMuted(state.roomId, c.id) ? '.muted' : ''),
     { onclick: () => openChannel(c.id), oncontextmenu: (e) => channelMenu(e, c) },
     h('span.pill'), icon('hash', 20), h('span.ch-name', c.name),
     pings > 0 && state.view.ch !== c.id && h('span.badge', String(pings)),
