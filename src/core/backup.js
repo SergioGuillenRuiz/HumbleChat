@@ -19,6 +19,18 @@ const HEX64 = /^[0-9a-f]{64}$/
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 32 símbolos sin I, O, 0 ni 1 (no se confunden al copiarlas a mano)
 const MIN_OWN = 10 // longitud mínima de una frase propia
 const DAY = 24 * 3600 * 1000
+const MAX_VERIFIED = 2000
+
+/** Las marcas «verificado» ({ identidad: cuándo }): solo identidades válidas y fechas numéricas. */
+function cleanVerified(v) {
+  const out = {}
+  if (!v || typeof v !== 'object') return out
+  for (const [id, at] of Object.entries(v)) {
+    if (Object.keys(out).length >= MAX_VERIFIED) break
+    if (HEX64.test(id) && Number.isFinite(at)) out[id] = at
+  }
+  return out
+}
 
 class BackupError extends Error {
   /** @param {'frase'|'formato'|'corta'|'vacia'} code */
@@ -62,9 +74,10 @@ function checkPhrase(phrase) {
  * @param {Array<{key:string,name:string,epoch?:number,oldKeys?:Array}>} o.rooms salas (RoomStore.list())
  * @param {Vault} o.vault cifrado del disco de este equipo (para leer lo que está guardado)
  * @param {string} o.phrase
+ * @param {object} [o.verified] marcas «verificado» de la persona (solo viven en la interfaz y se pasan al guardar)
  * @returns {Buffer}
  */
-function createBackup({ identityDir, rooms, vault, phrase }) {
+function createBackup({ identityDir, rooms, vault, phrase, verified = {} }) {
   checkPhrase(phrase)
   const ident = vault.readJson(path.join(identityDir, 'identity.json'), 'identity')
   if (!ident || !HEX64.test(ident.seed || '')) throw new BackupError('formato', 'Aún no hay una identidad que guardar.')
@@ -75,6 +88,7 @@ function createBackup({ identityDir, rooms, vault, phrase }) {
     v: 1, at: now,
     identity: { seed: ident.seed, name: String(ident.name || '') },
     avatar: avatar && avatar.length ? avatar.toString('base64') : null,
+    verified: cleanVerified(verified),
     // Sin `founder`: quien restaura NO debe volver a constituir las votaciones de una sala que ya las tiene.
     rooms: rooms.map((r) => ({
       key: r.key, name: r.name,
@@ -102,6 +116,7 @@ function readBackup(buf, phrase) {
     at: Number(data.at) || 0,
     identity: { seed: data.identity.seed, name: String(data.identity.name || '') },
     avatar: typeof data.avatar === 'string' && data.avatar ? Buffer.from(data.avatar, 'base64') : null,
+    verified: cleanVerified(data.verified), // las copias de antes no la llevan: queda vacío
     rooms: data.rooms.filter((r) => r && typeof r.key === 'string' && r.key.length >= 16).map((r) => ({
       key: r.key, name: String(r.name || ''), epoch: Number.isInteger(r.epoch) ? r.epoch : 0,
       oldKeys: Array.isArray(r.oldKeys) ? r.oldKeys.filter((k) => k && HEX64.test(k.key) && Number(k.until) > Date.now()).slice(0, 4).map((k) => ({ key: k.key, until: Number(k.until) })) : []

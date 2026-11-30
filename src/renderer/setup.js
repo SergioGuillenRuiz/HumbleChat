@@ -28,7 +28,17 @@ $('restore').addEventListener('click', () => { $('restoring').classList.remove('
 $('restoreGo').addEventListener('click', async () => {
   $('rerror').textContent = ''
   $('restoreGo').disabled = true
-  try { await window.humble.backupRestore($('phrase').value) } catch (e) {
+  try {
+    const r = await window.humble.backupRestore($('phrase').value)
+    if (r?.ok) {
+      // Las marcas «verificado» de la copia se unen a las de este equipo (misma origen que la interfaz) y entonces se recarga
+      try {
+        const cur = JSON.parse(localStorage.getItem('hc.verified') || '{}')
+        localStorage.setItem('hc.verified', JSON.stringify({ ...(r.verified || {}), ...cur }))
+      } catch {}
+      await window.humble.uiReload()
+    }
+  } catch (e) {
     $('rerror').textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
   }
   $('restoreGo').disabled = false

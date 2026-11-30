@@ -1028,6 +1028,8 @@ async function copia() {
   try {
     console.log('Copia de seguridad de la cuenta')
     const ana = await launch(net, 'Ana', { env: { HUMBLECHAT_BACKUP_FILE: file } }); apps.push(ana)
+    const amigo = crypto.randomBytes(32).toString('hex')
+    await ana.page.evaluate(async (id) => { const { state } = await import('./state.js'); state.verified = { [id]: 1700000000000 } }, amigo) // una verificación hecha antes
     await ana.page.locator('.up-btns .icon-btn').last().click()
     await ana.page.locator('.st-item', { hasText: 'Mi cuenta' }).click()
     if (!/Aún no has hecho ninguna copia/.test(await ana.page.textContent('.st-content'))) throw new Error('debería avisar de que no hay copia')
@@ -1064,6 +1066,9 @@ async function copia() {
     const sealed = fs.readFileSync(path.join(beto.profile, 'data', 'identity.json'))
     if (sealed.includes(Buffer.from('seed'))) throw new Error('la identidad restaurada debe quedar cifrada con la clave de este equipo')
     ok('en el equipo nuevo la identidad queda cifrada con SU clave de disco, no con la de la copia')
+    const marks = await beto.page.evaluate(() => JSON.parse(localStorage.getItem('hc.verified') || '{}'))
+    if (marks[amigo] !== 1700000000000) throw new Error('la marca «verificado» no viajó en la copia: ' + JSON.stringify(marks))
+    ok('las marcas «verificado» también vuelven con la copia')
   } catch (e) {
     await capturarFallo('e2e2-copia')
     throw e
