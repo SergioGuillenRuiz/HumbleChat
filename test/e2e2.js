@@ -1136,6 +1136,95 @@ async function exportar() {
   }
 }
 
+/** Calidad adaptativa: la voz y la pantalla se ajustan por enlace según cómo vaya la conexión, y los tres modos de pantalla. */
+async function calidad() {
+  const net = await startNet()
+  const apps = []
+  try {
+    console.log('Calidad adaptativa de voz y pantalla')
+    const ana = await launch(net, 'Ana'); apps.push(ana)
+    const beto = await launch(net, 'Beto'); apps.push(beto)
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'Ana y Beto se ven')
+    // Más rápido: ajustes cada 0,4 s y esperas cortas entre peldaños (solo para probar)
+    for (const p of [ana, beto]) await p.page.evaluate(() => localStorage.setItem('hc.dbg', JSON.stringify({ adaptMs: 400, adaptFast: true })))
+    await everyone([ana, beto], (p) => p.page.locator('.vch .ch', { hasText: 'General' }).click())
+    const diag = async (p) => {
+      await p.page.locator('.up-btns .icon-btn').last().click()
+      await p.page.locator('.st-item', { hasText: 'Diagnóstico' }).click()
+      await sleep(2500)
+      const t = await p.page.locator('pre.diag').textContent()
+      await p.page.keyboard.press('Escape')
+      return t
+    }
+    const voz = async (p) => { const m = /calidad \S+ \(hasta (\d+) kbps/.exec(await diag(p)); return m ? Number(m[1]) : 0 }
+    await waitFor(async () => (await voz(ana)) >= 64, 40000, 'la voz de Ana arranca (64 kbps o más)')
+    ok('la voz arranca en 64 kbps y, con un enlace excelente, sube sola (hasta 128 kbps)')
+    await waitFor(async () => (await voz(ana)) >= 96, 40000, 'sube con el enlace excelente')
+
+    // Una mala conexión (simulada) baja la calidad de ESE enlace para que no se corte; al mejorar, vuelve a subir
+    const fake = (p, v) => p.page.evaluate((x) => localStorage.setItem('hc.dbg', JSON.stringify({ adaptMs: 400, adaptFast: true, ...(x ? { fakeSample: x } : {}) })), v)
+    await fake(ana, { loss: 0.12, rtt: 380, jitter: 55 })
+    await waitFor(async () => (await voz(ana)) <= 32, 60000, 'la voz baja con la mala conexión')
+    ok('con pérdidas, retardo y variación altos la voz baja de calidad (≤ 32 kbps) en vez de cortarse')
+    await fake(ana, null)
+    await waitFor(async () => (await voz(ana)) >= 64, 90000, 'la voz vuelve a subir')
+    ok('al mejorar la conexión, la voz vuelve a subir sola')
+
+    // Pantalla: tres modos
+    const modos = await (async () => {
+      await ana.page.locator('.round[aria-label="Compartir pantalla"]').click()
+      await ana.page.waitForSelector('.seg-item')
+      return ana.page.locator('.seg-item b').allTextContents()
+    })()
+    if (modos.join('|') !== 'Fluida|Óptima|Cine') throw new Error('los modos deberían ser Fluida, Óptima y Cine: ' + modos)
+    ok('el diálogo ofrece tres modos: Fluida, Óptima y Cine')
+    const compartir = async (modo) => {
+      if (!(await ana.page.locator('.seg-item').count())) await ana.page.locator('.round[aria-label="Compartir pantalla"]').click()
+      await ana.page.locator('.seg-item', { hasText: modo }).click()
+      await ana.page.locator('.src-card').first().click()
+      await waitFor(async () => (await count(beto, '.tile-watch')) > 0, 20000, 'Beto ve el botón de ver')
+      await beto.page.locator('.tile-watch').click()
+      await waitFor(() => beto.page.evaluate(() => { const v = document.querySelector('.theater video'); return !!v && v.videoWidth > 0 }), 30000, 'Beto recibe la pantalla')
+    }
+    const peldano = async () => { const m = /pantalla: modo (\S+) · peldaño (\d+)p(\d+)/.exec(await diag(ana)); return m ? { modo: m[1], h: Number(m[2]), fps: Number(m[3]) } : null }
+    await compartir('Cine')
+    let p = null
+    await waitFor(async () => (p = await peldano()), 20000, 'el diagnóstico enseña el peldaño')
+    if (p.modo !== 'Cine' || p.fps < 24) throw new Error('en Cine nunca por debajo de 24 imágenes por segundo: ' + JSON.stringify(p))
+    const t = await diag(beto)
+    if (!/amortiguador de recepción: voz \d+ ms · pantalla 400 ms/.test(t)) throw new Error('quien ve en modo Cine debería usar un amortiguador de 400 ms:\n' + t.split('\n').filter((l) => /amortiguador|pantalla/.test(l)).join('\n'))
+    ok('modo Cine: peldaño ≥ 24 fps y quien lo ve usa un amortiguador grande (400 ms) para que no haya tirones')
+
+    // La CPU justa (simulada) baja la resolución del enlace; al pasar, se queda o vuelve a subir
+    const h0 = p.h
+    await fake(ana, { loss: 0, rtt: 20, jitter: 2, limit: 'cpu', fps: 4 })
+    await waitFor(async () => { const q = await peldano(); return q && q.h < h0 }, 60000, 'la pantalla baja de peldaño por la CPU')
+    const baja = await peldano()
+    if (baja.fps < 24) throw new Error('en Cine baja la resolución, no las imágenes por segundo: ' + JSON.stringify(baja))
+    ok(`si la CPU no da abasto, la pantalla baja de ${h0}p a ${baja.h}p sin tirones (sigue a ${baja.fps} fps)`)
+    await fake(ana, null)
+    await ana.page.locator('.round.on').click() // dejar de compartir
+    await waitFor(async () => (await count(beto, '.theater')) === 0, 15000, 'Beto deja de ver')
+
+    await compartir('Fluida')
+    await waitFor(async () => (p = await peldano()), 20000, 'peldaño de la Fluida')
+    if (p.modo !== 'Fluida' || p.h > 1080) throw new Error('modo Fluida: ' + JSON.stringify(p))
+    ok(`modo Fluida: ${p.h}p a ${p.fps} fps`)
+    await ana.page.locator('.round.on').click()
+    await waitFor(async () => (await count(beto, '.theater')) === 0, 15000, 'Beto deja de ver')
+    await compartir('Óptima')
+    await waitFor(async () => (p = await peldano()), 20000, 'peldaño de la Óptima')
+    if (p.modo !== 'Óptima') throw new Error('modo Óptima: ' + JSON.stringify(p))
+    ok(`modo Óptima: arranca en ${p.h}p a ${p.fps} fps y se ajusta sola`)
+  } catch (e) {
+    await capturarFallo('e2e2-calidad')
+    throw e
+  } finally {
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 /** Envío directo de archivos grandes: se ofrece, quien acepta lo recibe en Descargas y en el historial solo queda un aviso. */
 async function envio() {
   const net = await startNet()
@@ -1248,6 +1337,7 @@ async function tunel() {
   if (!only || only === 'cifrado') await cifrado()
   if (!only || only === 'envio') await envio()
   if (!only || only === 'copia') await copia()
+  if (!only || only === 'calidad') await calidad()
   if (!only || only === 'exportar') await exportar()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()

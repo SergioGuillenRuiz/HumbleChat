@@ -7,6 +7,7 @@ import { setMute } from './mutes.js'
 import { openBackup, backupLine } from './backup.js'
 import { LEVEL_LABEL } from '../mutelogic.js'
 import { clashes, rawName } from '../namelogic.js'
+import { MODES, modeOf } from '../qualitylogic.js'
 import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
@@ -184,7 +185,7 @@ export function openChannelModal({ channel = null, kind = 'text' } = {}) {
 }
 
 // ───────────── Compartir pantalla: qué y con qué calidad ─────────────
-const SHARE_PRESETS = [['fluid', 'Fluidez', '1080p · 60 fps · para juegos y vídeo'], ['sharp', 'Nitidez', '1080p · 30 fps · para texto y código']]
+const SHARE_PRESETS = Object.values(MODES).map((m) => [m.id, m.label, m.detail])
 
 /** @returns {Promise<{id: string|null, preset: string}|null>}  id null = elegirá el portal del sistema (Wayland). */
 export async function openShareDialog({ needSource }) {
@@ -197,21 +198,22 @@ export async function openShareDialog({ needSource }) {
   return new Promise((resolve) => {
     const { el, close } = layer('modal-bg')
     let done = false
-    let preset = store('preset') || 'fluid'
+    let preset = modeOf(store('preset')).id // una preferencia guardada de antes («nitidez») pasa a «Óptima»
     const finish = (v) => { if (done) return; done = true; close(); resolve(v) }
     el.addEventListener('dismiss', () => finish(null))
     el.addEventListener('mousedown', (e) => { if (e.target === el) finish(null) })
 
     const seg = h('div.seg')
+    let audioBox = null
     const drawSeg = () => seg.replaceChildren(...SHARE_PRESETS.map(([id, label, detail]) =>
-      h('button.seg-item' + (id === preset ? '.active' : ''), { onclick: () => { preset = id; store('preset', id); drawSeg() } },
+      h('button.seg-item' + (id === preset ? '.active' : ''), { onclick: () => { preset = id; store('preset', id); if (id === 'cinema' && audioBox) { audioBox.checked = true; audio = true } drawSeg() } },
         h('b', label), h('small', detail))))
     drawSeg()
 
     const nice = (n) => n.replace(/^Entire screen$/i, 'Pantalla completa').replace(/^Screen (\d+)$/i, 'Pantalla $1')
     let audio = false
     const audioRow = state.platform === 'win32'
-      ? h('label.chk', h('input', { type: 'checkbox', onchange: (e) => { audio = e.target.checked } }), h('span', 'Compartir también el audio del sistema ', h('small', '(experimental: usa auriculares para evitar eco)')))
+      ? h('label.chk', (audioBox = h('input', { type: 'checkbox', onchange: (e) => { audio = e.target.checked } })), h('span', 'Compartir también el audio del sistema ', h('small', '(experimental: usa auriculares para evitar eco)')))
       : null
     const card = (s) => h('button.src-card', { onclick: () => finish({ id: s.id, preset, audio }) }, h('img', { src: s.thumb, alt: '' }), h('span', nice(s.name)))
     el.append(h('div.modal.wide',
@@ -314,7 +316,9 @@ async function buildReport(voice) {
       if (c.ice.local) out.push('    candidatos: ' + c.ice.local.join(' | '))
       out.push('    túnel por la red P2P: ' + (c.tunnel ? `ACTIVO (paquetes ↑${c.tunnel.tx} ↓${c.tunnel.rx}, descartados ${c.tunnel.drops})` : 'no activado'))
     }
-    if (c.audioOut) out.push(`    audio ↑ ${f(c.audioOut.codec)} ${f(c.audioOut.kbps)} kbps`)
+    if (c.audioOut) out.push(`    audio ↑ ${f(c.audioOut.codec)} ${f(c.audioOut.kbps)} kbps${c.q ? ` · calidad ${c.q.audioLabel} (hasta ${c.q.audioKbps} kbps, se ajusta a su conexión)` : ''}`)
+    if (c.q?.mode) out.push(`    pantalla: modo ${c.q.mode}${c.q.rung ? ' · peldaño ' + c.q.rung : ''}${c.q.screenAudioKbps ? ` · audio estéreo hasta ${c.q.screenAudioKbps} kbps` : ''}`)
+    if (c.q && (c.q.jb || c.q.jbs)) out.push(`    amortiguador de recepción: voz ${c.q.jb || 0} ms · pantalla ${c.q.jbs || 0} ms`)
     if (c.audioIn) out.push(`    audio ↓ ${f(c.audioIn.kbps)} kbps · jitter ${f(c.audioIn.jitter)} ms · pérdida ${f(c.audioIn.lostPct)} %`)
     for (const [k, arrow] of [['videoOut', '↑'], ['videoIn', '↓']]) {
       const v = c[k]
