@@ -1154,6 +1154,7 @@ async function calidad() {
       await sleep(2500)
       const t = await p.page.locator('pre.diag').textContent()
       await p.page.keyboard.press('Escape')
+      await p.page.waitForSelector('.layer.settings', { state: 'detached', timeout: 10000 }) // que se cierre antes de seguir
       return t
     }
     const voz = async (p) => { const m = /calidad \S+ \(hasta (\d+) kbps/.exec(await diag(p)); return m ? Number(m[1]) : 0 }
@@ -1171,15 +1172,15 @@ async function calidad() {
     ok('al mejorar la conexión, la voz vuelve a subir sola')
 
     // Pantalla: tres modos
-    const modos = await (async () => {
-      await ana.page.locator('.round[aria-label="Compartir pantalla"]').click()
-      await ana.page.waitForSelector('.seg-item')
-      return ana.page.locator('.seg-item b').allTextContents()
-    })()
+    const abrirDialogo = async () => { // un solo clic: listar las pantallas puede tardar varios segundos con la máquina cargada
+      if (!(await ana.page.locator('.seg-item').count())) await ana.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
+      await ana.page.waitForSelector('.seg-item', { timeout: 90000 })
+    }
+    const modos = await (async () => { await abrirDialogo(); return ana.page.locator('.seg-item b').allTextContents() })()
     if (modos.join('|') !== 'Fluida|Óptima|Cine') throw new Error('los modos deberían ser Fluida, Óptima y Cine: ' + modos)
     ok('el diálogo ofrece tres modos: Fluida, Óptima y Cine')
     const compartir = async (modo) => {
-      if (!(await ana.page.locator('.seg-item').count())) await ana.page.locator('.round[aria-label="Compartir pantalla"]').click()
+      await abrirDialogo()
       await ana.page.locator('.seg-item', { hasText: modo }).click()
       await ana.page.locator('.src-card').first().click()
       await waitFor(async () => (await count(beto, '.tile-watch')) > 0, 20000, 'Beto ve el botón de ver')

@@ -70,13 +70,13 @@ test('audio: un enlace dudoso (aviso) no sube ni baja; sin ancho de banda de sob
 test('audio de pantalla: el estéreo tiene sus propios escalones según el modo', async () => {
   const { MODES, screenAudioLadder, audioInit, audioStep, audioKbps } = await Q()
   assert.equal(audioKbps(audioInit(screenAudioLadder(MODES.fluid))), 96)
-  assert.equal(audioKbps(audioInit(screenAudioLadder(MODES.cinema))), 192)
-  assert.equal(MODES.cinema.audio.tiers.at(-1), 256, 'el cine llega a 256 kbps')
+  assert.equal(audioKbps(audioInit(screenAudioLadder(MODES.cinema))), 128, 'el cine empieza en estéreo de 128 kbps (como las plataformas de streaming)')
+  assert.equal(MODES.cinema.audio.tiers.at(-1), 160, 'y no pasa de 160 kbps')
   let st = audioInit(screenAudioLadder(MODES.cinema), 0)
   st = audioStep(st, BAD, 1000)
-  assert.equal(audioKbps(st), 128, 'baja igual que la voz si el enlace falla')
+  assert.equal(audioKbps(st), 96, 'baja igual que la voz si el enlace falla')
   for (let t = 3000; t < 300000; t += 2000) st = audioStep(st, GOOD, t)
-  assert.equal(audioKbps(st), 256)
+  assert.equal(audioKbps(st), 160)
 })
 
 test('audioLabel da nombre a cada calidad', async () => {
@@ -118,9 +118,10 @@ test('escalera de vídeo: bitrates decrecientes, nunca por debajo del suelo de f
   const o = ladder(MODES.optimal, { w: 2560, h: 1440, fps: 60 })
   assert.deepEqual([o[0].h, o[0].fps], [1440, 60])
   const c = ladder(MODES.cinema, { w: 3840, h: 2160, fps: 30 })
-  assert.deepEqual([c[0].h, c[0].fps], [2160, 30])
+  assert.deepEqual([c[0].h, c[0].fps], [1080, 30], 'el Cine no pasa de 1080p: la calidad de una plataforma de streaming')
   assert.ok(c.every((x) => x.fps >= 24), 'el Cine nunca baja de 24 imágenes por segundo')
-  assert.ok(c[0].bps <= 20_000_000)
+  assert.ok(c[0].bps >= 4_500_000 && c[0].bps <= 6_000_000, `1080p30 a unos 5 Mbps (${c[0].bps})`)
+  assert.ok(MODES.cinema.maxBps <= 6_000_000)
   const small = ladder(MODES.optimal, { w: 800, h: 600, fps: 30 })
   assert.equal(small[0].h, 600, 'una ventana pequeña es su propio mejor peldaño')
   assert.equal(small[0].scale, 1)
@@ -134,7 +135,7 @@ test('peldaño de salida: la Fluida arriba, Óptima y Cine en 1080p, y más abaj
   assert.equal(startRung(MODES.fluid, f), 0)
   const o = ladder(MODES.optimal, { w: 2560, h: 1440, fps: 60 })
   assert.ok(o[startRung(MODES.optimal, o)].h <= 1080)
-  const c = ladder(MODES.cinema, { w: 3840, h: 2160, fps: 30 })
+  const c = ladder(MODES.cinema, { w: 1920, h: 1080, fps: 30 })
   assert.ok(c[startRung(MODES.cinema, c)].h <= 1080)
   assert.equal(startRung(MODES.fluid, f, 1), 0)
   assert.equal(startRung(MODES.fluid, f, 3), 1)
@@ -226,4 +227,66 @@ test('una caída de la conexión de una persona solo baja SU enlace: el resto si
   }
   assert.ok(audioKbps(enlaces.beto) < 32, 'a Beto se le manda mucho menos')
   assert.ok(audioKbps(enlaces.ana) >= 96 && audioKbps(enlaces.carla) >= 96, 'a los demás se les sigue mandando alta calidad')
+})
+
+test('la Óptima reintenta pronto: tras una bajada pasajera recupera la imagen en segundos, no en minutos', async () => {
+  const { MODES, RETRY_DEFAULT, ladder, videoInit, videoStep } = await Q()
+  const r = ladder(MODES.optimal, { w: 2560, h: 1440, fps: 60 })
+  const good = (q, extra = {}) => ({ limit: 'none', fps: r[q.i].fps, loss: 0, rtt: 30, encMs: 3, ...extra })
+  const recover = (retry) => {
+    let st = videoInit(3, -1e6) // llevaba rato estable en el peldaño 3
+    let t = 0
+    st = videoStep(st, r, { limit: 'bandwidth', loss: 0.2, fps: 5 }, t += 1000, retry) // bajada brusca y pasajera: 3 → 5
+    assert.equal(st.i, 5)
+    const t0 = t
+    while (st.i > 3 && t < t0 + 200000) { t += 1000; st = videoStep(st, r, good(st), t, retry) }
+    return { t: t - t0, i: st.i }
+  }
+  const agil = recover(MODES.optimal.retry)
+  const lento = recover(RETRY_DEFAULT)
+  assert.equal(agil.i, 3)
+  assert.ok(agil.t <= 25000, `la Óptima recupera en ${agil.t / 1000} s`)
+  assert.ok(lento.t >= 50000, `los demás modos conservan su cautela (${lento.t / 1000} s)`)
+  assert.equal(MODES.fluid.retry, undefined, 'la Fluida y el Cine no cambian')
+  assert.equal(MODES.cinema.retry, undefined)
+})
+
+test('Óptima: con mucho ancho de banda de sobra sube dos peldaños de golpe; con poco, de uno en uno', async () => {
+  const { MODES, ladder, videoInit, videoStep } = await Q()
+  const r = ladder(MODES.optimal, { w: 2560, h: 1440, fps: 60 })
+  const base = (q, avail) => ({ limit: 'none', fps: r[q.i].fps, loss: 0, rtt: 20, encMs: 3, avail })
+  let st = videoInit(5, 0)
+  let t = 0
+  for (; t <= 9000; t += 1000) st = videoStep(st, r, base(st, r[3].bps * 3), t, MODES.optimal.retry)
+  assert.equal(st.i, 3, 'de 5 a 3 de golpe')
+  let q = videoInit(5, 0)
+  for (t = 0; t <= 9000; t += 1000) q = videoStep(q, r, base(q, r[3].bps * 1.2), t, MODES.optimal.retry)
+  assert.equal(q.i, 4, 'con margen justo, de uno en uno')
+})
+
+test('Óptima: si insiste en fallar el castigo del peldaño se duplica (25 s, 50 s, 100 s) y se olvida tras cinco minutos tranquilos', async () => {
+  const { MODES, ladder, videoInit, videoStep } = await Q()
+  const r = ladder(MODES.optimal, { w: 2560, h: 1440, fps: 60 })
+  const retry = MODES.optimal.retry
+  const good = (q) => ({ limit: 'none', fps: r[q.i].fps, loss: 0, rtt: 20, encMs: 3 })
+  let st = videoInit(4, 0)
+  let t = 0
+  const subeY_falla = () => {
+    while (st.i === 4 && t < 1e7) { t += 1000; st = videoStep(st, r, good(st), t, retry) } // sube a 3
+    const subio = t
+    st = videoStep(st, r, { limit: 'cpu', fps: 5 }, t += 1000, retry) // y falla enseguida
+    st = videoStep(st, r, { limit: 'cpu', fps: 5 }, t += 1000, retry)
+    return { subio, castigo: st.ceilUntil - t }
+  }
+  const a = subeY_falla()
+  assert.equal(st.i, 4)
+  const c1 = a.castigo
+  assert.ok(c1 > 20000 && c1 <= 25000, `primer castigo ~25 s (${c1})`)
+  while (st.ceil != null && t < 1e7) { t += 1000; st = videoStep(st, r, good(st), t, retry) }
+  const b = subeY_falla()
+  assert.ok(b.castigo > 45000 && b.castigo <= 50000, `segundo castigo ~50 s (${b.castigo})`)
+  assert.equal(st.flaps, 2)
+  t += 400000 // cinco minutos sin fallar
+  st = videoStep(st, r, good(st), t, retry)
+  assert.equal(st.flaps, 0, 'se olvida la insistencia')
 })

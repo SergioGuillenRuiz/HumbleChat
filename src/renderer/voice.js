@@ -718,7 +718,7 @@ class Link {
         if (p && m.frames > p.frames) encMs = ((m.encTime - p.time) / (m.frames - p.frames)) * 1000
         this.prevEnc = { frames: m.frames, time: m.encTime }
       }
-      this.vq = videoStep(this.vq, this.rungs, { limit: m.limit, fps: m.fpsOut ?? m.fps, loss: m.loss ?? 0, rtt: m.rtt ?? 0, encMs, avail: m.avail ?? null }, now)
+      this.vq = videoStep(this.vq, this.rungs, { limit: m.limit, fps: m.fpsOut ?? m.fps, loss: m.loss ?? 0, rtt: m.rtt ?? 0, encMs, avail: m.avail ?? null }, now, screenPreset.retry)
     }
     await this.adaptReceivers(now, voiceM, fake)
     this.qinfo = {
