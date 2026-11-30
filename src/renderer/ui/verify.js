@@ -17,12 +17,6 @@ function setVerified(id, on) {
   bus.emit('members')
 }
 
-/** ¿Hay otro miembro con el mismo nombre? (alguien con el código de sala puede entrar con un nombre ya usado) */
-export const sameNameAs = (id) => {
-  const n = member(id).name.trim().toLowerCase()
-  return state.members.filter((m) => m.id !== id && m.name.trim().toLowerCase() === n)
-}
-
 export async function openVerify(id) {
   const m = member(id)
   const { el, close } = layer('modal-bg')

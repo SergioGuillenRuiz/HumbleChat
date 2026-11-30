@@ -5,6 +5,7 @@ import { icon } from '../icons.js'
 import { state, bus, member } from '../state.js'
 import { layer, toast, confirmModal, leaveRoomFlow } from './overlays.js'
 import { play } from '../sounds.js'
+import { clashes, rawName } from '../namelogic.js'
 
 const fail = (e) => toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 8000)
 
@@ -37,7 +38,10 @@ export function describe(p) {
     case 'silenciar': return `Silenciar a ${who} (no podrá hablar en las llamadas)${dur}`
     case 'levantar': return `Levantar ${p.x === 'silenciar' ? 'el silencio de voz' : 'la mordaza de texto'} de ${who}`
     case 'llave': return 'Renovar la llave de la sala (la actual se da por comprometida)'
-    case 'admitir': return `${who} quiere entrar en la sala`
+    case 'admitir': {
+      const twin = clashes(who, state.members, p.w)[0] // su nombre se confunde con el de alguien que ya está
+      return `${who} quiere entrar en la sala` + (twin ? ` (ojo: su nombre se parece al de ${rawName(twin)})` : '')
+    }
     default: return 'Propuesta'
   }
 }

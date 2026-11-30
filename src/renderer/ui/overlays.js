@@ -6,6 +6,7 @@ import { state, bus, member, channel } from '../state.js'
 import { setMute } from './mutes.js'
 import { openBackup, backupLine } from './backup.js'
 import { LEVEL_LABEL } from '../mutelogic.js'
+import { clashes, rawName } from '../namelogic.js'
 import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
@@ -372,6 +373,8 @@ export function openSettings(voice, startTab = 'account') {
       onclick: async () => {
         const n = input.value.trim()
         if (!n) return
+        const clash = clashes(n, state.members, state.me.id)[0]
+        if (clash) return toast(`Ese nombre se parece demasiado al de «${rawName(clash)}». Elige otro para que nadie os confunda.`, 'warn', 8000)
         state.me.name = await window.humble.setName(n)
         input.value = state.me.name
         toast('Nombre actualizado', 'ok')

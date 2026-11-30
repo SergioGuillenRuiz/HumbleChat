@@ -5,7 +5,7 @@ import { state, member, channel, bus } from '../state.js'
 import { voice } from '../voice.js'
 import { openSettings } from './overlays.js'
 import { openDm } from './sidebar.js'
-import { openVerify, isVerified, sameNameAs } from './verify.js'
+import { openVerify, isVerified } from './verify.js'
 import { isGoverned, myRole, openProposeModal, openGov } from './gov.js'
 
 /** Sanciones y entradas: solo por votación, nadie las impone solo. */
@@ -34,7 +34,6 @@ export function openProfile(anchor, id) {
     h('div.pc-body',
       h('div.pc-name', m.name + (isMe ? ' (tú)' : ''), !isMe && isVerified(id) && h('span.verified', { tip: 'Verificado por ti' }, icon('check', 16))),
       h('div.pc-status', status),
-      !isMe && sameNameAs(id).length > 0 && h('div.pc-warn', 'Otro miembro usa el mismo nombre. Verifica a quién tienes delante.'),
       h('div.pc-sep'),
       inVoice && h('div.pc-section', h('div.pc-title', 'En llamada'),
         h('div.pc-voice', icon('speaker', 18), h('span', inVoice.name),
