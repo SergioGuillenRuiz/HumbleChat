@@ -5,6 +5,7 @@ import { state, member, channel, bus } from '../state.js'
 import { voice } from '../voice.js'
 import { openSettings } from './overlays.js'
 import { openDm } from './sidebar.js'
+import { openVerify, isVerified, sameNameAs } from './verify.js'
 import { isGoverned, myRole, openProposeModal, openGov } from './gov.js'
 
 /** Sanciones y entradas: solo por votación, nadie las impone solo. */
@@ -31,13 +32,15 @@ export function openProfile(anchor, id) {
     h('div.pc-banner', { style: { background: colorFor(id) } }),
     h('div.pc-avatar', avatar(m, 80), h('span.status-dot.big' + (isMe || m.online ? '.online' : '.off'))),
     h('div.pc-body',
-      h('div.pc-name', m.name + (isMe ? ' (tú)' : '')),
+      h('div.pc-name', m.name + (isMe ? ' (tú)' : ''), !isMe && isVerified(id) && h('span.verified', { tip: 'Verificado por ti' }, icon('check', 16))),
       h('div.pc-status', status),
+      !isMe && sameNameAs(id).length > 0 && h('div.pc-warn', 'Otro miembro usa el mismo nombre. Verifica a quién tienes delante.'),
       h('div.pc-sep'),
       inVoice && h('div.pc-section', h('div.pc-title', 'En llamada'),
         h('div.pc-voice', icon('speaker', 18), h('span', inVoice.name),
           !joined && h('button.btn.green.small', { onclick: () => { card.remove(); voice.join(inVoice.id); state.view.ch = inVoice.id; bus.emit('view') } }, 'Unirse'))),
       !isMe && h('button.btn.brand.wide', { onclick: () => { card.remove(); openDm(id) } }, 'Enviar mensaje'),
+      !isMe && h('button.btn.secondary.wide', { onclick: () => { card.remove(); openVerify(id) } }, isVerified(id) ? 'Ver código de seguridad' : 'Verificar identidad'),
       isMe && h('button.btn.secondary.wide', { onclick: () => { card.remove(); openSettings(voice) } }, 'Editar perfil'),
       !isMe && govActions(m),
       !isMe && !inVoice && h('div.pc-muted', m.online ? 'Conectado, sin llamada.' : 'Se ha ido por ahora. Verá lo que escribas cuando vuelva.')))

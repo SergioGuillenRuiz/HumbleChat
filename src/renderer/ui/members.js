@@ -1,6 +1,8 @@
 // Lista de miembros (derecha): en línea / sin conexión.
 import { h, avatar, fill } from '../util.js'
 import { openProfile } from './popout.js'
+import { isVerified } from './verify.js'
+import { icon } from '../icons.js'
 import { state, bus } from '../state.js'
 import { govButton, memberTag } from './gov.js'
 
@@ -18,6 +20,7 @@ function row(m) {
   return h('div.member' + (m.online ? '' : '.offline'), { onclick: (e) => openProfile(e.currentTarget, m.id) },
     h('div.m-avatar', avatar(m, 32), h('span.status-dot' + (m.online ? '.online' : '.off'))),
     h('span.m-name', m.name + (m.id === state.me.id ? ' (tú)' : '')),
+    m.id !== state.me.id && isVerified(m.id) && h('span.verified', { tip: 'Verificado por ti' }, icon('check', 14)),
     memberTag(m))
 }
 

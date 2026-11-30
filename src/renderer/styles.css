@@ -92,6 +92,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 /* Silenciado: se atenúa y no se resalta aunque haya mensajes nuevos. */
 .ch.muted .ch-name, .ch.muted .dm-avatar, .rail-item.muted .rail-icon { opacity: .5; }
 .ch.unread.muted { color: inherit; }
+.safety-code { font-family: ui-monospace, Consolas, monospace; font-size: 22px; letter-spacing: 2px; line-height: 1.6; text-align: center; padding: 14px; background: var(--bg-tertiary, #1e1f22); border-radius: 8px; user-select: all; margin: 12px 0; }
+.verified { color: #23a55a; display: inline-flex; vertical-align: middle; margin-left: 4px; }
+.pc-warn { color: #f0b232; font-size: 13px; margin: 6px 0; }
 .backup-phrase { font-size: 18px; letter-spacing: 1px; padding: 8px 12px; user-select: all; }
 .mute-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .mute-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
