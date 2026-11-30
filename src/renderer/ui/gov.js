@@ -315,9 +315,9 @@ export function mountEntering() {
     const content = h('div.wall-box',
       h('div.setup-logo', icon('people', 34)),
       h('h1', 'Esperando a que te admitan'),
-      h('p.muted', 'Los miembros de la sala tienen que aprobar tu entrada por votación (hace falta más de la mitad). Hasta entonces no puedes ver ni escribir nada de la sala. No tienes que hacer nada: cuando te admitan, entrarás solo.'),
+      h('p.muted', 'Los miembros de la sala tienen que aprobar tu entrada por votación (hace falta más de la mitad). Hasta entonces no puedes ver ni escribir nada de la sala, y por seguridad tu equipo no se conecta con nadie: así no ves la dirección (IP) de ningún miembro. No tienes que hacer nada: cuando te admitan, entrarás solo (puede tardar un par de minutos).'),
       mineP && h('p.wall-count', `${mineP.yes} a favor de los ${mineP.need} que hacen falta · caduca en ${fmtLeft(mineP.expires)}`),
-      !mineP && h('p.muted', 'Enviando tu petición…'),
+      !mineP && h('p.muted', 'Tu petición espera en el buzón de la sala. Los miembros la ven cuando están conectados; no podrás ver cómo va la votación hasta que te admitan.'),
       h('button.btn.secondary', { onclick: () => leaveRoomFlow(room) }, 'Salir de esta sala'))
     if (!wall) { wall = h('div.pending-wall'); shell.append(wall) }
     fill(wall, content)

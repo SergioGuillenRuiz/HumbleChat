@@ -320,3 +320,16 @@ test('tu nombre y tu avatar te siguen a una sala nueva (y al actualizar desde an
     await testnet.destroy()
   }
 })
+
+test('«llegando»: quien entra con el código de una sala ajena queda marcado hasta que lo admiten, y el marcador sobrevive a reiniciar', () => {
+  const dir = tmp()
+  const s = new RoomStore(dir)
+  const a = s.add(key(), { joining: true })
+  assert.equal(a.joining, true)
+  assert.equal(new RoomStore(dir).get(a.id).joining, true, 'se guarda')
+  s.setJoining(a.id, false)
+  assert.equal(s.get(a.id).joining, undefined)
+  assert.equal(new RoomStore(dir).get(a.id).joining, undefined, 'y al admitirlo se quita')
+  const mine = s.add(key(), { founder: true, joining: true })
+  assert.equal(mine.joining, undefined, 'quien crea la sala nunca está «llegando»')
+})

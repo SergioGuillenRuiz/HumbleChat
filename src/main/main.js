@@ -169,7 +169,7 @@ function createRoomNode(room) {
   }
   const n = new ChatNode({
     dir: rooms.dirOf(room), identityDir: rooms.identityDir, groupKey: room.key, bootstrap, dhtOpts, appVersion: app.getVersion(),
-    oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder,
+    oldKeys: room.oldKeys || [], epoch: room.epoch || 0, founder: !!room.founder, joining: room.joining === true,
     gov: testGov(), vault
   })
   n.xfer.dir = () => process.env.HUMBLECHAT_DOWNLOADS || app.getPath('downloads') // el envío directo se guarda en la carpeta de descargas
@@ -628,6 +628,7 @@ function setupIpc() {
   // entrar con un código (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones;
   // en una sala ajena quien entra pide ser admitido y los miembros lo votan)
   const enter = async (text, opts) => {
+    opts = { ...opts, joining: !opts.founder } // con una sala ajena, quien llega no se anuncia ni acepta llamadas hasta que lo admiten (node.js _firewall)
     const key = parseCode(text)
     if (!key) throw new Error(BAD_CODE)
     await hub.add(key, opts)
