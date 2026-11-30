@@ -4,6 +4,7 @@ import { h, $, store, avatar } from '../util.js'
 import { icon } from '../icons.js'
 import { state, bus, member, channel } from '../state.js'
 import { setMute } from './mutes.js'
+import { openBackup, backupLine } from './backup.js'
 import { LEVEL_LABEL } from '../mutelogic.js'
 import { openGov } from './gov.js'
 
@@ -396,7 +397,10 @@ export function openSettings(voice, startTab = 'account') {
           h('div.row.tight', h('button.btn.brand.small', { onclick: () => file.click() }, 'Cambiar avatar'),
             mine.av && h('button.btn.link.small', { onclick: async () => { await window.humble.setAvatar(null); render() } }, 'Quitar')), file)),
       h('label.field', 'Nombre de usuario', h('div.row', input, save)),
-      h('p.muted', 'No hay cuentas ni contraseñas: tu identidad es una clave que se crea sola en este equipo.')
+      h('p.muted', 'No hay cuentas ni contraseñas: tu identidad es una clave que se crea sola en este equipo.'),
+      h('h3', 'Copia de seguridad'),
+      h('p.muted', 'Si cambias de PC o reinstalas, sin copia tu identidad se pierde y tus amigos te verían como otra persona.'),
+      h('div.row', h('button.btn.secondary', { onclick: () => openBackup(render) }, 'Guardar una copia…'), h('span.muted', backupLine()))
     )
   }
 

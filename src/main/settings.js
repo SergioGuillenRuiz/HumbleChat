@@ -9,7 +9,10 @@ const DEFAULTS = {
   latestSeen: '', // la última versión publicada que se llegó a ver (para bloquear una versión vieja aunque no haya conexión)
   linkPreviews: true, // crear vistas previas de los enlaces que envío
   afkMute: true, // en una llamada, silenciar el micrófono tras 30 min de inactividad
-  afkLeave: true // y salir de la llamada tras 1 h
+  afkLeave: true, // y salir de la llamada tras 1 h
+  firstRunAt: 0, // desde cuándo se usa (para recordar la copia de seguridad, una sola vez y sin insistir)
+  backupAt: 0, // última copia de seguridad de la cuenta
+  backupNagAt: 0 // último recordatorio de la copia
 }
 
 function createSettings(dir) {

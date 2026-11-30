@@ -92,6 +92,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 /* Silenciado: se atenúa y no se resalta aunque haya mensajes nuevos. */
 .ch.muted .ch-name, .ch.muted .dm-avatar, .rail-item.muted .rail-icon { opacity: .5; }
 .ch.unread.muted { color: inherit; }
+.backup-phrase { font-size: 18px; letter-spacing: 1px; padding: 8px 12px; user-select: all; }
 .mute-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .mute-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch.unread .pill { display: block; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 4px 4px 0; background: #fff; }

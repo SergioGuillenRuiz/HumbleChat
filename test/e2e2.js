@@ -986,6 +986,60 @@ async function cifrado() {
   }
 }
 
+/** Copia de seguridad de la cuenta: se guarda desde Ajustes, y en otro equipo (perfil nuevo, otra clave de disco) se restaura desde la bienvenida. */
+async function copia() {
+  const net = await startNet()
+  const apps = []
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hc-bk-')), 'cuenta.humblebackup')
+  const seedOf = (profile) => vault.readJson(path.join(profile, 'data', 'identity.json'), 'identity').seed
+  try {
+    console.log('Copia de seguridad de la cuenta')
+    const ana = await launch(net, 'Ana', { env: { HUMBLECHAT_BACKUP_FILE: file } }); apps.push(ana)
+    await ana.page.locator('.up-btns .icon-btn').last().click()
+    await ana.page.locator('.st-item', { hasText: 'Mi cuenta' }).click()
+    if (!/Aún no has hecho ninguna copia/.test(await ana.page.textContent('.st-content'))) throw new Error('debería avisar de que no hay copia')
+    await ana.page.locator('.st-content .btn', { hasText: 'Guardar una copia' }).click()
+    await ana.page.waitForSelector('.backup-phrase')
+    const phrase = (await ana.page.textContent('.backup-phrase')).trim()
+    if (!/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/.test(phrase)) throw new Error('la frase propuesta no tiene el formato esperado: ' + phrase)
+    await ana.page.locator('.modal .btn.brand', { hasText: 'Guardar archivo' }).click()
+    await waitFor(async () => fs.existsSync(file), 10000, 'se escribe la copia')
+    await waitFor(async () => /Última copia/.test(await ana.page.textContent('.st-content')), 5000, 'Ajustes cuenta la última copia')
+    const bytes = fs.readFileSync(file)
+    const seedAna = seedOf(ana.profile)
+    if (!bytes.subarray(0, 4).equals(Buffer.from('HCK1'))) throw new Error('formato de la copia')
+    for (const secret of [seedAna, net.key, 'Ana']) if (bytes.toString('latin1').includes(secret) || bytes.toString('hex').includes(secret)) throw new Error('la copia deja algo en claro: ' + secret.slice(0, 6))
+    ok('Ajustes → Mi cuenta guarda una copia protegida con una frase propuesta; el archivo no deja nada legible')
+    await ana.app.close(); apps.length = 0
+
+    // Otro equipo: perfil nuevo, sin sala, con otra clave de disco para el cifrado en reposo
+    const beto = await launch(net, 'Beto', { noKey: true, ready: '.setup', env: { HUMBLECHAT_BACKUP_FILE: file, HUMBLECHAT_VAULT_KEY: crypto.randomBytes(32).toString('hex') } }); apps.push(beto)
+    await beto.page.click('#restore')
+    await beto.page.fill('#phrase', 'FRASE-EQUIVOCADA-12345')
+    await beto.page.click('#restoreGo')
+    await waitFor(async () => /no abre esta copia/.test(await beto.page.textContent('#rerror')), 10000, 'frase equivocada')
+    ok('con una frase equivocada: «La frase no abre esta copia» y no se toca nada')
+    await beto.page.fill('#phrase', phrase.toLowerCase().replace(/-/g, ' ')) // perdona minúsculas y espacios
+    await beto.page.click('#restoreGo')
+    await beto.page.waitForSelector('.sb-header', { timeout: 30000 })
+    ok('con la frase buena (en minúsculas y con espacios) la bienvenida se convierte en la sala de siempre')
+    const restored = JSON.parse(await beto.page.evaluate(() => window.humble.init().then((i) => JSON.stringify({ id: i.me.id, name: i.me.name }))))
+    const idAna = require('../src/core/identity').loadIdentity(path.join(ana.profile, 'data'), vault).id
+    if (restored.id !== idAna) throw new Error(`la identidad restaurada es otra: ${restored.id.slice(0, 8)} ≠ ${idAna.slice(0, 8)}`)
+    if (restored.name !== 'Ana') throw new Error('el nombre no se restauró: ' + restored.name)
+    ok('la identidad restaurada es la misma (mismo ID y nombre): los demás te ven como la misma persona')
+    const sealed = fs.readFileSync(path.join(beto.profile, 'data', 'identity.json'))
+    if (sealed.includes(Buffer.from('seed'))) throw new Error('la identidad restaurada debe quedar cifrada con la clave de este equipo')
+    ok('en el equipo nuevo la identidad queda cifrada con SU clave de disco, no con la de la copia')
+  } catch (e) {
+    await capturarFallo('e2e2-copia')
+    throw e
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 /** Envío directo de archivos grandes: se ofrece, quien acepta lo recibe en Descargas y en el historial solo queda un aviso. */
 async function envio() {
   const net = await startNet()
@@ -1097,6 +1151,7 @@ async function tunel() {
   if (!only || only === 'gobierno') await gobierno()
   if (!only || only === 'cifrado') await cifrado()
   if (!only || only === 'envio') await envio()
+  if (!only || only === 'copia') await copia()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
   if (!only || only === 'musica') await musica('embed')

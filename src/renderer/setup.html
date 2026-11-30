@@ -16,6 +16,13 @@
     <button id="join" class="btn brand big">Entrar</button>
     <div class="setup-sep"></div>
     <p class="muted">¿Eres el primero del grupo? <a id="create" class="link">Crear una sala nueva</a></p>
+    <p class="muted">¿Ya tenías una cuenta? <a id="restore" class="link">Restaurar una copia de seguridad</a></p>
+    <div id="restoring" class="setup-created hidden">
+      <p class="muted">Escribe la frase de tu copia y elige su archivo (.humblebackup). Volverás a ser la misma persona en tus salas.</p>
+      <input id="phrase" class="text" placeholder="Frase de la copia" spellcheck="false" autocomplete="off">
+      <div id="rerror" class="setup-error"></div>
+      <div class="row"><button id="restoreGo" class="btn brand">Elegir el archivo…</button></div>
+    </div>
     <div id="created" class="setup-created hidden">
       <p class="muted">Este es el código de tu sala nueva. Pásaselo a tus amigos para que puedan entrar:</p>
       <code id="newcode" class="inline"></code>

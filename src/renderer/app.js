@@ -37,6 +37,7 @@ async function boot() {
   state.rooms = init.rooms || []
   if (state.rooms.length) state.mutes = prune(state.mutes, state.rooms.map((r) => r.id)) // salas que ya no tienes
   state.roomsLocked = !!init.roomsLocked
+  state.backup = init.backup || { at: 0, due: false }
   state.roomId = init.room?.id || null
   state.gov = init.gov || null
   state.lastReadKey = 'lastRead:' + state.roomId
@@ -114,6 +115,9 @@ async function boot() {
   mountXfer() // envíos directos de archivos grandes: ofertas y progreso
   catchUpGov()
   if (state.gov?.expelledMe) setTimeout(onExpelled, 600)
+  if (state.backup.due) setTimeout(() => toast(state.backup.at
+    ? 'Hace más de un mes de tu última copia de seguridad. Ajustes → Mi cuenta → Copia de seguridad.'
+    : 'Aún no tienes copia de seguridad de tu cuenta: si cambias de PC la perderías. Ajustes → Mi cuenta → Copia de seguridad.', 'info', 15000), 8000)
   if (isFirstLaunch) setTimeout(() => toast(`Tus amigos te verán como «${state.me.name}». Puedes cambiarlo en Ajustes (⚙ abajo a la izquierda).`), 1500)
 }
 
