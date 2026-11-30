@@ -26,7 +26,7 @@ export async function openBackup(onDone) {
     error.textContent = ''
     save.disabled = true
     try {
-      const r = await window.humble.backupSave(own ? input.value : phrase)
+      const r = await window.humble.backupSave(own ? input.value : phrase, state.verified)
       if (r?.ok) {
         state.backup = { ...(state.backup || {}), at: r.at, due: false }
         toast('Copia guardada. Apunta la frase: sin ella no se puede abrir.', 'ok', 9000)

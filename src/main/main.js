@@ -598,9 +598,9 @@ function setupIpc() {
   })
   handle('identity:code', (_e, peer) => safetyCode(node.id, peer))
   handle('backup:phrase', () => backup.makePhrase())
-  handle('backup:save', async (_e, phrase) => {
+  handle('backup:save', async (_e, phrase, verified) => {
     if (typeof phrase !== 'string') throw new Error('Falta la frase.')
-    const buf = backup.createBackup({ identityDir: rooms.identityDir, rooms: rooms.list(), vault, phrase }) // BackupError ya trae el mensaje en claro
+    const buf = backup.createBackup({ identityDir: rooms.identityDir, rooms: rooms.list(), vault, phrase, verified }) // BackupError ya trae el mensaje en claro
     const file = await backupFile('save')
     if (!file) return { ok: false, canceled: true }
     fs.writeFileSync(file, buf, { mode: 0o600 })
@@ -619,9 +619,10 @@ function setupIpc() {
     const done = backup.applyBackup(data, { identityDir: rooms.identityDir, store: rooms, vault })
     settings.set({ backupAt: Date.now() })
     await hub.startAll() // arranca las salas restauradas
-    reloadUi()
-    return { ok: true, ...done }
+    // La interfaz guarda primero las marcas «verificado» de la copia y luego pide recargarse (ui:reload): si se recargara ya, se perderían
+    return { ok: true, ...done, verified: data.verified }
   })
+  handle('ui:reload', () => { reloadUi(); return true })
   handle('room:create', () => formatCode(generateKey())) // solo genera: el usuario lo copia y luego "entra" con rooms:add
   handle('rooms:list', () => roomsPayload())
   // entrar con un código (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones;

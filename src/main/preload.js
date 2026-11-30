@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('humble', {
   backupPhrase: call('backup:phrase'),
   backupSave: call('backup:save'),
   backupRestore: call('backup:restore'),
+  uiReload: call('ui:reload'),
   badge: call('badge'),
   natCheck: call('nat:check'),
   pttConfigure: call('ptt:configure'),

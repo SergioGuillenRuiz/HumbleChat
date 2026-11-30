@@ -136,3 +136,15 @@ test('recordatorios: una vez a los 3 días sin copia y a los 30 con copia vieja,
   assert.equal(B.reminderDue({ now, firstRunAt: now - 60 * D, backupAt: now - 31 * D }), true, 'copia de hace más de un mes')
   assert.equal(B.reminderDue({ now, firstRunAt: now - 60 * D, backupAt: now - 31 * D, nagAt: now - 5 * D }), false)
 })
+
+test('las marcas «verificado» viajan en la copia; las inválidas y las copias antiguas no rompen nada', () => {
+  const a = machine()
+  const amigo = crypto.randomBytes(32).toString('hex')
+  const verified = { [amigo]: 1700000000000, 'no-es-una-identidad': 5, [crypto.randomBytes(32).toString('hex')]: 'ayer' }
+  const file = B.createBackup({ identityDir: a.identityDir, rooms: a.store.list(), vault: a.vault, phrase: PHRASE, verified })
+  assert.deepEqual(B.readBackup(file, PHRASE).verified, { [amigo]: 1700000000000 }, 'solo identidades válidas con fecha numérica')
+  const sin = B.createBackup({ identityDir: a.identityDir, rooms: a.store.list(), vault: a.vault, phrase: PHRASE })
+  assert.deepEqual(B.readBackup(sin, PHRASE).verified, {}, 'una copia sin marcas devuelve vacío')
+  const hay = file.toString('latin1') + file.toString('hex')
+  assert.ok(!hay.includes(amigo), 'a quién has verificado tampoco se ve sin la frase')
+})
