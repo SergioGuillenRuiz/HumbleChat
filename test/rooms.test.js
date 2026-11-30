@@ -178,13 +178,13 @@ test('en una sala de segundo plano solo se cuentan mensajes y menciones, y al en
   const { hub, nodes, log } = hubOf(s)
   await hub.startAll() // activa: a
   const nb = nodes.get(b.id)
-  nb.emit('event', { t: 'msg', a: 'otro', text: 'hola' })
-  nb.emit('event', { t: 'msg', a: 'otro', text: `ey <@${nb.id}>` })
+  nb.emit('event', { t: 'msg', a: 'otro', ch: 'general', text: 'hola' })
+  nb.emit('event', { t: 'msg', a: 'otro', ch: 'general', text: `ey <@${nb.id}>` })
   nb.emit('event', { t: 'msg', a: nb.id, text: 'mío' }) // lo propio no cuenta
   nb.emit('event', { t: 'dm', a: 'otro', to: 'alguien-mas' }) // un directo ajeno replicado no cuenta
   nb.emit('event', { t: 'dm', a: 'otro', to: nb.id }) // uno para ti, sí (y avisa)
   nb.emit('event', { t: 'react', a: 'otro' }) // lo que no es mensaje no cuenta
-  assert.deepEqual(hub.list().find((r) => r.id === b.id), { id: b.id, name: b.name, fingerprint: fingerprint(b.key), active: false, unread: 3, mentions: 2, peers: 0, pending: 0, expelled: false })
+  assert.deepEqual(hub.list().find((r) => r.id === b.id), { id: b.id, name: b.name, fingerprint: fingerprint(b.key), active: false, unread: 3, mentions: 2, chans: { general: [2, 1], 'dm:otro': [1, 1] }, peers: 0, pending: 0, expelled: false })
   nodes.get(a.id).emit('event', { t: 'msg', a: 'otro', text: 'en la activa' })
   assert.equal(hub.list().find((r) => r.id === a.id).unread, 0, 'la activa no cuenta: ya la ves')
   const before = log.changes

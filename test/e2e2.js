@@ -129,6 +129,32 @@ async function content() {
     await a.page.locator('.modal .btn.danger').click()
     await waitFor(async () => (await count(b, '.msg')) === 1, 10000, 'Beto ve el borrado')
     ok('el autor borra su directo y desaparece en los dos lados')
+
+    console.log('Silenciar')
+    await b.page.locator('.ch:has(.ch-name:text-is("general"))').click() // Beto deja de mirar el directo
+    const setLevel = async (p, row, label) => { await p.page.locator(row).first().click({ button: 'right' }); await p.page.locator('.ctxmenu .ctx-item', { hasText: label }).click() }
+    await setLevel(b, '.ch.dm', 'Avisos: nada')
+    await waitFor(async () => (await count(b, '.ch.dm.muted')) === 1, 3000, 'el directo se ve atenuado')
+    await say(a, 'mensaje en silencio')
+    await waitFor(async () => (await count(b, '.ch.dm .ch-name')) === 1, 3000, 'el directo sigue en la lista')
+    await sleep(2500) // lo que tardaría en aparecer un no leído
+    if ((await count(b, '.ch.dm.unread')) !== 0 || (await count(b, '.ch.dm .badge')) !== 0) throw new Error('un directo silenciado no debe marcar no leído ni número')
+    ok('un directo silenciado («nada») no marca no leído ni suma número')
+    await setLevel(b, '.ch.dm', 'Avisos: solo menciones')
+    await say(a, 'ahora con menciones')
+    await waitFor(async () => (await count(b, '.ch.dm.unread')) === 1, 8000, 'un directo cuenta como mención')
+    ok('«solo menciones»: los mensajes directos siguen avisando')
+    await b.page.locator('.ch.dm').click()
+    await b.page.locator('.ch:has(.ch-name:text-is("general"))').click()
+    await setLevel(b, '.ch.dm', 'Avisos: como la sala')
+    await b.page.locator('.rail-item.active').click({ button: 'right' })
+    await b.page.locator('.ctxmenu .ctx-item', { hasText: 'Avisos: nada' }).click()
+    await waitFor(async () => (await count(b, '.rail-item.muted')) === 1, 3000, 'la sala se ve atenuada')
+    await b.page.locator('.rail-item.active').click({ button: 'right' })
+    await b.page.locator('.ctxmenu .ctx-item', { hasText: 'Avisos: todo' }).click()
+    await waitFor(async () => (await count(b, '.rail-item.muted')) === 0, 3000, 'la sala vuelve a avisar')
+    if (await b.page.evaluate(() => JSON.parse(localStorage.getItem('hc.mutes') || '{}')).then((m) => Object.keys(m).length)) throw new Error('quedaron silencios guardados')
+    ok('silenciar y des-silenciar una sala; no queda nada guardado al volver a «todo»')
     await a.page.locator('.ch:has(.ch-name:text-is("general"))').click()
 
     console.log('Archivos')

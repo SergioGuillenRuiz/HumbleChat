@@ -15,6 +15,7 @@ import { voice, musicBus } from './voice.js'
 import { toast, setVoiceApi } from './ui/overlays.js'
 import { renderGate } from './ui/updategate.js'
 import { play } from './sounds.js'
+import { levelOf, counts, prune, roomCounts } from './mutelogic.js'
 import { initTooltips } from './tooltip.js'
 
 const isFirstLaunch = !store('firstRun')
@@ -34,6 +35,7 @@ async function boot() {
   })
   // Cada sala tiene sus propios "leído hasta": los canales se llaman igual en todas.
   state.rooms = init.rooms || []
+  if (state.rooms.length) state.mutes = prune(state.mutes, state.rooms.map((r) => r.id)) // salas que ya no tienes
   state.roomsLocked = !!init.roomsLocked
   state.roomId = init.room?.id || null
   state.gov = init.gov || null
@@ -74,9 +76,10 @@ async function boot() {
     bus.emit('toggleMembers')
   })
   const refreshBadge = () => {
-    const others = state.rooms.filter((r) => !r.active) // lo no leído de las demás salas también cuenta
-    const pings = [...state.mentions.values()].reduce((a, b) => a + b, 0) + others.reduce((a, r) => a + r.mentions, 0)
-    const unread = state.unread.size + others.filter((r) => r.unread).length
+    // Lo no leído de las demás salas también cuenta, salvo lo que hayas silenciado
+    const others = state.rooms.filter((r) => !r.active).map((r) => roomCounts(state.mutes, r))
+    const pings = [...state.mentions.values()].reduce((a, b) => a + b, 0) + others.reduce((a, c) => a + c.mentions, 0)
+    const unread = state.unread.size + others.filter((c) => c.unread > 0).length
     document.title = (pings ? `(${pings}) ` : unread ? '• ' : '') + state.server
     window.humble.badge(pings || unread).catch(() => {}) // insignia en la barra de tareas / dock
   }
@@ -228,13 +231,15 @@ function notifyFor(ev) {
   if (ev.t !== 'msg' || ev.a === state.me.id) return
   const viewing = state.view.ch === ev.ch && document.hasFocus()
   const mentioned = ev.dm || ev.text.includes(`<@${state.me.id}>`) // un mensaje directo siempre cuenta como aviso
-  if (!viewing && ev.ts > (state.lastRead[ev.ch] || firstRun)) {
+  const level = levelOf(state.mutes, state.roomId, ev.ch) // lo que hayas silenciado no cuenta, no avisa y no suena
+  const counted = counts(level, mentioned)
+  if (!viewing && counted && ev.ts > (state.lastRead[ev.ch] || firstRun)) {
     let changed = false
     if (!state.unread.has(ev.ch)) { state.unread.add(ev.ch); changed = true }
     if (mentioned) { state.mentions.set(ev.ch, (state.mentions.get(ev.ch) || 0) + 1); changed = true }
     if (changed) bus.emit('unread')
   }
-  if (viewing || Date.now() - ev.ts > 30000) return // no avisar del historial que llega al sincronizar
+  if (viewing || !counted || Date.now() - ev.ts > 30000) return // no avisar del historial que llega al sincronizar
   if (state.notify.desktop) {
     const who = state.byId.get(ev.a)?.name || 'Alguien'
     const body = (ev.text || '📎 Archivo').replace(/<@([0-9a-f]{64})>/g, (_s, id) => '@' + (state.byId.get(id)?.name || ''))

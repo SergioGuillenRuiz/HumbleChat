@@ -2,7 +2,9 @@
 // menú de volumen por usuario y Ajustes.
 import { h, $, store, avatar } from '../util.js'
 import { icon } from '../icons.js'
-import { state, bus } from '../state.js'
+import { state, bus, member, channel } from '../state.js'
+import { setMute } from './mutes.js'
+import { LEVEL_LABEL } from '../mutelogic.js'
 import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
@@ -578,7 +580,24 @@ export function openSettings(voice, startTab = 'account') {
     return h('div', h('h2', 'Notificaciones'),
       sw('Avisos de escritorio', 'Un aviso del sistema cuando alguien escribe y no estás mirando la app.', 'desktop', 'notifyDesktop'),
       sw('Sonidos de mensajes', 'Un sonido suave al recibir menciones o mensajes con la app en segundo plano.', 'sounds', 'notifySounds'),
-      h('p.muted', 'Las menciones (@tu nombre) siempre te marcan el canal en rojo.'))
+      h('p.muted', 'Las menciones (@tu nombre) siempre te marcan el canal en rojo, salvo en lo que hayas silenciado.'),
+      h('h3', 'Silenciados'),
+      mutedList())
+  }
+
+  /** Salas, canales y directos silenciados (clic derecho en uno de ellos para cambiarlo); aquí se pueden quitar de golpe. */
+  function mutedList() {
+    const entries = Object.entries(state.mutes).filter(([k]) => state.rooms.some((r) => r.id === k.split('|')[0]))
+    if (!entries.length) return h('p.muted', 'Nada silenciado. Pulsa con el botón derecho sobre una sala, un canal o un mensaje directo para elegir qué te avisa.')
+    const nameOf = (k) => {
+      const [room, ch] = k.split('|')
+      const r = state.rooms.find((x) => x.id === room)
+      const own = room === state.roomId
+      const what = !ch ? '' : ch.startsWith('dm:') ? ' · directo con ' + (own ? member(ch.slice(3)).name : 'alguien') : ' · ' + (own && channel(ch) ? '#' + channel(ch).name : 'un canal')
+      return (r?.name || 'Sala') + what
+    }
+    return h('div', ...entries.map(([k, level]) => h('div.mute-row', h('span', nameOf(k)), h('span.muted', LEVEL_LABEL[level] ?? ''),
+      h('button.btn.secondary.small', { onclick: () => { setMute(k.split('|')[0], k.split('|')[1] || null, null); render() } }, 'Quitar'))))
   }
 
   function diag() {
