@@ -290,11 +290,15 @@ function sanctionOf(S, id, kind, t = S.now) {
   return best ? { until: best.until === Infinity ? 0 : best.until, p: best.p } : null
 }
 
-/** ¿Se oculta este evento? (mensajes de quien está callado, y de quien ya ha sido expulsado) */
+/**
+ * ¿Se oculta este evento? Mensajes de quien está callado, de quien ya ha sido expulsado y de quien NO es miembro (escritos después de que
+ * la sala tuviera votaciones: quien aún espera entrar no escribe nada, y si una aplicación modificada lo firmase, nadie lo ve).
+ */
 function hidden(S, ev) {
   if (!S.governed || ev.t !== 'msg') return false
   const x = S.expelled.get(ev.a)
   if (x && ev.ts >= x.at) return true
+  if (!x && !S.members.has(ev.a) && S.genesis && ev.ts >= S.genesis.ts) return true
   return S.sanctions.some((s) => s.kind === 'callar' && s.w === ev.a && ev.ts >= s.from && ev.ts < s.until)
 }
 

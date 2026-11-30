@@ -29,6 +29,7 @@ const { Relay } = require('./relay')
 const G = require('./gov')
 
 const HEX64 = /^[0-9a-f]{64}$/
+const MAILBOX = new Map() // identidad -> (etiqueta de sala -> petición): una identidad tiene UN buzón en la DHT; si pide entrar en dos salas a la vez, van las dos
 
 const GOV_ERRORS = {
   off: 'Las votaciones de esta sala aún no están activadas.',
@@ -134,7 +135,7 @@ class ChatNode extends EventEmitter {
    * @param {object} [o.dhtOpts]  opciones extra para la DHT (solo tests: host 127.0.0.1)
    * @param {object} [o.relay]    tiempos del relé de presencia y señales (solo tests)
    */
-  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, gov = {}, vault = null }) {
+  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, joining = false, gov = {}, vault = null }) {
     super()
     this.vault = vault || new Vault(null) // cifrado en reposo (vault.js); sin clave, todo en claro (pruebas)
     this.identityDir = identityDir || dir // la identidad es una sola para todas las salas; el historial, de cada una
@@ -147,6 +148,11 @@ class ChatNode extends EventEmitter {
     this.oldKeys = oldKeys.filter((k) => k && /^[0-9a-f]{64}$/.test(k.key) && k.until > Date.now()).slice(0, 4)
     this.epoch = epoch
     this.founder = founder // sala recién creada por esta persona: ella la constituye
+    // `joining`: quien llega con el código de una sala ajena. No se anuncia, no acepta llamadas y solo habla con quien ya sea miembro: así
+    // no ve la dirección (IP) de nadie hasta que lo admiten. Su petición de entrada viaja por la DHT (buzón), sin conexión con nadie.
+    this.joining = !!joining
+    this.knocks = new Map() // quién llamó a la puerta y cuándo (para no leer su petición en cada intento)
+    this.knockLog = []
     this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, offlineMs: 60000, ...gov } // offlineMs: cuánto sin conexión para votar por él su representante
     this.startedAt = Date.now()
     this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
@@ -211,12 +217,17 @@ class ChatNode extends EventEmitter {
       nodes: this._loadNodes(),
       ...this.dhtOpts
     })
-    this.swarm = new Hyperswarm({ keyPair: this.identity.keyPair, dht })
+    this.swarm = new Hyperswarm({ keyPair: this.identity.keyPair, dht, firewall: (key, payload) => this._firewall(key, payload) })
     this.swarm.on('connection', (conn) => this._onConnection(conn))
     this.swarm.on('error', () => {})
     this.swarm.dht.on('network-update', () => this._refreshState())
 
-    this.discovery = this.swarm.join(topicOf(this.groupKey), { server: true, client: true })
+    if (this.joining) { // la petición de entrada se deja en el buzón de la DHT ANTES de buscar a los miembros
+      await Promise.race([this._publishJoin().catch(() => {}), new Promise((r) => setTimeout(r, 8000))])
+      this.joinTimer = setInterval(() => this._publishJoin().catch(() => {}), 5 * 60 * 1000)
+      this.joinTimer.unref?.()
+    }
+    this.discovery = this.swarm.join(topicOf(this.groupKey), { server: !this.joining, client: true })
     for (const k of this.oldKeys) this._joinGrace(k)
     this.relay.start()
     this._startGov()
@@ -246,11 +257,11 @@ class ChatNode extends EventEmitter {
     this.rediscoverTimer = setInterval(() => {
       if (this.stopped) return
       const lonely = this.peers.size === 0
-      if (!lonely) wait = c.firstMs // al volver a quedarse solo, se empieza otra vez deprisa
+      if (!lonely || this.joining) wait = c.firstMs // al volver a quedarse solo, se empieza otra vez deprisa; quien espera entrar llama a la puerta a menudo (así conecta enseguida al admitirlo)
       const due = lonely ? wait : c.connectedMs
       if (Date.now() - last < due) return
       last = Date.now()
-      if (lonely) wait = Math.min(wait * 2, c.maxMs)
+      if (lonely && !this.joining) wait = Math.min(wait * 2, c.maxMs)
       this.discovery?.refresh().catch(() => {})
     }, c.tickMs)
     this.rediscoverTimer.unref?.()
@@ -264,6 +275,7 @@ class ChatNode extends EventEmitter {
     clearInterval(this.nodesTimer)
     clearInterval(this.rediscoverTimer)
     clearInterval(this.govTimer)
+    clearInterval(this.joinTimer)
     clearTimeout(this.constituteTimer)
     this.relay.stop()
     this.xfer.stop()
@@ -629,7 +641,102 @@ class ChatNode extends EventEmitter {
   /** ¿Soy yo quien aún no es miembro? */
   _pending() {
     const S = this.gov
-    return !!S?.governed && !S.members.has(this.id) && !S.expelled.has(this.id)
+    if (S?.governed) return !S.members.has(this.id) && !S.expelled.has(this.id)
+    return this.joining // aún no sé si la sala tiene votaciones: quien llega con el código no ve nada hasta saber que lo han admitido
+  }
+
+  // ───────────────────────── direcciones (IP): solo los miembros las ven ─────────────────────────
+  // Una conexión directa enseña la dirección de cada lado. Hyperswarm pregunta a `firewall` antes de CONTESTAR a quien llama (y antes de
+  // que se le diga nada de dónde estamos) y antes de LLAMAR a alguien. Con votaciones, solo se habla con miembros: quien tiene el código
+  // pero no ha sido admitido no obtiene ninguna dirección, ni siquiera la de quien le abre la puerta.
+
+  /** @returns {boolean} true = no hablar con esa clave */
+  _firewall(key, payload) {
+    const hex = Buffer.from(key).toString('hex')
+    const incoming = payload !== null && payload !== undefined // sin carga = soy yo quien llama
+    const S = this.gov
+    if (S?.governed) {
+      if (S.expelled.has(hex)) return true
+      if (this._pending()) return incoming // no soy miembro: nadie me llama; yo puedo llamar (solo me contestan los miembros)
+      if (S.members.has(hex)) return false
+      if (incoming) this._knock(hex) // alguien que no es miembro llama a la puerta: puede traer su petición de entrada en el buzón
+      return true
+    }
+    // Sin votaciones: sala de las de antes (entra quien tenga la llave) o quien llega y aún no sabe nada
+    return this.joining ? incoming : false
+  }
+
+  /** La llave de la sala identificada en el buzón (sin enseñarla): una petición vale solo para la sala a la que se dirige. */
+  _roomTag() { return crypto.createHash('sha256').update('hc-entrada-v1\n' + this.groupKey).digest('hex').slice(0, 16) }
+
+  /** Mi petición de entrada más reciente (la crea si no hay o ya va a caducar). */
+  _myJoin() {
+    let last = null
+    for (const e of this.store.gov) if (e.a === this.id && e.k === 'join' && (!last || e.n > last.n)) last = e
+    if (last && Date.now() - last.ts < 5 * 24 * 3600 * 1000) return last
+    return this._author({ t: 'gov', k: 'join', name: this.name })
+  }
+
+  /** Deja la petición en la DHT, firmada con mi identidad: los miembros la leen cuando llamo a su puerta. Sin conexión con nadie. */
+  async _publishJoin() {
+    if (this.stopped || !this.swarm || !this.joining) return
+    const ev = this._myJoin()
+    const reg = MAILBOX.get(this.id) || MAILBOX.set(this.id, new Map()).get(this.id)
+    reg.set(this._roomTag(), { r: this._roomTag(), e: ev, at: Date.now() })
+    let list = [...reg.values()].sort((a, b) => b.at - a.at)
+    let value
+    for (; list.length; list.pop()) { // si no cabe (1000 bytes), se quedan las más nuevas
+      value = Buffer.from(JSON.stringify(list.map(({ r, e }) => ({ r, e }))))
+      if (value.length <= 1000) break
+    }
+    if (!list.length) return
+    await this.swarm.dht.mutablePut(this.identity.keyPair, value, { seq: Date.now() })
+  }
+
+  /** Alguien sin ser miembro llamó a la puerta: se mira si dejó su petición en el buzón (con tope, para que no se pueda abusar). */
+  _knock(hex) {
+    if (this.stopped || this._pending() || !this.swarm || !HEX64.test(hex)) return
+    const now = Date.now()
+    if ((this.knocks.get(hex) || 0) > now - 20000) return
+    this.knockLog = this.knockLog.filter((t) => t > now - 60000)
+    if (this.knockLog.length >= 20) return
+    this.knockLog.push(now)
+    if (this.knocks.size > 500) this.knocks.clear()
+    this.knocks.set(hex, now)
+    this._fetchJoin(hex).catch(() => {})
+  }
+
+  async _fetchJoin(hex) {
+    const r = await this.swarm.dht.mutableGet(Buffer.from(hex, 'hex'), { latest: true })
+    if (!r?.value || this.stopped || this._pending()) return
+    let arr
+    try { arr = JSON.parse(Buffer.from(r.value).toString('utf8')) } catch { return }
+    if (!Array.isArray(arr) || arr.length > 4) return
+    const tag = this._roomTag()
+    const mine = arr.find((x) => x && x.r === tag && x.e && x.e.a === hex && x.e.t === 'gov' && x.e.k === 'join')
+    if (mine) this._ingest(null, [mine.e]) // la firma la comprueba el registro; solo entra una petición de entrada de quien llamó
+  }
+
+  /** Ya soy miembro (o la sala es de las de antes): empiezo a anunciarme y aceptar llamadas. */
+  _joined() {
+    if (!this.joining) return
+    this.joining = false
+    clearInterval(this.joinTimer)
+    MAILBOX.get(this.id)?.delete(this._roomTag())
+    if (this.swarm && this.discovery) {
+      const prev = this.discovery
+      this.discovery = this.swarm.join(topicOf(this.groupKey), { server: true, client: true })
+      prev.destroy().catch(() => {})
+    }
+    this.emit('joined')
+  }
+
+  /** Quien ya es miembro y estaba rechazado (cuando llamó aún no lo era) puede volver a intentarlo. */
+  _unbanAllowed(S) {
+    for (const info of this.swarm?.peers?.values() ?? []) {
+      const hex = Buffer.from(info.publicKey).toString('hex')
+      if (info.banned && S.members.has(hex) && !S.expelled.has(hex)) info.ban(false)
+    }
   }
 
   _onPeerClose(peer) {
@@ -746,7 +853,7 @@ class ChatNode extends EventEmitter {
   }
 
   _ingest(peer, list) {
-    if (peer.limited) list = list.filter((e) => e && e.t === 'gov') // de quien aún no es miembro (o va con una llave antigua) solo se acepta gobierno
+    if (peer?.limited) list = list.filter((e) => e && e.t === 'gov') // de quien aún no es miembro (o va con una llave antigua) solo se acepta gobierno
     const fresh = []
     for (const raw of list) {
       if (this.store.add(raw) !== 'new') continue
@@ -756,7 +863,7 @@ class ChatNode extends EventEmitter {
       if (ev.t === 'prof') this._emitMembers()
       // ¿hueco en la cadena de ese autor? pídelo a quien nos lo mandó.
       const have = this.store.contig.get(ev.a) || 0
-      if (ev.n > have + 1 && peer.gapAsked.get(ev.a) !== have + 1) {
+      if (peer && ev.n > have + 1 && peer.gapAsked.get(ev.a) !== have + 1) {
         peer.gapAsked.set(ev.a, have + 1)
         peer.send({ t: 'want', a: ev.a, from: have + 1 })
       }
@@ -770,8 +877,8 @@ class ChatNode extends EventEmitter {
       this._refreshGov()
     }
     for (const ev of fresh) {
-      if (ev.att) for (const a of ev.att) if (isAuto(a) && this._autoOk(ev.ts)) this._wantBlob(a, peer)
-      if (ev.t === 'prof' && ev.av) this._wantBlob({ h: ev.av, size: ev.avs }, peer)
+      if (peer && ev.att) for (const a of ev.att) if (isAuto(a) && this._autoOk(ev.ts)) this._wantBlob(a, peer)
+      if (peer && ev.t === 'prof' && ev.av) this._wantBlob({ h: ev.av, size: ev.avs }, peer)
     }
   }
 
@@ -819,6 +926,10 @@ class ChatNode extends EventEmitter {
   _govTick() {
     if (this.stopped) return
     this._refreshGov() // por si algo cambió solo con el tiempo: caduca una votación o una sanción
+    if (this.joining && !this.gov.governed && this.peers.size > 0) { // me dejaron entrar y la sala no tiene votaciones: es de las de antes
+      this.legacySeen = this.legacySeen || Date.now()
+      if (Date.now() - this.legacySeen > 2500) this._joined()
+    }
     this._coverTick()
     const live = new Set(this._liveOldKeys().map((k) => k.key))
     for (const [key, d] of this.graceDiscs) if (!live.has(key)) { d.destroy().catch(() => {}); this.graceDiscs.delete(key) }
@@ -837,7 +948,9 @@ class ChatNode extends EventEmitter {
   }
 
   _applyGov(prev, S) {
+    if (this.joining && S.governed && S.members.has(this.id)) this._joined() // me han admitido (o ya lo era)
     if (!S.governed) return
+    this._unbanAllowed(S)
     for (const id of S.expelled.keys()) if (!this.banned.has(id)) { this.banned.add(id); this._cutOff(id) }
     if (S.expelled.has(this.id) && !this.expelledMe) {
       this.expelledMe = true
@@ -1026,7 +1139,9 @@ class ChatNode extends EventEmitter {
   // ── lo que usa la interfaz ──
 
   govView() {
-    return { ...G.view(this.gov, this.id, Date.now()), me_id: this.id, epoch: this.epoch, expelledMe: this.expelledMe, entering: this._pending() }
+    const v = { ...G.view(this.gov, this.id, Date.now()), me_id: this.id, epoch: this.epoch, expelledMe: this.expelledMe, entering: this._pending() }
+    if (v.entering && !this.gov?.governed) v.me = { ...v.me, role: 'pendiente' } // aún no sé nada de la sala (no me he conectado con nadie): para mí y para la interfaz, estoy esperando
+    return v
   }
 
   /** Cuánto hay que esperar y por qué, o null si se puede proponer (para avisar antes de abrir el cuadro). */

@@ -41,6 +41,7 @@ class RoomHub {
     const entry = { room, node, tunnels: this.createTunnels(node), unread: 0, mentions: 0, chans: new Map(), pending: 0, expelled: false }
     this.entries.set(room.id, entry)
     node.on('event', (ev) => this._background(entry, ev))
+    node.on('joined', () => { try { this.store.setJoining?.(room.id, false) } catch {} }) // me admitieron: ya no hace falta esconderse
     // Votaciones que esperan mi voto (se ven en la lista de salas aunque no sea la activa)
     node.on('gov', (view) => {
       const pending = (view.proposals || []).filter((p) => p.canVote && (p.mine?.how === 'none')).length

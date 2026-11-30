@@ -381,8 +381,10 @@ test('callar oculta los mensajes de la ventana y nada más; el expulsado queda o
   assert.equal(G.hidden(s2, msg(50)), false)
   assert.equal(G.hidden(s2, msg(HR)), true)
   assert.equal(G.roleOf(s2, D), 'expulsado')
-  // quien aún no ha sido admitido chatea con normalidad: no se le oculta nada
-  assert.equal(G.hidden(s2, { t: 'msg', a: F, ts: T0 + 5, n: 1, ch: 'general', text: 'hola' }), false)
+  // quien no es miembro no escribe nada en la sala: lo que firmase (una aplicación modificada) después de las votaciones no se ve...
+  assert.equal(G.hidden(s2, { t: 'msg', a: F, ts: T0 + 5, n: 1, ch: 'general', text: 'hola' }), true)
+  // ...pero el historial de antes de las votaciones, de quien fuera, se conserva
+  assert.equal(G.hidden(s2, { t: 'msg', a: F, ts: T0 - 5, n: 1, ch: 'general', text: 'de antes' }), false)
 })
 
 test('épocas de llave: una por decisión que la renueva, con candidato ganador determinista y válido; quien aún no es miembro no la recibe', () => {

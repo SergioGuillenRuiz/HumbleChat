@@ -73,7 +73,8 @@ class RoomStore {
         addedAt: Number(r.addedAt) || 0,
         ...(Number.isInteger(r.epoch) && r.epoch > 0 ? { epoch: r.epoch } : {}),
         ...(Array.isArray(r.oldKeys) ? { oldKeys: r.oldKeys.filter((k) => k && HEX64.test(k.key) && k.until > now).slice(0, 4).map((k) => ({ key: k.key, until: k.until })) } : {}),
-        ...(r.founder === true ? { founder: true } : {})
+        ...(r.founder === true ? { founder: true } : {}),
+        ...(r.joining === true ? { joining: true } : {})
       })
     }
     this.activeId = this.rooms.some((r) => r.id === data.active) ? data.active : this.rooms[0]?.id ?? null
@@ -110,8 +111,9 @@ class RoomStore {
    * Añade una sala (si esa llave ya está, no se duplica: se devuelve la que hay).
    * `adoptLegacy`: la llave de antes de las salas múltiples; su historial ya está en `data/` y se queda ahí.
    * `founder`: la sala la acaba de crear esta persona (ella constituye las votaciones).
+   * `joining`: llega con el código de una sala ajena y aún no lo han admitido (no se anuncia ni acepta llamadas: ver node.js `_firewall`).
    */
-  add(key, { name, adoptLegacy = false, founder = false } = {}) {
+  add(key, { name, adoptLegacy = false, founder = false, joining = false } = {}) {
     if (this.locked) throw new Error('La sala está fijada por la variable HUMBLECHAT_KEY y no se puede cambiar desde aquí.')
     const id = fingerprint(key)
     const existing = this.byKey(key)
@@ -122,12 +124,22 @@ class RoomStore {
       name: cleanRoomName(name) || (this.rooms.length ? this.nextName() : this.defaultName),
       dir: legacyHistory ? LEGACY_DIR : path.join('rooms', id),
       addedAt: Date.now(),
-      ...(founder ? { founder: true } : {})
+      ...(founder ? { founder: true } : {}),
+      ...(joining && !founder ? { joining: true } : {})
     }
     this.rooms.push(room)
     if (!this.activeId) this.activeId = id
     this.save()
     return room
+  }
+
+  /** Ya es miembro (o la sala es de las de antes): deja de estar «entrando». */
+  setJoining(id, on) {
+    const r = this.get(id)
+    if (!r || (r.joining === true) === !!on) return
+    if (on) r.joining = true
+    else delete r.joining
+    this.save()
   }
 
   setActive(id) {
