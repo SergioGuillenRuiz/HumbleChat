@@ -22,3 +22,15 @@ $('create').addEventListener('click', async () => {
 })
 $('copy').addEventListener('click', () => { navigator.clipboard.writeText(created); $('copy').textContent = 'Copiado' })
 $('go').addEventListener('click', () => join(created, true))
+
+// Restaurar la cuenta desde una copia (frase + archivo): al terminar la ventana se recarga sola con tus salas.
+$('restore').addEventListener('click', () => { $('restoring').classList.remove('hidden'); $('phrase').focus() })
+$('restoreGo').addEventListener('click', async () => {
+  $('rerror').textContent = ''
+  $('restoreGo').disabled = true
+  try { await window.humble.backupRestore($('phrase').value) } catch (e) {
+    $('rerror').textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  }
+  $('restoreGo').disabled = false
+})
+$('phrase').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('restoreGo').click() })

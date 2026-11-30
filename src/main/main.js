@@ -11,6 +11,7 @@ const { startUpdates } = require('./updates')
 const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
 const { Vault } = require('../core/vault')
+const backup = require('../core/backup')
 const { loadVaultKey, VaultLocked } = require('./vaultkey')
 const { RoomHub } = require('./roomhub')
 const { createStorage } = require('./storage')
@@ -419,7 +420,8 @@ function setupIpc() {
       version: app.getVersion(),
       releasesUrl: RELEASES_URL,
       room: { id: hub.room?.id, fingerprint: fingerprint(currentKey) },
-      gov: node.govView()
+      gov: node.govView(),
+      backup: backupState()
     }
   })
   handle('history', (_e, ch, opts) => {
@@ -524,6 +526,52 @@ function setupIpc() {
     code: node ? formatCode(node.groupKey) : null, fingerprint: currentKey ? fingerprint(currentKey) : null,
     envKey: !!rooms.locked
   }))
+  // ── Copia de seguridad de la cuenta (identidad, avatar y llaves de sala con una frase; ver core/backup.js) ──
+  const BACKUP_EXT = 'humblebackup'
+  /** Dónde guardar o leer la copia. HUMBLECHAT_BACKUP_FILE (solo pruebas) evita el diálogo del sistema. */
+  const backupFile = async (kind) => {
+    if (process.env.HUMBLECHAT_BACKUP_FILE) return process.env.HUMBLECHAT_BACKUP_FILE
+    const parent = win && !win.isDestroyed() ? win : undefined
+    const filters = [{ name: 'Copia de seguridad de HumbleChat', extensions: [BACKUP_EXT] }]
+    if (kind === 'save') {
+      const r = await dialog.showSaveDialog(parent, { title: 'Guardar la copia de seguridad', defaultPath: path.join(app.getPath('documents'), `HumbleChat-cuenta.${BACKUP_EXT}`), filters })
+      return r.canceled ? null : r.filePath
+    }
+    const r = await dialog.showOpenDialog(parent, { title: 'Elegir la copia de seguridad', properties: ['openFile'], filters })
+    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0]
+  }
+  /** Lo que la interfaz necesita al arrancar: cuándo fue la última copia y si toca recordarla (una vez y sin insistir). */
+  const backupState = () => {
+    const at = settings.get('backupAt')
+    const due = backup.reminderDue({ firstRunAt: settings.get('firstRunAt'), backupAt: at, nagAt: settings.get('backupNagAt') })
+    if (due) settings.set({ backupNagAt: Date.now() })
+    return { at, due }
+  }
+  handle('backup:phrase', () => backup.makePhrase())
+  handle('backup:save', async (_e, phrase) => {
+    if (typeof phrase !== 'string') throw new Error('Falta la frase.')
+    const buf = backup.createBackup({ identityDir: rooms.identityDir, rooms: rooms.list(), vault, phrase }) // BackupError ya trae el mensaje en claro
+    const file = await backupFile('save')
+    if (!file) return { ok: false, canceled: true }
+    fs.writeFileSync(file, buf, { mode: 0o600 })
+    const at = Date.now()
+    settings.set({ backupAt: at })
+    return { ok: true, at, file }
+  })
+  handle('backup:restore', async (_e, phrase) => {
+    // Solo desde la pantalla de bienvenida (sin salas): restaurar sobre una cuenta en uso la pisaría con los nodos en marcha.
+    if (rooms.locked || rooms.list().length) throw new Error('Solo se puede restaurar desde la pantalla de bienvenida: sal de todas tus salas para llegar a ella.')
+    if (typeof phrase !== 'string' || !phrase.trim()) throw new Error('Escribe la frase de la copia.')
+    const file = await backupFile('open')
+    if (!file) return { ok: false, canceled: true }
+    if (fs.statSync(file).size > 1024 * 1024) throw new Error('Ese archivo no es una copia de seguridad de HumbleChat.')
+    const data = backup.readBackup(fs.readFileSync(file), phrase)
+    const done = backup.applyBackup(data, { identityDir: rooms.identityDir, store: rooms, vault })
+    settings.set({ backupAt: Date.now() })
+    await hub.startAll() // arranca las salas restauradas
+    reloadUi()
+    return { ok: true, ...done }
+  })
   handle('room:create', () => formatCode(generateKey())) // solo genera: el usuario lo copia y luego "entra" con rooms:add
   handle('rooms:list', () => roomsPayload())
   // entrar con un código (o con la llave que acaba de generar el propio usuario: `created`, y entonces él constituye las votaciones;
@@ -642,6 +690,7 @@ app.on('window-all-closed', () => app.quit())
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
   settings = createSettings(app.getPath('userData'))
+  if (!settings.get('firstRunAt')) settings.set({ firstRunAt: Date.now() })
   try { // el cifrado en reposo: la clave se abre sola (llavero del sistema), sin preguntar nada
     const k = loadVaultKey({ dir: app.getPath('userData'), safeStorage })
     vault = new Vault(k.key)
