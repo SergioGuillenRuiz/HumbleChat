@@ -6,6 +6,7 @@ import { state, bus, member, channel } from '../state.js'
 import { setMute } from './mutes.js'
 import { openBackup, backupLine } from './backup.js'
 import { LEVEL_LABEL } from '../mutelogic.js'
+import { clashes, rawName } from '../namelogic.js'
 import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
@@ -372,6 +373,8 @@ export function openSettings(voice, startTab = 'account') {
       onclick: async () => {
         const n = input.value.trim()
         if (!n) return
+        const clash = clashes(n, state.members, state.me.id)[0]
+        if (clash) return toast(`Ese nombre se parece demasiado al de «${rawName(clash)}». Elige otro para que nadie os confunda.`, 'warn', 8000)
         state.me.name = await window.humble.setName(n)
         input.value = state.me.name
         toast('Nombre actualizado', 'ok')
@@ -653,6 +656,26 @@ export function openSettings(voice, startTab = 'account') {
   }
 
   // ── Almacenamiento: lo que ocupan fotos y archivos (el texto no cuenta) ──
+  /** Exportar el historial de la sala activa: una carpeta con index.html (legible en cualquier navegador) e historial.json. */
+  function exportBox() {
+    const files = h('input', { type: 'checkbox', checked: true })
+    const out = h('p.muted')
+    const go = h('button.btn.secondary', { onclick: async () => {
+      go.disabled = true
+      out.textContent = 'Exportando…'
+      try {
+        const r = await window.humble.exportRoom(files.checked)
+        out.textContent = r?.ok ? `Listo: ${r.messages} mensajes${r.files ? ` y ${r.files} archivos` : ''} en ${r.dir}` : ''
+      } catch (e) { out.textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }
+      go.disabled = false
+    } }, 'Exportar esta sala…')
+    return h('div.field',
+      h('h3', 'Exportar el historial'),
+      h('p.muted', 'Guarda en una carpeta una copia legible de lo que hay en este equipo de la sala activa y de tus mensajes directos: un index.html que se abre en cualquier navegador y un historial.json. Sirve para guardarlo o llevártelo; no cambia nada de la sala.'),
+      h('label.row', files, h('span', 'Incluir los archivos y fotos que tengo guardados')),
+      h('div.row', go), out)
+  }
+
   function storageTab() {
     const box = h('div')
     const gb = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' KB')
@@ -662,7 +685,8 @@ export function openSettings(voice, startTab = 'account') {
       h('div.field', h('div.label', `${gb(i.used)} de ${gb(i.budget)}`), h('div.f-bar.wide', h('i', { style: { width: Math.min(100, Math.round((i.used / i.budget) * 100)) + '%' } }))),
       ...i.rooms.map((r) => h('div.kv', h('span', r.name), h('b', gb(r.bytes)))),
       h('div.field', h('button.btn.secondary', { onclick: async () => { const r = await window.humble.storageFree().catch(() => null); if (r) { draw(r); toast(r.freed ? `Se han liberado ${gb(r.freed)}` : 'No había nada que liberar', 'ok') } } }, 'Liberar espacio'),
-        h('p.muted', 'Libera la mitad de lo que ocupan ahora los originales que más tiempo llevan sin abrirse.')))
+        h('p.muted', 'Libera la mitad de lo que ocupan ahora los originales que más tiempo llevan sin abrirse.')),
+      exportBox())
     window.humble.storageInfo().then(draw).catch(() => box.replaceChildren(h('p.muted', 'No se pudo leer el almacenamiento.')))
     return box
   }

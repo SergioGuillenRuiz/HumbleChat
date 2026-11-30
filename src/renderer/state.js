@@ -1,5 +1,6 @@
 // Estado compartido de la interfaz + bus de eventos mínimo.
 import { store } from './util.js'
+import { disambiguate } from './namelogic.js'
 
 const listeners = new Map()
 export const bus = {
@@ -48,7 +49,8 @@ export const channel = (id) => (typeof id === 'string' && id.startsWith('dm:')
   : state.channels.find((c) => c.id === id))
 export const member = (id) => state.byId.get(id) || { id, name: 'Amigo ' + id.slice(0, 4), online: false }
 
-export function setMembers(list) {
+export function setMembers(raw) {
+  const list = disambiguate(raw) // dos miembros nunca se ven con el mismo nombre (ver namelogic.js)
   state.members = list
   state.byId = new Map(list.map((m) => [m.id, m]))
   bus.emit('members')

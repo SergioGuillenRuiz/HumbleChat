@@ -12,10 +12,11 @@ import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
 import { mountXfer, onXfer } from './ui/xfer.js'
 import { mountVoiceView, render as renderVoiceView } from './ui/voiceview.js'
 import { voice, musicBus } from './voice.js'
-import { toast, setVoiceApi } from './ui/overlays.js'
+import { toast, setVoiceApi, openSettings } from './ui/overlays.js'
 import { renderGate } from './ui/updategate.js'
 import { play } from './sounds.js'
 import { levelOf, counts, prune, roomCounts } from './mutelogic.js'
+import { clashes, rawName } from './namelogic.js'
 import { initTooltips } from './tooltip.js'
 
 const isFirstLaunch = !store('firstRun')
@@ -115,6 +116,8 @@ async function boot() {
   mountXfer() // envíos directos de archivos grandes: ofertas y progreso
   catchUpGov()
   if (state.gov?.expelledMe) setTimeout(onExpelled, 600)
+  const twin = clashes(state.me.name, state.members, state.me.id)[0] // entraste con un nombre que se confunde con el de alguien
+  if (twin) setTimeout(() => { toast(`Tu nombre se parece al de «${rawName(twin)}». Elige otro para que nadie os confunda.`, 'warn', 15000); openSettings(voice, 'account') }, 1500)
   if (state.backup.due) setTimeout(() => toast(state.backup.at
     ? 'Hace más de un mes de tu última copia de seguridad. Ajustes → Mi cuenta → Copia de seguridad.'
     : 'Aún no tienes copia de seguridad de tu cuenta: si cambias de PC la perderías. Ajustes → Mi cuenta → Copia de seguridad.', 'info', 15000), 8000)

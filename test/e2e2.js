@@ -155,6 +155,39 @@ async function content() {
     await waitFor(async () => (await count(b, '.rail-item.muted')) === 0, 3000, 'la sala vuelve a avisar')
     if (await b.page.evaluate(() => JSON.parse(localStorage.getItem('hc.mutes') || '{}')).then((m) => Object.keys(m).length)) throw new Error('quedaron silencios guardados')
     ok('silenciar y des-silenciar una sala; no queda nada guardado al volver a «todo»')
+
+    console.log('Verificar identidad')
+    const codeOf = async (p, who) => {
+      await p.page.locator('.member', { hasText: who }).click()
+      await p.page.locator('.profile-card .btn', { hasText: 'Verificar identidad' }).click()
+      await p.page.waitForSelector('.safety-code')
+      return (await p.page.textContent('.safety-code')).trim()
+    }
+    const codeA = await codeOf(a, 'Beto')
+    if (!/^(\d{5} ){5}\d{5}$/.test(codeA)) throw new Error('formato del código de seguridad: ' + codeA)
+    await a.page.locator('.modal .btn.link', { hasText: 'Cerrar' }).click()
+    const codeB = await codeOf(b, 'Ana')
+    if (codeA !== codeB) throw new Error(`los dos equipos deberían ver el mismo código: ${codeA} ≠ ${codeB}`)
+    ok('Ana (mirando a Beto) y Beto (mirando a Ana) ven el mismo código de seguridad')
+    await b.page.locator('.modal .btn.brand', { hasText: 'Coincide' }).click()
+    await waitFor(async () => (await count(b, '.member .verified')) === 1, 3000, 'marca de verificado')
+    if ((await count(a, '.member .verified')) !== 0) throw new Error('la verificación es solo de quien la hace')
+    ok('«Coincide» deja una marca ✓ solo para quien verifica')
+
+    console.log('Nombres que no se confunden')
+    await b.page.locator('.up-btns .icon-btn').last().click()
+    await b.page.locator('.st-item', { hasText: 'Mi cuenta' }).click()
+    await b.page.fill('.st-content input.text', 'A n á')
+    await b.page.locator('.st-content .btn.brand', { hasText: 'Guardar' }).click()
+    await waitFor(async () => /se parece demasiado al de «Ana»/.test(await b.page.textContent('#toasts')), 5000, 'aviso de nombre parecido')
+    if ((await b.page.textContent('.st-content .big')).trim() !== 'Beto') throw new Error('el nombre no debía cambiar')
+    ok('un nombre que se confunde con otro («A n á» frente a «Ana») se rechaza al cambiarlo')
+    await b.page.fill('.st-content input.text', 'Beto Gómez')
+    await b.page.locator('.st-content .btn.brand', { hasText: 'Guardar' }).click()
+    await waitFor(async () => /Nombre actualizado/.test(await b.page.textContent('#toasts')), 5000, 'nombre válido')
+    await b.page.keyboard.press('Escape')
+    await waitFor(async () => (await count(a, '.member:has-text("Beto Gómez")')) === 1, 10000, 'Ana ve el nombre nuevo')
+    ok('un nombre distinto se acepta y llega a los demás')
     await a.page.locator('.ch:has(.ch-name:text-is("general"))').click()
 
     console.log('Archivos')
@@ -1040,6 +1073,58 @@ async function copia() {
   }
 }
 
+/** Exportar el historial: carpeta con index.html (todo escapado), historial.json y los adjuntos guardados. */
+async function exportar() {
+  const net = await startNet()
+  const apps = []
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-exp-'))
+  try {
+    console.log('Exportar el historial')
+    const ana = await launch(net, 'Ana', { env: { HUMBLECHAT_EXPORT_DIR: out } }); apps.push(ana)
+    const evil = '<script>window.__pwn=1</script> & <b>negrita</b>'
+    await say(ana, evil)
+    await say(ana, 'segundo mensaje')
+    const doc = tmpFile('informe final.txt', Buffer.from('contenido del informe'))
+    await ana.page.setInputFiles('input[type=file]', doc)
+    await waitFor(async () => (await count(ana, '.pend')) === 1, 5000, 'archivo pendiente')
+    await ana.page.keyboard.press('Enter')
+    await waitFor(async () => (await count(ana, '.msg')) === 3, 10000, 'tres mensajes')
+    await ana.page.locator('.up-btns .icon-btn').last().click()
+    await ana.page.locator('.st-item', { hasText: 'Almacenamiento' }).click()
+    await ana.page.locator('.st-content .btn', { hasText: 'Exportar esta sala' }).click()
+    await waitFor(async () => /Listo: 3 mensajes/.test(await ana.page.textContent('.st-content')), 15000, 'exportación terminada')
+    const dirs = fs.readdirSync(out)
+    if (dirs.length !== 1 || !/^HumbleChat-.+-\d{4}-\d\d-\d\d/.test(dirs[0])) throw new Error('carpeta de la exportación: ' + dirs.join(','))
+    const dir = path.join(out, dirs[0])
+    const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8')
+    const json = JSON.parse(fs.readFileSync(path.join(dir, 'historial.json'), 'utf8'))
+    if (/<script>/i.test(html.replace(/<style>[\s\S]*?<\/style>/, ''))) throw new Error('el HTML exportado contiene una etiqueta script')
+    if (!html.includes('&lt;script&gt;window.__pwn=1&lt;/script&gt;') || !html.includes('segundo mensaje')) throw new Error('el texto debería estar, escapado')
+    const msgs = json.secciones.find((x) => x.tipo === 'canal').mensajes
+    if (msgs.length !== 3 || msgs[0].texto !== evil) throw new Error('historial.json no coincide')
+    const adj = msgs[2].adjuntos?.[0]
+    if (!adj?.archivo || fs.readFileSync(path.join(dir, adj.archivo), 'utf8') !== 'contenido del informe') throw new Error('el adjunto no se copió descifrado: ' + JSON.stringify(adj))
+    ok('se exporta la sala a index.html + historial.json con el texto escapado y el adjunto copiado ya descifrado')
+    // en pantalla: el HTML exportado se abre sin ejecutar nada
+    const shown = JSON.parse(await ana.app.evaluate(async ({ BrowserWindow }, url) => { // se abre en una ventana aparte, como lo haría un navegador
+      const w = new BrowserWindow({ show: false })
+      await w.loadURL(url)
+      const r = await w.webContents.executeJavaScript('JSON.stringify({ pwn: window.__pwn === 1, text: document.body.innerText.includes("<script>window.__pwn=1</script>") })')
+      w.destroy()
+      return r
+    }, 'file://' + path.join(dir, 'index.html').replace(/\\/g, '/')))
+    if (shown.pwn) throw new Error('el HTML exportado ejecutó el script del mensaje')
+    if (!shown.text) throw new Error('el mensaje debería verse como texto')
+    ok('abierto en un navegador, el mensaje con <script> es solo texto')
+  } catch (e) {
+    await capturarFallo('e2e2-exportar')
+    throw e
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 /** Envío directo de archivos grandes: se ofrece, quien acepta lo recibe en Descargas y en el historial solo queda un aviso. */
 async function envio() {
   const net = await startNet()
@@ -1152,6 +1237,7 @@ async function tunel() {
   if (!only || only === 'cifrado') await cifrado()
   if (!only || only === 'envio') await envio()
   if (!only || only === 'copia') await copia()
+  if (!only || only === 'exportar') await exportar()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
   if (!only || only === 'musica') await musica('embed')

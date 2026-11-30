@@ -67,6 +67,8 @@ contextBridge.exposeInMainWorld('humble', {
   govDigest: call('gov:digest'),
   govSeen: call('gov:seen'),
   setSettings: call('settings:set'),
+  identityCode: call('identity:code'),
+  exportRoom: call('export:room'),
   backupPhrase: call('backup:phrase'),
   backupSave: call('backup:save'),
   backupRestore: call('backup:restore'),

@@ -12,6 +12,8 @@ const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
 const { Vault } = require('../core/vault')
 const backup = require('../core/backup')
+const { safetyCode } = require('../core/safety')
+const { buildExport, safeFileName } = require('../core/exporthtml')
 const { loadVaultKey, VaultLocked } = require('./vaultkey')
 const { RoomHub } = require('./roomhub')
 const { createStorage } = require('./storage')
@@ -547,6 +549,54 @@ function setupIpc() {
     if (due) settings.set({ backupNagAt: Date.now() })
     return { at, due }
   }
+  // Exportar el historial de la sala activa (y tus mensajes directos) a una carpeta: index.html + historial.json (+ adjuntos que tengas)
+  handle('export:room', async (_e, includeFiles) => {
+    const n = node
+    const room = hub.room
+    if (!n || !room || n._pending()) throw new Error('No hay historial que exportar todavía.')
+    let parent = process.env.HUMBLECHAT_EXPORT_DIR // solo pruebas: sin diálogo
+    if (!parent) {
+      const r = await dialog.showOpenDialog(win && !win.isDestroyed() ? win : undefined, { title: 'Elegir dónde guardar el historial', properties: ['openDirectory', 'createDirectory'] })
+      if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true }
+      parent = r.filePaths[0]
+    }
+    let dir = path.join(parent, `HumbleChat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}`)
+    for (let i = 2; fs.existsSync(dir); i++) dir = path.join(parent, `HumbleChat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}-${i}`)
+    fs.mkdirSync(dir, { recursive: true })
+    const nameOf = (id) => n.store.names.get(id)?.name || 'Amigo ' + id.slice(0, 4)
+    const everything = (page) => { // los mensajes de uno en uno por páginas, del más nuevo al más viejo
+      let out = []
+      let before = {}
+      for (let guard = 0; guard < 2000; guard++) {
+        const p = page(before)
+        if (!p.length) break
+        out = p.concat(out)
+        if (p.length < 500) break
+        before = { beforeTs: p[0].ts, beforeId: `${p[0].a}:${p[0].n}` }
+      }
+      return out
+    }
+    const sections = [
+      ...n.store.channels().filter((c) => c.type === 'text').map((c) => ({ title: c.name, kind: 'canal', events: everything((b) => n.history(c.id, { limit: 500, ...b })) })),
+      ...[...n.store.dmPeers(n.id).keys()].map((peer) => ({ title: 'Directo con ' + nameOf(peer), kind: 'directo', events: everything((b) => n.dmHistory(peer, { limit: 500, ...b })) }))
+    ]
+    const rel = new Map()
+    let files = 0
+    if (includeFiles === true) {
+      fs.mkdirSync(path.join(dir, 'adjuntos'), { recursive: true })
+      for (const s of sections) for (const ev of s.events) for (const a of ev.att || []) {
+        if (rel.has(a.h) || !n.blobs.has(a.h)) continue
+        const name = `adjuntos/${a.h.slice(0, 8)}-${safeFileName(a.name)}`
+        try { await n.blobs.copyTo(a.h, path.join(dir, name)); rel.set(a.h, name); files++ } catch {}
+      }
+    }
+    const { html, json } = buildExport({ roomName: room.name, exportedAt: Date.now(), nameOf, sections, attRel: (a) => rel.get(a.h) || null })
+    fs.writeFileSync(path.join(dir, 'index.html'), html)
+    fs.writeFileSync(path.join(dir, 'historial.json'), JSON.stringify(json, null, 1))
+    if (!process.env.HUMBLECHAT_EXPORT_DIR) shell.showItemInFolder(path.join(dir, 'index.html'))
+    return { ok: true, dir, messages: sections.reduce((t, s) => t + s.events.length, 0), files }
+  })
+  handle('identity:code', (_e, peer) => safetyCode(node.id, peer))
   handle('backup:phrase', () => backup.makePhrase())
   handle('backup:save', async (_e, phrase) => {
     if (typeof phrase !== 'string') throw new Error('Falta la frase.')
