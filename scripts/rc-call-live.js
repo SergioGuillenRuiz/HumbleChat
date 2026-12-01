@@ -1,0 +1,137 @@
+'use strict'
+/* global window, document, addEventListener */
+// Prueba REAL de una llamada con control remoto en ESTE escritorio (Wayland o X11): abre dos instancias de la aplicación (Ana controla,
+// Beto comparte la pantalla) sobre una DHT local (nada sale de este equipo), con micrófono y cámara falsos. Lo que enseña el sistema es
+// REAL: el diálogo de compartir pantalla, el nuestro de «Permitir esta vez», el permiso de control del escritorio y la notificación con
+// «Detener». Hace falta una persona delante para aceptarlos.
+//   node scripts/rc-call-live.js [--parada]     (--parada: una segunda sesión que la persona corta con «Detener»)
+// Para no provocar un bucle (el puntero inyectado pasando por encima de la ventana de Ana, que lo volvería a mandar), la ventana de Ana
+// deja pasar el ratón (setIgnoreMouseEvents): sus eventos de la prueba van por el protocolo de depuración, no por el puntero real. (No se
+// minimiza: una ventana oculta pausa el controlador, que suelta todo al ocultarse.) No se hacen clics ni se gira la rueda: solo se
+// mueve el puntero y se pulsa una tecla inofensiva, y la tecla solo si la ventana de Beto tiene el foco.
+const { spawn } = require('child_process')
+const { startNet, launch, sleep, waitFor } = require('../test/lib')
+
+const out = { pasos: {} }
+const log = (...a) => console.log(...a)
+const step = (n, v) => { out.pasos[n] = v; log(n + ':', JSON.stringify(v)) }
+const notify = (title, body) => { try { spawn('notify-send', ['-u', 'critical', title, body], { stdio: 'ignore' }).on('error', () => {}) } catch {} }
+const count = (p, sel) => p.page.locator(sel).count()
+
+;(async () => {
+  const net = await startNet()
+  const apps = []
+  try {
+    notify('HumbleChat · prueba de llamada real', 'Se abren dos ventanas (Ana y Beto). Te pediré aceptar tres permisos: sigue los avisos.')
+    const ana = await launch(net, 'Ana', { size: [940, 600] }); apps.push(ana)
+    const beto = await launch(net, 'Beto', { size: [940, 600] }); apps.push(beto)
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2 && (await count(beto, '.member:not(.offline)')) === 2, 60000, 'Ana y Beto se ven')
+    for (const p of [ana, beto]) await p.page.locator('.vch .ch', { hasText: 'General' }).click()
+    await waitFor(async () => (await count(ana, '.vuser')) === 2, 30000, 'los dos en la llamada')
+    step('llamada', { ok: true })
+
+    // Observadores en las dos ventanas: qué recibe de verdad cada una
+    for (const p of [ana, beto]) {
+      await p.page.evaluate(() => {
+        window.__ev = []
+        addEventListener('mousemove', (e) => window.__ev.push(['m', e.clientX, e.clientY]), true)
+        addEventListener('keydown', (e) => window.__ev.push(['k', e.code]), true)
+      })
+    }
+    const eventos = (p, kind) => p.page.evaluate((k) => window.__ev.filter((e) => e[0] === k), kind)
+
+    // 1) Beto comparte la pantalla (el sistema pregunta qué)
+    notify('HumbleChat · permiso 1 de 3', 'Elige el MONITOR entero (pestaña Pantalla) y pulsa Compartir.')
+    await beto.page.locator('.round[aria-label="Compartir pantalla"]').click()
+    const cont = beto.page.locator('.btn.brand', { hasText: 'Continuar' })
+    if (await cont.count() || await beto.page.waitForSelector('.btn.brand', { timeout: 10000 }).then(() => true, () => false)) await cont.click()
+    await waitFor(async () => (await count(beto, '.round.on')) === 1, 180000, 'Beto comparte la pantalla')
+    await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana ve el botón de ver')
+    await ana.page.locator('.tile-watch').click()
+    await waitFor(() => ana.page.evaluate(() => { const v = document.querySelector('.theater video'); return !!v && v.videoWidth > 0 }), 60000, 'Ana recibe la pantalla')
+    step('compartir', { ok: true })
+
+    // 2) ¿Sale «Pedir control»? (aquí se jugaba que en Wayland saliera: Chromium llama «ventana» a toda captura)
+    const sale = await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 20000, 'aparece «Pedir control»').then(() => true, () => false)
+    const diag = await beto.page.evaluate(() => window.humble.diag()).catch(() => null)
+    step('boton_pedir_control', { ok: sale, diagnostico: diag?.rc || null })
+    if (!sale) throw new Error('no aparece «Pedir control»: ' + JSON.stringify(diag?.rc))
+
+    const sesion = async (n) => {
+      notify(`HumbleChat · permisos de la sesión ${n}`, 'Pulsa «Permitir esta vez» en el aviso de HumbleChat y, después, acepta el permiso de control del escritorio.')
+      await ana.page.locator('.theater-video').hover()
+      await ana.page.locator('.rc-ask').click()
+      const t0 = Date.now()
+      await waitFor(async () => (await count(ana, '.rc-release')) === 1, 240000, `Ana controla (sesión ${n})`)
+      return Date.now() - t0
+    }
+
+    const ms = await sesion(1)
+    const ventanas = beto.app.windows().filter((w) => /rcbanner\.html/.test(w.url()))
+    step('control_concedido', { ok: true, tardoMs: ms, avisoRojo: ventanas.length === 1, franjaEnBeto: (await count(beto, '.rc-host')) === 1 })
+
+    // 3) La ventana de Ana deja pasar el ratón (sin bucle) y Ana mueve el puntero sobre el vídeo de la pantalla de Beto
+    await ana.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true))
+    await beto.app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => !/rcbanner/.test(x.webContents.getURL())); w?.focus() }).catch(() => {})
+    await sleep(1200)
+    const box = await ana.page.evaluate(() => { const v = document.querySelector('.theater video'); const r = v.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, vw: v.videoWidth, vh: v.videoHeight } })
+    const k = Math.min(box.w / box.vw, box.h / box.vh); const cw = box.vw * k; const ch = box.vh * k
+    const at = (nx, ny) => [box.x + (box.w - cw) / 2 + cw * nx, box.y + (box.h - ch) / 2 + ch * ny]
+    const medidas = []
+    for (const [nx, ny] of [[0.5, 0.5], [0.55, 0.56], [0.45, 0.44], [0.5, 0.5]]) {
+      const antes = (await eventos(beto, 'm')).length
+      await ana.page.mouse.move(...at(nx - 0.04, ny - 0.04)) // un paso previo para que siempre haya un movimiento nuevo
+      await sleep(250)
+      await ana.page.mouse.move(...at(nx, ny))
+      await sleep(600)
+      const m = await eventos(beto, 'm')
+      medidas.push({ nx, ny, eventosNuevos: m.length - antes, ultimo: m.length > antes ? m.at(-1).slice(1).map(Math.round) : null })
+    }
+    const vistos = medidas.filter((m) => m.ultimo)
+    let consistente = null
+    if (vistos.length >= 2) { // diferencias entre puntos: esperadas = Δ normalizado × (1919, 1079)
+      const a = vistos[0]; const b = vistos[1]
+      const esperado = [Math.round((b.nx - a.nx) * 1919), Math.round((b.ny - a.ny) * 1079)]
+      const real = [b.ultimo[0] - a.ultimo[0], b.ultimo[1] - a.ultimo[1]]
+      consistente = { esperado, real, ok: Math.abs(esperado[0] - real[0]) <= 3 && Math.abs(esperado[1] - real[1]) <= 3 }
+    }
+    step('movimiento_en_la_llamada', { medidas, consistente, nota: vistos.length ? '' : 'la ventana de Beto no estaba bajo el puntero: no se pudo observar (no es un fallo)' })
+
+    // 4) Una tecla inofensiva, solo si Beto tiene el foco
+    const foco = await beto.page.evaluate(() => document.hasFocus())
+    if (foco) {
+      await ana.page.keyboard.press('ShiftLeft')
+      await sleep(500)
+      const ks = await eventos(beto, 'k')
+      step('tecla_en_la_llamada', { ok: ks.some((e) => e[1] === 'ShiftLeft'), recibidas: ks.map((e) => e[1]) })
+    } else step('tecla_en_la_llamada', { ok: null, nota: 'la ventana de Beto no tenía el foco: no se pulsó nada' })
+
+    // 5) Ana suelta el control con el atajo y todo se recoge
+    await ana.page.keyboard.press('Control+Alt+Shift+Escape')
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0 && (await count(beto, '.rc-host')) === 0, 20000, 'se recoge todo')
+    await sleep(800)
+    step('soltar_con_atajo', { ok: true, avisoRetirado: beto.app.windows().filter((w) => /rcbanner\.html/.test(w.url())).length === 0 })
+
+    // 6) Opcional: una sesión que corta la persona con «Detener» (notificación, aviso rojo o indicador del escritorio)
+    if (process.argv.includes('--parada')) {
+      await ana.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(false)).catch(() => {})
+      await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 30000, 'el botón vuelve')
+      await sesion(2)
+      notify('HumbleChat · prueba de parada', 'AHORA corta el control tú: botón «Detener» de esta notificación, del aviso rojo o del indicador de GNOME. Tienes 3 minutos.')
+      const t0 = Date.now()
+      const cortado = await waitFor(async () => (await count(ana, '.rc-release')) === 0, 180000, 'la persona corta').then(() => true, () => false)
+      const toasts = await ana.page.locator('.toast').allTextContents().catch(() => [])
+      step('parada_por_la_persona', { cortado, tardoMs: Date.now() - t0, loQueVioAna: toasts.slice(-2) })
+      if (!cortado) await ana.page.keyboard.press('Control+Alt+Shift+Escape')
+    }
+    out.ok = true
+  } catch (e) {
+    out.error = String(e.message || e)
+    log('ERROR:', out.error)
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+    log('RESULTADO ' + JSON.stringify(out))
+    process.exit(out.ok ? 0 : 1)
+  }
+})()
