@@ -96,9 +96,9 @@ Dejar que otra persona maneje tu ordenador es lo más delicado que hace la aplic
 
 Dónde funciona: **Windows, Linux con X11 y Linux con Wayland** (por ejemplo CachyOS con KDE Plasma o GNOME). En Wayland el sistema no deja que una aplicación maneje el escritorio por su cuenta: hay que pedírselo a través del portal de tu escritorio (`xdg-desktop-portal`), que enseña **su propio permiso** además del nuestro y un indicador mientras dure (desde el cual también se puede cortar). Por eso en Wayland:
 
-- Hace falta que tu escritorio ofrezca ese portal (KDE Plasma y GNOME lo tienen; Hyprland y otros basados en wlroots, no). Ajustes → Diagnóstico dice «Control remoto: disponible» o por qué no.
+- Hace falta que tu escritorio ofrezca ese portal (KDE Plasma y GNOME lo tienen; Hyprland y otros basados en wlroots, no). Está probado en un GNOME real. Ajustes → Diagnóstico dice «Control remoto: disponible» o por qué no.
 - Solo se admite **un monitor** (con varios no hay forma de saber cuál estás compartiendo) y una pantalla entera, no una ventana.
-- El atajo `Ctrl+Alt+Mayús+Esc` solo funciona si tu escritorio deja atajos globales a las aplicaciones; si no, se corta con el botón «Detener» del aviso, con el indicador de pantalla compartida del escritorio, o desconectando la red (a los 4 segundos sin señal del controlador se corta solo).
+- El atajo `Ctrl+Alt+Mayús+Esc` solo funciona si tu escritorio deja atajos globales a las aplicaciones; si no, se corta con el botón «Detener» del aviso rojo, con el botón «Detener» de una notificación del escritorio que aparece mientras dura, con el indicador de pantalla compartida del escritorio, o desconectando la red (a los 4 segundos sin señal del controlador se corta solo).
 - Wayland no deja fijar la posición ni el «siempre encima» de una ventana: el aviso rojo sale donde decida el escritorio.
 
 Otros límites: en Windows no llega a ventanas ejecutadas como administrador ni a la pantalla de permisos (UAC): en ese caso el control se corta. El teclado se envía por posición física de la tecla, no por carácter. Quien controla puede hacer en tu ordenador todo lo que harías tú: acepta solo a quien conoces y esperas.

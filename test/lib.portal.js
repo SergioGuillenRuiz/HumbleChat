@@ -92,4 +92,24 @@ async function startFakePortal(address, behavior = {}) {
   return f
 }
 
-module.exports = { startDaemon, startFakePortal, PATH }
+/** Un servicio de notificaciones de mentira (org.freedesktop.Notifications): apunta las llamadas y deja disparar «ActionInvoked». */
+async function startFakeNotifications(address) {
+  const bus = nx.sessionBus({ busAddress: address })
+  const f = { bus, notifies: [], closes: [], nextId: 41 }
+  bus.addMethodHandler((msg) => {
+    if (msg.interface !== 'org.freedesktop.Notifications') return false
+    if (msg.member === 'Notify') {
+      f.notifies.push(unv(msg.body))
+      bus.send(nx.Message.newMethodReturn(msg, 'u', [++f.nextId]))
+      return true
+    }
+    if (msg.member === 'CloseNotification') { f.closes.push(unv(msg.body)[0]); bus.send(nx.Message.newMethodReturn(msg)); return true }
+    return false
+  })
+  await bus.requestName('org.freedesktop.Notifications', 0)
+  f.action = (id, key) => { try { bus.send(nx.Message.newSignal('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'ActionInvoked', 'us', [id, key])) } catch {} }
+  f.stop = () => { try { bus.disconnect() } catch {} }
+  return f
+}
+
+module.exports = { startDaemon, startFakePortal, startFakeNotifications, PATH }

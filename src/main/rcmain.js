@@ -8,6 +8,7 @@ const { RcHost } = require('./remotecontrol')
 const { RcClient } = require('./rcclient')
 const inject = require('./inject')
 const portal = require('./inject/portal')
+const { StopNotice } = require('./dnotify')
 
 const SHORTCUT = 'CommandOrControl+Alt+Shift+Escape'
 const SHORTCUT_TEXT = 'Ctrl+Alt+Mayús+Esc'
@@ -36,6 +37,9 @@ function createRemoteControl(d) {
   let probed = { at: 0, res: { ok: false, reason: 'sin comprobar' } }
   let bannerWin = null
   let bannerRect = null
+  // Aviso del escritorio con botón «Detener» (Linux): una vía de parada más que no depende de «siempre encima» ni de atajos globales
+  const makeNotice = d.stopNotice || (process.platform === 'linux' && env.HUMBLECHAT_RC_TEST !== 'record' ? () => new StopNotice({ env, onStop: () => host.stop('host') }) : null)
+  let notice = null
 
   // ───────────── Geometría ─────────────
   const displayFor = (sh) => {
@@ -110,10 +114,15 @@ function createRemoteControl(d) {
       if (bannerWin !== win || win.isDestroyed()) throw new Error('el aviso se cerró al abrirse')
       win.showInactive()
       bannerRect = win.getBounds()
+      if (makeNotice) { // un extra: si el escritorio no lo admite, no pasa nada
+        try { notice = makeNotice(); notice.show({ title: `${name} está controlando tu pantalla`, body: 'Para cortarlo ya, pulsa «Detener».' }).catch(() => {}) } catch { notice = null }
+      }
     },
     hide() {
       const w = bannerWin
       bannerWin = null; bannerRect = null
+      try { notice?.close() } catch {}
+      notice = null
       if (w && !w.isDestroyed()) { try { w.destroy() } catch {} }
     },
     alive() { return !!bannerWin && !bannerWin.isDestroyed() && bannerWin.isVisible() && !bannerWin.isMinimized() }

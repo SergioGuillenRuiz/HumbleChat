@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const { spawnSync } = require('child_process')
 const { createRemoteControl } = require('../src/main/rcmain')
 const P = require('../src/core/rcproto')
-const { startDaemon, startFakePortal } = require('./lib.portal')
+const { startDaemon, startFakePortal, startFakeNotifications } = require('./lib.portal')
 const { fakeElectron, fakeNode } = require('./lib.rcfake')
 
 const hasDaemon = process.platform === 'linux' && spawnSync('dbus-daemon', ['--version'], { stdio: 'ignore' }).status === 0
@@ -154,4 +154,26 @@ test('Diagnóstico: dice si se puede y, si no, por qué', real, async () => {
   await fresh({})
   assert.equal((await a.rc.diagnose()).ok, false)
   void P
+})
+
+test('el aviso del escritorio con «Detener»: se enseña al empezar, su botón corta la sesión y se retira al acabar', real, async () => {
+  const noti = await startFakeNotifications(address)
+  try {
+    await fresh({})
+    const a = app()
+    await a.h['rc:share'](true, null, 'monitor')
+    const p = a.req()
+    await until(() => a.log.dialogs.length === 1, 3000)
+    a.log.dialogs[0].resolve({ response: 0 })
+    await p
+    await until(() => a.reply('ok'), 6000, 'sesión')
+    await until(() => noti.notifies.length === 1, 4000, 'aviso del escritorio')
+    assert.match(noti.notifies[0][3], /Ana está controlando tu pantalla/)
+    assert.deepEqual(noti.notifies[0][5], ['stop', 'Detener'])
+    noti.action(noti.nextId, 'stop') // la persona pulsa «Detener» en la notificación
+    await until(() => a.rc.host.state === 'idle', 4000, 'corta')
+    assert.equal(a.reply('end').why, 'host')
+    await until(() => noti.closes.length === 1, 4000, 'se retira la notificación')
+    assert.equal(noti.closes[0], noti.nextId)
+  } finally { noti.stop() }
 })
