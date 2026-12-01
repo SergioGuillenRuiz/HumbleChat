@@ -33,6 +33,7 @@ export const state = {
   voice: null, // { ch, muted, deafened, sharing } mientras estás en una llamada
   watching: null, // id de quien estás viendo compartir pantalla
   streams: new Map(), // id -> MediaStream de pantalla
+  rcAvail: new Map(), // id de quien comparte -> true si anuncia que se le puede pedir el control de su pantalla (ver ui/control.js)
   cams: new Map(), // id -> MediaStream de cámara
   prefs: { input: store('input') || '', output: store('output') || '', camera: store('camera') || '', denoise: store('denoise') || 'standard', gate: store('gate') || { on: false, level: 0.05 }, ptt: store('ptt') || { on: false, key: null } },
   firstRun: 0,

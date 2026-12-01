@@ -7,6 +7,7 @@ import { openVolumeMenu } from './overlays.js'
 import { openProfile } from './popout.js'
 import { openToolsMenu } from './tools.js'
 import { toggleMusic, musicInfo } from './music.js'
+import { attachVideo, controlButton, hostStrip, guardWatching, controlling } from './control.js'
 
 let root
 let video = null
@@ -65,7 +66,7 @@ export function render() {
 
   let stage
   if (watched) {
-    if (!video) video = liveVideo('', (live) => { const w = root?.querySelector('.theater-wait'); if (w) w.classList.toggle('hidden', live) })
+    if (!video) { video = liveVideo('', (live) => { const w = root?.querySelector('.theater-wait'); if (w) w.classList.toggle('hidden', live) }); attachVideo(video) }
     const stream = state.streams.get(watched)
     if (video.srcObject !== stream) { video.live(false); video.srcObject = stream }
     const who = state.byId.get(watched)
@@ -74,10 +75,13 @@ export function render() {
     const hint = h('p', mine ? 'Preparando tu pantalla…' : 'Conectando con la pantalla compartida…')
     const wait = h('div.theater-wait' + (video.dataset.live === '1' ? '.hidden' : ''), h('div.spinner'), h('b', mine ? 'Tu pantalla' : `Pantalla de ${who?.name || ''}`), hint)
     if (!mine) setTimeout(() => { if (video.dataset.live !== '1') hint.textContent = 'Está tardando más de lo normal: se está probando otro camino de conexión. Si no aparece, pídele que deje de compartir y vuelva a empezar.' }, 12000)
+    guardWatching(watched)
+    const ctl = controlButton(watched)
     stage = h('div.stage.theater',
-      h('div.theater-video', video, wait,
+      h('div.theater-video' + (controlling(watched) ? '.rc-on' : ''), video, wait,
         h('div.theater-bar',
           h('span', watched === state.me.id ? 'Tu pantalla' : `Pantalla de ${who?.name || ''}`),
+          ctl,
           h('button.lb-btn', { onclick: () => video.requestFullscreen?.() }, 'Pantalla completa'),
           h('button.lb-btn', { onclick: () => voice.watch(null) }, 'Dejar de ver'))),
       h('div.strip', ...inside.map((m) => tile(m, true))))
@@ -94,6 +98,7 @@ export function render() {
         tip: state.showMembers ? 'Ocultar lista de miembros' : 'Mostrar lista de miembros', tipPos: 'bottom',
         onclick: () => bus.emit('toggleMembersClick')
       }, icon('people', 24)))),
+    hostStrip(),
     stage,
     h('div.vcontrols', joined ? controls() : inside.length ? h('button.btn.green.big', { onclick: () => voice.join(c.id) }, 'Unirse a la llamada') : null))
   applySpeaking()

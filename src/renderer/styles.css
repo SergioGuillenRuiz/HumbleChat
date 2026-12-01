@@ -787,3 +787,15 @@ textarea:disabled { cursor: not-allowed; opacity: .75; }
 .x-title .pend-x { margin-left: auto; position: static; }
 .x-name { margin: 4px 0; word-break: break-all; }
 .x-actions { display: flex; gap: 8px; margin-top: 8px; }
+
+/* ── Control remoto de pantalla ── */
+.theater-video.rc-on { outline: 3px solid #e5484d; outline-offset: -3px; }
+.theater-video.rc-on .theater-bar { opacity: 1; background: linear-gradient(rgba(150, 20, 25, .85), transparent); }
+.theater-video.rc-on video { cursor: crosshair; }
+.rc-release { background: #e5484d !important; color: #fff !important; }
+.rc-host { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #b3261e; color: #fff; }
+.rc-host b { flex: none; }
+.rc-host .muted { flex: 1; color: rgba(255, 255, 255, .8); font-size: 12px; }
+.rc-dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; flex: none; animation: rcpulse 1.2s ease-in-out infinite; }
+@keyframes rcpulse { 50% { opacity: .25 } }
+@media (prefers-reduced-motion: reduce) { .rc-dot { animation: none } }

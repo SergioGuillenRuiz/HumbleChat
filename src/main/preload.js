@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld('humble', {
   saveBlob: call('saveBlob'),
   listScreens: call('listScreens'),
   chooseScreen: call('chooseScreen'),
+  // Control remoto de pantalla: pedir (controlador) y parar. NO existe ningún canal para «conceder»: el permiso solo sale del diálogo nativo.
+  rcShare: call('rc:share'),
+  rcRequest: call('rc:request'),
+  rcInput: call('rc:input'),
+  rcStop: call('rc:stop'),
+  rcHostStop: call('rc:hostStop'),
   notify: call('notify'),
   diag: call('diag'),
   openExternal: call('openExternal'),

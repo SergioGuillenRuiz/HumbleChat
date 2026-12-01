@@ -551,6 +551,8 @@ class Link {
       this.remoteCam = typeof m.cam === 'string' ? m.cam : null
       this.remoteScr = typeof m.scr === 'string' ? m.scr : null
       this.remoteMode = typeof m.mode === 'string' && MODES[m.mode] ? m.mode : null // el modo de quien comparte decide el amortiguador de quien ve
+      const canRc = m.rc === true && !!this.remoteScr // quien comparte una pantalla entera que se puede manejar (control remoto: ui/control.js)
+      if (state.rcAvail.get(this.id) !== canRc) { state.rcAvail.set(this.id, canRc); bus.emit('streams') }
       if (!this.remoteCam && state.cams.delete(this.id)) bus.emit('streams')
       if (!this.remoteScr && this.id !== state.watching && state.streams.delete(this.id)) bus.emit('streams')
       const pending = this.unknown
@@ -624,7 +626,7 @@ class Link {
     bus.emit('streams')
   }
 
-  sendRoles() { this.send({ k: 's', cam: camStream?.id ?? null, scr: screen?.id ?? null, mode: screen ? screenPreset.id : null }) }
+  sendRoles() { this.send({ k: 's', cam: camStream?.id ?? null, scr: screen?.id ?? null, mode: screen ? screenPreset.id : null, rc: !!(screen && shareRc) }) }
 
   syncCamera() {
     if (camStream && !this.camSender) {
@@ -1002,6 +1004,8 @@ function rebuild(id, notify) {
 }
 
 // ───────────── Pantalla compartida ─────────────
+let shareRc = false // ¿lo que comparto se puede ceder para que otro lo maneje? (la respuesta la da el proceso principal)
+
 async function startShare() {
   if (!state.voice || screen) return
   try {
@@ -1015,6 +1019,8 @@ async function startShare() {
       audio: choice.audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: true } : false
     })
     if (choice.audio && !screen.getAudioTracks().length) toast('No se pudo capturar el audio del sistema; se comparte solo la imagen.', 'warn')
+    shareRc = false
+    try { shareRc = !!(choice.id && (await window.humble.rcShare(true, choice.id))?.rc) } catch {} // ¿se puede ceder el control de esta pantalla?
   } catch (e) {
     screen = null
     console.warn('compartir pantalla:', e?.name, e?.message)
@@ -1036,6 +1042,8 @@ function stopShare(update = true) {
   if (!screen) return
   screen.getTracks().forEach((t) => t.stop())
   screen = null
+  shareRc = false
+  window.humble.rcShare(false).catch(() => {}) // deja de compartir: si alguien la estaba manejando, se corta
   state.streams.delete(state.me.id)
   if (state.watching === state.me.id) state.watching = null
   for (const l of links.values()) { l.syncScreen(); l.sendRoles() }

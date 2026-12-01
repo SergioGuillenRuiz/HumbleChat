@@ -19,6 +19,7 @@ const { RoomHub } = require('./roomhub')
 const { createStorage } = require('./storage')
 const { osIdleSeconds } = require('./idle')
 const { createMusicPlayer } = require('./musicplayer')
+const { createRemoteControl } = require('./rcmain')
 const { trayHostAvailable, createTray } = require('./tray')
 const ptt = require('./ptt')
 const { loadNetwork } = require('../core/network')
@@ -66,6 +67,8 @@ process.on('unhandledRejection', (e) => console.error('[humblechat] unhandledRej
 let win = null
 let node = null
 let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada)
+let rc = null // control remoto de pantalla (ver rcmain.js)
+const screenMeta = new Map() // id de fuente de pantalla -> { displayId } (para saber qué monitor se comparte)
 const RELEASES_URL = (() => { // página de descargas del proyecto, para el aviso de invitar a un amigo
   const m = /github\.com[/:]([^/]+\/[^/.]+)/.exec(require('../../package.json').repository?.url || '')
   return m ? `https://github.com/${m[1]}/releases/latest` : null
@@ -206,6 +209,9 @@ function createRoomNode(room) {
   n.on('members', (members) => active() && send('members', { members }))
   n.on('status', (status) => active() && send('status', { status }))
   n.on('signal', (from, data) => active() && send('signal', { from, data }))
+  // Control remoto de pantalla: llega por la conexión directa con la clave de quien lo manda (no se fía de nada del mensaje)
+  n.on('rc', (from, d) => rc?.onNodeMessage(n, room, from, d))
+  n.on('peer-left', (id) => rc?.peerGone(room, id))
   // Votaciones: la llave de la sala cambia por épocas (al echar a alguien o renovarla); se guarda aquí para el próximo arranque
   n.on('rekey', ({ key, oldKeys, epoch }) => {
     rooms.setKey(room.id, { key, oldKeys, epoch })
@@ -333,7 +339,8 @@ function createWindow(page = 'index') {
       if (input.control && input.key.toLowerCase() === 'r') wc.reload()
     })
   }
-  wc.on('did-start-loading', () => { rendererReady = false; music?.close() }) // al recargar la interfaz se acaba la llamada, y con ella la música
+  wc.on('did-start-loading', () => { rendererReady = false; music?.close(); rc?.stopAll('call') }) // al recargar la interfaz se acaba la llamada, y con ella la música y el control remoto
+  wc.on('render-process-gone', () => rc?.stopAll('call'))
   win.on('closed', () => music?.close()) // sin esto, la ventana oculta del reproductor impediría que la aplicación se cierre
   win.loadURL(`humble://app/${page}.html?platform=${process.platform}`)
 }
@@ -407,6 +414,16 @@ function setupIpc() {
   }
   const handle = (name, fn) => ipcMain.handle(name, guard(fn))
 
+  // Control remoto de pantalla (rcmain.js). Sus canales solo los atiende la ventana principal, nunca otra página.
+  rc = createRemoteControl({
+    electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
+    screenInfo: (id) => screenMeta.get(id), log: (m) => console.log('[humblechat]', m)
+  })
+  rc.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
+    return fn(e, ...args)
+  }))
+
   handle('init', () => {
     rendererReady = true
     return {
@@ -453,7 +470,7 @@ function setupIpc() {
   handle('typing', (_e, ch) => node.typing(ch))
   handle('remove', (_e, id) => node.remove(id))
   handle('setName', (_e, name) => inAllRooms((n) => n.setName(name)))
-  handle('setVoice', (_e, v) => { if (!v) music?.close(); return node.setVoice(v) }) // colgar apaga la música
+  handle('setVoice', (_e, v) => { if (!v) { music?.close(); rc?.stopAll('call') } return node.setVoice(v) }) // colgar apaga la música y corta el control remoto
   // «Escuchar juntos»: el reproductor de YouTube vive en su propia ventana (ver musicplayer.js)
   handle('music:meta', (_e, id) => music.meta(id))
   handle('music:thumb', (_e, id) => music.thumb(id))
@@ -496,6 +513,7 @@ function setupIpc() {
   })
   handle('listScreens', async () => {
     const sources = await getSources({ types: ['screen', 'window'], thumbnailSize: { width: 400, height: 225 }, fetchWindowIcons: false })
+    for (const s of sources) if (s.id.startsWith('screen:')) screenMeta.set(s.id, { displayId: s.display_id || '' })
     return sources.map((s) => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL(), screen: s.id.startsWith('screen:') }))
   })
   handle('chooseScreen', (_e, id, audio) => { pendingScreenId = typeof id === 'string' ? id : null; pendingAudio = !!audio })
@@ -727,6 +745,7 @@ app.on('second-instance', showWindow)
 app.on('activate', showWindow)
 
 app.on('before-quit', (e) => {
+  rc?.shutdown() // si alguien estaba manejando la pantalla, se suelta todo antes de salir
   if (quitting || !hub?.all().length) return
   e.preventDefault()
   quitting = true
@@ -737,6 +756,7 @@ app.on('before-quit', (e) => {
   setTimeout(done, 2500).unref?.() // no te quedes colgado si la red no responde
 })
 
+app.on('will-quit', () => { try { require('electron').globalShortcut.unregisterAll() } catch {} })
 app.on('window-all-closed', () => app.quit())
 
 app.whenReady().then(async () => {

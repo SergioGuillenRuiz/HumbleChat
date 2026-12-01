@@ -1329,6 +1329,250 @@ async function tunel() {
   }
 }
 
+
+/**
+ * Control remoto de pantalla con Electron REAL: Beto comparte la pantalla entera y Ana le pide manejarla. El diálogo de permiso es el
+ * NATIVO del sistema (aquí se sustituye `dialog.showMessageBox` desde el proceso principal, sin ninguna puerta trasera en la
+ * aplicación: la interfaz no puede contestarlo). Primero con el inyector «grabador» (apunta lo que se le pide) y al final, en Linux,
+ * con el inyector REAL de X11 y comprobando dónde queda el puntero de verdad.
+ */
+async function control() {
+  const SHORTCUT = 'CommandOrControl+Alt+Shift+Escape'
+  const net = await startNet()
+  const apps = []
+  const nativeDialog = (p) => p.app.evaluate(({ dialog }) => {
+    globalThis.__dlg = []
+    dialog.showMessageBox = (...args) => {
+      const opts = args[args.length - 1]
+      return new Promise((resolve) => { globalThis.__dlg.push({ opts: { ...opts, signal: undefined }, resolve }); opts.signal?.addEventListener('abort', () => resolve({ response: 1 })) })
+    }
+  })
+  const dialogs = (p) => p.app.evaluate(() => globalThis.__dlg.map((d) => d.opts))
+  const answer = (p, i, response) => p.app.evaluate((_e, a) => globalThis.__dlg[a.i].resolve({ response: a.response }), { i, response })
+  const recorded = (p) => p.app.evaluate(() => globalThis.__hcRc || [])
+  const banners = (p) => p.app.windows().filter((w) => /rcbanner\.html/.test(w.url()))
+  const shortcutOn = (p) => p.app.evaluate(({ globalShortcut }, k) => globalShortcut.isRegistered(k), SHORTCUT)
+  const toasts = (p) => p.page.locator('.toast').allTextContents()
+  const diaCompartir = async (p) => {
+    if (!(await p.page.locator('.seg-item').count())) await p.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
+    await p.page.waitForSelector('.seg-item', { timeout: 90000 })
+  }
+  try {
+    console.log('Control remoto de pantalla (permiso, aviso, atajo de emergencia y entrada)')
+    for (const [name, env] of [['Ana', {}], ['Beto', { HUMBLECHAT_RC_TEST: 'record' }]]) apps.push(await launch(net, name, { env }))
+    const [ana, beto] = apps
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'Ana y Beto se ven')
+    await nativeDialog(beto)
+    await everyone([ana, beto], (p) => p.page.locator('.vch .ch', { hasText: 'General' }).click())
+
+    // ── Sin compartir pantalla no hay forma de pedir control ──
+    await waitFor(async () => (await count(ana, '.tile-watch')) === 0, 5000, 'nada que ver todavía')
+    if (await count(ana, '.rc-ask')) throw new Error('sin pantalla compartida no debe haber botón de control')
+
+    // ── Beto comparte la pantalla ENTERA ──
+    await diaCompartir(beto)
+    await beto.page.locator('.seg-item', { hasText: 'Fluida' }).click()
+    await beto.page.locator('.src-card').first().click()
+    await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana ve el botón de ver')
+    await ana.page.locator('.tile-watch').click()
+    await waitFor(() => ana.page.evaluate(() => { const v = document.querySelector('.theater video'); return !!v && v.videoWidth > 0 }), 30000, 'Ana recibe la pantalla')
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 15000, 'aparece «Pedir control»')
+    ok('con una pantalla entera compartida, quien la ve tiene el botón «Pedir control»')
+
+    // ── Rechazar: sin aviso, sin atajo, sin entrada ──
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await dialogs(beto)).length === 1, 15000, 'diálogo nativo en Beto')
+    let d = (await dialogs(beto))[0]
+    if (d.type !== 'warning' || d.defaultId !== 1 || d.cancelId !== 1 || d.buttons[0] !== 'Permitir esta vez') throw new Error('el diálogo debe rechazar por defecto: ' + JSON.stringify(d))
+    if (!/Ana/.test(d.message) || !/TODA tu pantalla/.test(d.detail) || !/30 minutos/.test(d.detail)) throw new Error('el diálogo debe decir quién pide y qué implica:\n' + d.message + '\n' + d.detail)
+    if (banners(beto).length || await shortcutOn(beto)) throw new Error('mientras se pregunta no hay aviso ni atajo')
+    ok('Beto ve un diálogo NATIVO que dice quién pide y qué implica, con «Rechazar» como opción por defecto')
+    await answer(beto, 0, 1)
+    await waitFor(async () => (await toasts(ana)).some((t) => /rechazado el control/.test(t)), 10000, 'Ana se entera del rechazo')
+    const inicio = await recorded(beto)
+    if (inicio.length) throw new Error('rechazado: no debe haber inyector: ' + JSON.stringify(inicio))
+    ok('al rechazar no se abre el inyector, no hay aviso, ni atajo, y Ana lo sabe')
+
+    // ── Aceptar ──
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await dialogs(beto)).length === 2, 15000, 'segundo diálogo')
+    await answer(beto, 1, 0)
+    await waitFor(async () => (await count(ana, '.rc-release')) === 1, 15000, 'Ana controla')
+    await waitFor(async () => banners(beto).length === 1, 10000, 'aviso en Beto')
+    if (!(await shortcutOn(beto))) throw new Error('el atajo de emergencia debe estar activo durante el control')
+    await waitFor(async () => (await count(beto, '.rc-host')) === 1, 10000, 'franja en la interfaz de Beto')
+    const banner = banners(beto)[0]
+    await waitFor(async () => /Ana está controlando tu pantalla/.test(await banner.locator('#txt').textContent()), 10000, 'texto del aviso')
+    if (await banner.evaluate(() => typeof window.humble)  !== 'undefined') throw new Error('el aviso no debe tener acceso al puente de la aplicación')
+    ok('al aceptar: aviso rojo permanente, atajo de emergencia y franja en la interfaz; Ana ve «Soltar control»')
+
+    // ── La entrada llega, con las coordenadas bien traducidas ──
+    const box = await ana.page.evaluate(() => { const v = document.querySelector('.theater video'); const r = v.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, vw: v.videoWidth, vh: v.videoHeight } })
+    const k = Math.min(box.w / box.vw, box.h / box.vh); const cw = box.vw * k; const ch = box.vh * k
+    const px = box.x + (box.w - cw) / 2 + cw * 0.25; const py = box.y + (box.h - ch) / 2 + ch * 0.75
+    await ana.page.mouse.move(px, py)
+    await ana.page.mouse.down(); await ana.page.mouse.up()
+    await ana.page.keyboard.press('KeyH')
+    await ana.page.mouse.wheel(0, 200)
+    await waitFor(async () => { const r = await recorded(beto); return r.some((e) => e[0] === 'key' && e[1] === 35 && e[2] === false) && r.some((e) => e[0] === 'wheel') }, 10000, 'tecla H y rueda aplicadas')
+    const rec = await recorded(beto)
+    const moves = rec.filter((e) => e[0] === 'move')
+    const dw = await beto.app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds)
+    const want = [Math.round(dw.width * 0.25), Math.round(dw.height * 0.75)]
+    if (!moves.length || Math.abs(moves.at(-1)[1] - want[0]) > 3 || Math.abs(moves.at(-1)[2] - want[1]) > 3) throw new Error(`el puntero debería estar en ${want} y se pidió ${JSON.stringify(moves.at(-1))}`)
+    if (!rec.some((e) => e[0] === 'btn' && e[1] === 0 && e[2] === true) || !rec.some((e) => e[0] === 'btn' && e[1] === 0 && e[2] === false)) throw new Error('falta el clic')
+    if (!rec.some((e) => e[0] === 'wheel' && e[2] === 2)) throw new Error('falta la rueda: ' + JSON.stringify(rec.filter((e) => e[0] === 'wheel')))
+    if (!rec.some((e) => e[0] === 'key' && e[1] === 35 && e[2] === true)) throw new Error('falta la pulsación de H')
+    ok('el ratón, el clic, la rueda y el teclado de Ana llegan al equipo de Beto con las coordenadas correctas')
+
+    // El teclado de Ana es del otro equipo mientras controla: escribir no toca su propio chat
+    await ana.page.keyboard.press('KeyZ')
+    if ((await ana.page.locator('.composer textarea').inputValue().catch(() => '')).includes('z')) throw new Error('el teclado debe ir al otro equipo, no a la interfaz local')
+
+    // ── Atajo de salida del controlador: suelta todo ──
+    await ana.page.keyboard.down('ShiftLeft')
+    await waitFor(async () => (await recorded(beto)).some((e) => e[0] === 'key' && e[1] === 42 && e[2] === true), 10000, 'Mayús pulsada en el otro equipo')
+    await ana.page.keyboard.press('Control+Alt+Shift+Escape')
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0 && (await count(beto, '.rc-host')) === 0 && banners(beto).length === 0, 15000, 'todo se recoge')
+    const fin = await recorded(beto)
+    if (!fin.some((e) => e[0] === 'key' && e[1] === 42 && e[2] === false)) throw new Error('al soltar el control, la tecla pulsada debe soltarse: ' + JSON.stringify(fin.slice(-6)))
+    if (fin.at(-1)[0] !== 'close') throw new Error('el inyector debe cerrarse')
+    if (await shortcutOn(beto)) throw new Error('el atajo debe liberarse')
+    ok('Ctrl+Alt+Mayús+Esc del controlador lo suelta todo: teclas pulsadas liberadas, aviso fuera, atajo liberado, inyector cerrado')
+    await ana.page.keyboard.up('ShiftLeft').catch(() => {})
+
+    // ── El permiso era de UNA vez: pedir de nuevo vuelve a preguntar ──
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await dialogs(beto)).length === 3, 15000, 'tercer diálogo')
+    await answer(beto, 2, 0)
+    await waitFor(async () => banners(beto).length === 1, 15000, 'segunda sesión')
+    ok('el permiso no se recuerda: cada sesión pregunta de nuevo')
+
+    // ── Parada de emergencia del anfitrión: botón «Detener» del aviso ──
+    await banners(beto)[0].locator('#stop').click()
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0 && banners(beto).length === 0, 15000, 'Beto corta con el aviso')
+    await waitFor(async () => (await toasts(ana)).some((t) => /cortado el control/.test(t)), 10000, 'Ana se entera')
+    ok('el botón «Detener» del aviso corta el control al instante y se lo dice al controlador')
+
+    // ── Dejar de compartir también corta ──
+    // (el anfitrión atiende como mucho 3 peticiones por persona y minuto: se espera a que pase la ventana)
+    await sleep(62000)
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await dialogs(beto)).length === 4, 15000, 'cuarto diálogo')
+    await answer(beto, 3, 0)
+    await waitFor(async () => banners(beto).length === 1 && (await shortcutOn(beto)), 15000, 'tercera sesión')
+    // Dejar de compartir también corta (el atajo global real se prueba con X11 de verdad en controlReal)
+    await beto.page.locator('.round.on').click()
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0 && banners(beto).length === 0, 15000, 'dejar de compartir corta el control')
+    await waitFor(async () => (await toasts(ana)).some((t) => /dejado de compartir/.test(t)), 10000, 'Ana se entera')
+    if (await shortcutOn(beto)) throw new Error('el atajo debe liberarse')
+    ok('si Beto deja de compartir la pantalla, el control se corta y todo se recoge')
+
+    // ── Una ventana (no pantalla entera) no se puede ceder ──
+    // (en Xvfb no hay ventanas listables; la regla está en las pruebas del nodo: rc:share con «window:…» devuelve rc:false)
+
+    // ── Bloquear a una persona ──
+    await diaCompartir(beto)
+    await beto.page.locator('.seg-item', { hasText: 'Fluida' }).click()
+    await beto.page.locator('.src-card').first().click()
+    await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana vuelve a ver el botón')
+    await ana.page.locator('.tile-watch').click()
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 20000, 'botón otra vez')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await dialogs(beto)).length === 5, 15000, 'quinto diálogo')
+    await answer(beto, 4, 2) // Rechazar y bloquear
+    await waitFor(async () => (await toasts(ana)).some((t) => /no admite peticiones/.test(t)), 10000, 'bloqueado')
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'botón otra vez')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await sleep(1500)
+    if ((await dialogs(beto)).length !== 5) throw new Error('una persona bloqueada no debe volver a abrir diálogos')
+    ok('«Rechazar y bloquear»: esa persona no vuelve a abrir diálogos')
+
+    // ── Los canales: solo la ventana principal puede usarlos; la interfaz no tiene forma de CONCEDER ──
+    const api = await beto.page.evaluate(() => Object.keys(window.humble).filter((n) => /^rc/i.test(n)).sort())
+    if (api.join(',') !== 'rcHostStop,rcInput,rcRequest,rcShare,rcStop') throw new Error('la interfaz no debe tener ningún canal para conceder el control: ' + api)
+    ok('la interfaz solo puede pedir, parar o informar de lo que comparte: no existe ningún canal para conceder')
+  } catch (e) {
+    await capturarFallo('e2e2-control')
+    throw e
+  } finally {
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+  if (process.platform === 'linux') await controlReal()
+}
+
+/** El inyector REAL de X11 en una pantalla virtual: el puntero del sistema acaba donde lo manda Ana, y se suelta todo al terminar. */
+async function controlReal() {
+  const net = await startNet()
+  const apps = []
+  try {
+    console.log('Control remoto con el inyector real de X11')
+    for (const name of ['Ana', 'Beto']) apps.push(await launch(net, name))
+    const [ana, beto] = apps
+    await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'Ana y Beto se ven')
+    await beto.app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }) }) // «Permitir esta vez»
+    await everyone([ana, beto], (p) => p.page.locator('.vch .ch', { hasText: 'General' }).click())
+    if (!(await beto.page.locator('.seg-item').count())) await beto.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
+    await beto.page.waitForSelector('.seg-item', { timeout: 90000 })
+    await beto.page.locator('.seg-item', { hasText: 'Fluida' }).click()
+    await beto.page.locator('.src-card').first().click()
+    await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana ve el botón de ver')
+    await ana.page.locator('.tile-watch').click()
+    await waitFor(() => ana.page.evaluate(() => { const v = document.querySelector('.theater video'); return !!v && v.videoWidth > 0 }), 30000, 'Ana recibe la pantalla')
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 15000, 'botón de control')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await count(ana, '.rc-release')) === 1, 20000, 'Ana controla con el inyector real')
+    const box = await ana.page.evaluate(() => { const v = document.querySelector('.theater video'); const r = v.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, vw: v.videoWidth, vh: v.videoHeight } })
+    const k = Math.min(box.w / box.vw, box.h / box.vh); const cw = box.vw * k; const ch = box.vh * k
+    const dw = await beto.app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds)
+    for (const [fx, fy] of [[0.3, 0.6], [0.8, 0.4]]) {
+      await ana.page.mouse.move(box.x + (box.w - cw) / 2 + cw * fx, box.y + (box.h - ch) / 2 + ch * fy)
+      const want = [Math.round(fx * (dw.width - 1)), Math.round(fy * (dw.height - 1))]
+      await waitFor(async () => { const c = await beto.app.evaluate(({ screen }) => screen.getCursorScreenPoint()); return Math.abs(c.x - want[0]) <= 3 && Math.abs(c.y - want[1]) <= 3 }, 8000, `el puntero real en ${want}`)
+    }
+    ok('con el inyector real de X11, el puntero del sistema de Beto acaba exactamente donde lo mueve Ana')
+
+    // El atajo de emergencia REAL: alguien pulsa Ctrl+Alt+Mayús+Esc en el teclado de Beto (aquí, otro cliente X11 que lo simula)
+    const { X11Injector } = require('../src/main/inject/x11')
+    const teclado = new X11Injector()
+    await teclado.init()
+    const P = require('../src/core/rcproto')
+    const chord = ['ControlLeft', 'AltLeft', 'ShiftLeft', 'Escape']
+    for (const c of chord) teclado.key(P.KEYS[c], true)
+    for (const c of [...chord].reverse()) teclado.key(P.KEYS[c], false)
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0 && (await count(beto, '.rc-host')) === 0, 15000, 'el atajo corta el control')
+    await waitFor(async () => (await ana.page.locator('.toast').allTextContents()).some((t) => /cortado el control/.test(t)), 10000, 'Ana se entera')
+    teclado.close()
+    ok('el atajo de emergencia REAL (Ctrl+Alt+Mayús+Esc pulsado en el teclado del anfitrión) corta el control al instante')
+
+    // Y otra vez, ahora soltando desde el lado del controlador
+    await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
+    await ana.page.locator('.theater-video').hover()
+    await ana.page.locator('.rc-ask').click()
+    await waitFor(async () => (await count(ana, '.rc-release')) === 1, 20000, 'segunda sesión real')
+    await ana.page.keyboard.press('Control+Alt+Shift+Escape')
+    await waitFor(async () => (await count(ana, '.rc-release')) === 0, 15000, 'suelta')
+    ok('y al soltar desde el lado del controlador, el control termina limpiamente')
+  } catch (e) {
+    await capturarFallo('e2e2-control-real')
+    throw e
+  } finally {
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 ;(async () => {
   if (!only || only === 'contenido') await content()
   if (!only || only === 'sistema') await sistema()
@@ -1339,6 +1583,7 @@ async function tunel() {
   if (!only || only === 'envio') await envio()
   if (!only || only === 'copia') await copia()
   if (!only || only === 'calidad') await calidad()
+  if (!only || only === 'control') await control()
   if (!only || only === 'exportar') await exportar()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
