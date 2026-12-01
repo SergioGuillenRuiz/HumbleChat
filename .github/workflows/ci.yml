@@ -120,6 +120,16 @@ jobs:
         env:
           HC_EXE: ${{ github.workspace }}/dist/linux-unpacked/humblechat
         run: xvfb-run -a -s "-screen 0 1920x1080x24" npm run test:smoke
+      - name: Dependencias nativas del control remoto dentro del paquete (Windows)
+        if: runner.os == 'Windows'
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+        run: '& "${{ github.workspace }}\dist\win-unpacked\humblechat.exe" scripts/check-packed.js'
+      - name: Dependencias nativas del control remoto dentro del paquete (Linux)
+        if: runner.os == 'Linux'
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+        run: ./dist/linux-unpacked/humblechat scripts/check-packed.js
       - name: Bloqueo por versión en la app empaquetada (Windows)
         if: runner.os == 'Windows'
         env:
