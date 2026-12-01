@@ -40,21 +40,29 @@ const log = (...a) => console.log(...a)
     log('sesión concedida:', JSON.stringify(out.steps.sesion))
     const g = inj.geometry()
 
-    // 1) Movimiento: al centro del monitor y a ±120 px; se comprueba lo que ve la ventana
+    // 1) Movimiento: al centro del monitor y a varios desplazamientos; se comprueba lo que ve la ventana.
+    //    Cada medida va precedida de un movimiento aparte (para que siempre haya un evento nuevo) y se repite si algo la estropea
+    //    (por ejemplo, la mano de la persona rozando el ratón de verdad).
+    try { spawn('notify-send', ['HumbleChat · prueba del control remoto', 'No toques el ratón ni el teclado durante unos 20 segundos.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
     inj.moveTo(g.w / 2, g.h / 2)
     const enter = await until(() => events.find((e) => e.e === 'enter' || e.e === 'motion'), 5000, 'el puntero entra en la ventana').catch((e) => { out.steps.entrada = { ok: false, motivo: e.message }; return null })
     if (!enter) throw new Error('el puntero no llegó a la ventana de observación: no se sigue (sin clics ni teclas)')
-    await sleep(300)
-    const pts = []
-    for (const [dx, dy] of [[0, 0], [100, 0], [100, 60], [-100, -60], [0, 0]]) {
+    await sleep(600)
+    const measure = async (dx, dy) => {
+      inj.moveTo(g.w / 2 + dx + 40, g.h / 2 + dy + 40); await sleep(150)
       const tm = Date.now()
-      inj.moveTo(g.w / 2 + dx, g.h / 2 + dy)
-      await sleep(350)
-      const m = [...since(tm, 'motion'), ...since(tm, 'enter')].pop()
-      pts.push({ dx, dy, visto: m ? { x: Math.round(m.x), y: Math.round(m.y) } : null })
+      inj.moveTo(g.w / 2 + dx, g.h / 2 + dy); await sleep(400)
+      const m = since(tm, 'motion').pop()
+      return m ? { x: Math.round(m.x), y: Math.round(m.y) } : null
     }
-    const base = pts[0].visto
-    out.steps.movimiento = { puntos: pts, ok: !!base && pts.every((p) => p.visto && Math.abs((p.visto.x - base.x) - p.dx) <= 2 && Math.abs((p.visto.y - base.y) - p.dy) <= 2) }
+    const base = await measure(0, 0)
+    const pts = []
+    for (const [dx, dy] of [[100, 0], [100, 60], [-100, -60], [200, 100], [0, 0]]) {
+      let visto = null; let bien = false; let intentos = 0
+      while (intentos < 3 && !bien) { intentos++; visto = await measure(dx, dy); bien = !!base && !!visto && Math.abs(visto.x - base.x - dx) <= 2 && Math.abs(visto.y - base.y - dy) <= 2 }
+      pts.push({ dx, dy, visto, ok: bien, intentos })
+    }
+    out.steps.movimiento = { base, puntos: pts, ok: !!base && pts.every((p) => p.ok) }
     log('movimiento:', JSON.stringify(out.steps.movimiento))
     if (!out.steps.movimiento.ok) throw new Error('el movimiento no coincide: no se sigue')
 
