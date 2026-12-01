@@ -20,7 +20,7 @@ const LIMITS = Object.freeze({
   DEAD_MS: 4000, // sin NADA válido del controlador durante este tiempo, se corta (interruptor de hombre muerto)
   HB_MS: 1000, // latido en ambos sentidos
   START_MS: 10000, // tope para que el aviso, el atajo y el inyector queden listos
-  CLIENT_ASK_MS: 45000, // lo que espera el controlador la respuesta
+  CLIENT_ASK_MS: 75000, // lo que espera el controlador la respuesta: el diálogo de la persona (30 s) y, en Wayland, además el del sistema (otros 30 s)
   CLIENT_DEAD_MS: 6000, // el controlador da por perdido al anfitrión si calla tanto
   MAX_MS: 30 * 60 * 1000, // cada permiso dura como mucho 30 min: para seguir hay que volver a pedirlo y volver a aceptar
   HOLD_MS: 20000, // una tecla o botón no puede quedar pulsado más tiempo del que dura un arrastre razonable

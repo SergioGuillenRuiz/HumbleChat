@@ -62,7 +62,7 @@ test('«no» del anfitrión termina la petición con su motivo', () => {
 test('sin respuesta en el plazo, la petición caduca', () => {
   const r = clientRig()
   r.c.request(H, r.ctx)
-  r.t += 44_000; r.c.tick(); assert.equal(r.c.state, 'asking')
+  r.t += 74_000; r.c.tick(); assert.equal(r.c.state, 'asking', 'espera lo que pueden tardar los dos diálogos del anfitrión (el suyo y, en Wayland, el del sistema)')
   r.t += 2_000; r.c.tick(); assert.equal(r.c.state, 'idle'); assert.equal(r.states.at(-1).why, 'timeout')
 })
 
