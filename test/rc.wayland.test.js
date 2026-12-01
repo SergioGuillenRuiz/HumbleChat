@@ -21,43 +21,48 @@ test.after(() => { portal?.stop(); daemon?.kill() })
 const fresh = async (behavior) => { portal?.stop(); await sleep(60); portal = await startFakePortal(address, behavior); return portal }
 
 /** Un anfitrión en «Wayland»: el portal falso, Electron de mentira, un nodo de mentira y una captura que dio el portal de captura. */
-function app({ pick = 'screen:0:0', electron: eo, limits } = {}) {
+const FULL = { w: 1920, h: 1080 } // lo que llega de la pista de vídeo cuando se comparte el monitor entero
+function app({ electron: eo, limits } = {}) {
   const { electron, log } = fakeElectron(eo)
   const ui = []
   const node = fakeNode(PEER)
   const room = { id: 'sala-1', name: 'Sala de Beto' }
   const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: address, ...(limits ? { HUMBLECHAT_RC_LIMITS: JSON.stringify(limits) } : {}) }
-  const rc = createRemoteControl({ electron, send: (t, x) => ui.push([t, x]), getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => null, waylandPick: () => pick, env, log: () => {} })
+  const rc = createRemoteControl({ electron, send: (t, x) => ui.push([t, x]), getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => null, env, log: () => {} })
   const h = {}
   rc.register((n, fn) => { h[n] = (...a) => fn({}, ...a) })
   const req = (rid = 'b'.repeat(16)) => rc.onNodeMessage(node, room, PEER, { k: 'req', rid })
   return { rc, node, log, ui, h, req, last: () => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === 'host')?.[1], reply: (k) => [...node.sent].reverse().find((m) => m.k === k) }
 }
 
-test('solo se cede una pantalla ENTERA y un único monitor; la razón se dice', real, async () => {
+test('solo se cede una pantalla ENTERA (por el TAMAÑO de lo compartido, no por lo que diga Chromium) y un único monitor', real, async () => {
   await fresh({})
   let a = app()
-  assert.deepEqual(await a.h['rc:share'](true, null, 'monitor'), { rc: true })
-  assert.deepEqual(await a.h['rc:share'](true, null, null), { rc: true }, 'si la captura no dice qué es, vale lo que dijo el portal de captura')
-  a = app({ pick: 'window:12:0' })
-  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /pantalla entera/)
-  a = app({ pick: null })
-  assert.equal((await a.h['rc:share'](true, null, 'monitor')).rc, false)
-  a = app()
-  assert.match((await a.h['rc:share'](true, null, 'window')).reason, /pantalla entera/)
-  assert.match((await a.h['rc:share'](true, null, 'browser')).reason, /pantalla entera/)
+  assert.deepEqual(await a.h['rc:share'](true, null, FULL), { rc: true }, 'el monitor entero (lo medido en un GNOME real: 1920x1080)')
+  assert.deepEqual(await a.h['rc:share'](true, null, { w: 1921, h: 1079 }), { rc: true }, 'con 2 px de margen')
+  // Chromium da «window:…» y displaySurface «window» a TODA captura del portal: ya no se mira (se probó en un GNOME real)
+  assert.match((await a.h['rc:share'](true, 'window:1:0:s', { w: 800, h: 600 })).reason, /pantalla entera/, 'una ventana de otro tamaño no vale')
+  assert.match((await a.h['rc:share'](true, null, { w: 1920, h: 1000 })).reason, /pantalla entera/, 'una ventana maximizada con barra de título tampoco')
+  assert.match((await a.h['rc:share'](true, null, null)).reason, /pantalla entera/, 'sin saber el tamaño, no')
+  assert.match((await a.h['rc:share'](true, null, { w: NaN, h: 1080 })).reason, /pantalla entera/)
+  // con escala 1,5 vale el tamaño lógico (1920x1080) o el físico (2880x1620)
+  const scaled = { displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5, rotation: 0 }] }
+  a = app({ electron: scaled })
+  assert.deepEqual(await a.h['rc:share'](true, null, { w: 2880, h: 1620 }), { rc: true })
+  assert.deepEqual(await a.h['rc:share'](true, null, { w: 1920, h: 1080 }), { rc: true })
+  assert.equal((await a.h['rc:share'](true, null, { w: 2000, h: 1100 })).rc, false)
   a = app({ electron: { displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, rotation: 0 }, { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, rotation: 0 }] } })
-  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /varios monitores/)
+  assert.match((await a.h['rc:share'](true, null, FULL)).reason, /varios monitores/)
   assert.deepEqual(await a.h['rc:share'](false), { rc: false })
   await fresh({ noRemoteDesktop: true })
   a = app()
-  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /RemoteDesktop|wlroots/)
+  assert.match((await a.h['rc:share'](true, null, FULL)).reason, /RemoteDesktop|wlroots/)
 })
 
 test('de punta a punta en Wayland: diálogo propio, diálogo del portal, aviso, entrada con las medidas del portal y cierre de la sesión', real, async () => {
   const f = await fresh({ delay: 120, size: [1920, 1080], streamId: 31 })
   const a = app({ electron: { shortcut: false } }) // y un escritorio que no deja atajos globales
-  await a.h['rc:share'](true, null, 'monitor')
+  await a.h['rc:share'](true, null, FULL)
   const p = a.req()
   await until(() => a.log.dialogs.length === 1, 3000, 'diálogo nativo')
   const dlg = a.log.dialogs[0].opts
@@ -87,7 +92,7 @@ test('de punta a punta en Wayland: diálogo propio, diálogo del portal, aviso, 
 test('si el monitor que cede el portal no es el que se comparte (otras medidas), no se empieza', real, async () => {
   const f = await fresh({ size: [1280, 720] })
   const a = app()
-  await a.h['rc:share'](true, null, 'monitor')
+  await a.h['rc:share'](true, null, FULL)
   const p = a.req()
   await until(() => a.log.dialogs.length === 1, 3000)
   a.log.dialogs[0].resolve({ response: 0 })
@@ -101,7 +106,7 @@ test('si el monitor que cede el portal no es el que se comparte (otras medidas),
 test('si la persona rechaza el permiso del portal: «denied» para el controlador, sin aviso', real, async () => {
   await fresh({ decide: 'deny' })
   const a = app()
-  await a.h['rc:share'](true, null, 'monitor')
+  await a.h['rc:share'](true, null, FULL)
   const p = a.req()
   await until(() => a.log.dialogs.length === 1, 3000)
   a.log.dialogs[0].resolve({ response: 0 })
@@ -113,7 +118,7 @@ test('si la persona rechaza el permiso del portal: «denied» para el controlado
 test('si cierran la sesión desde el indicador del sistema, el control se corta', real, async () => {
   const f = await fresh({})
   const a = app()
-  await a.h['rc:share'](true, null, 'monitor')
+  await a.h['rc:share'](true, null, FULL)
   const p = a.req()
   await until(() => a.log.dialogs.length === 1, 3000)
   a.log.dialogs[0].resolve({ response: 0 })
@@ -161,7 +166,7 @@ test('el aviso del escritorio con «Detener»: se enseña al empezar, su botón 
   try {
     await fresh({})
     const a = app()
-    await a.h['rc:share'](true, null, 'monitor')
+    await a.h['rc:share'](true, null, FULL)
     const p = a.req()
     await until(() => a.log.dialogs.length === 1, 3000)
     a.log.dialogs[0].resolve({ response: 0 })

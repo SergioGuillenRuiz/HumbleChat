@@ -1020,7 +1020,7 @@ async function startShare() {
     })
     if (choice.audio && !screen.getAudioTracks().length) toast('No se pudo capturar el audio del sistema; se comparte solo la imagen.', 'warn')
     shareRc = false
-    try { shareRc = !!(await window.humble.rcShare(true, choice.id || null, screen.getVideoTracks()[0]?.getSettings?.().displaySurface || null))?.rc } catch {} // ¿se puede ceder el control de esta pantalla? (solo enteras)
+    try { const st = screen.getVideoTracks()[0]?.getSettings?.() || {}; shareRc = !!(await window.humble.rcShare(true, choice.id || null, { w: st.width, h: st.height }))?.rc } catch {} // ¿se puede ceder el control de esta pantalla? (solo enteras; en Wayland lo decide el tamaño de lo compartido)
   } catch (e) {
     screen = null
     console.warn('compartir pantalla:', e?.name, e?.message)

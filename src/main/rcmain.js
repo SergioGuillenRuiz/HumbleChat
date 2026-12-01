@@ -211,21 +211,27 @@ function createRemoteControl(d) {
   /**
    * La interfaz avisa de que se comparte (o se deja de compartir) una pantalla. Solo se puede ceder una PANTALLA ENTERA:
    *  · X11 y Windows: lo dice el selector (`sourceId` = «screen:…»).
-   *  · Wayland: el selector es el del portal; `d.waylandPick()` es la fuente que dio ese portal y `surface` lo que dice la captura
-   *    (`displaySurface`). Si cualquiera de los dos dice «ventana», o hay varios monitores (no se sabe cuál se comparte), no se cede.
+   *  · Wayland: Chromium da a TODA captura del portal el tipo «ventana» (id «window:…:s», displaySurface «window»), aunque sea un
+   *    monitor entero (medido en un GNOME real), así que no se puede fiar de eso. Lo que sí se sabe es el TAMAÑO de lo que llega
+   *    (`shape` = { w, h } de la pista de vídeo): solo se cede si cubre el monitor entero, y solo si hay UN monitor (con varios no se
+   *    sabe cuál de ellos se comparte).
    */
-  async function setShare(on, sourceId, surface) {
+  async function setShare(on, sourceId, shape) {
     if (!on) { share = null; host.setSharing(false); return { rc: false } }
     share = null
     host.setSharing(false)
     const NO_WINDOW = { rc: false, reason: 'solo se puede manejar una pantalla entera, no una ventana' }
     if (wayland) {
-      const pick = d.waylandPick?.()
-      if (typeof pick !== 'string' || !pick.startsWith('screen:') || surface === 'window' || surface === 'browser') return NO_WINDOW
-      if (screen.getAllDisplays().length !== 1) return { rc: false, reason: 'en Wayland, con varios monitores todavía no se puede saber cuál estás compartiendo' }
+      const all = screen.getAllDisplays()
+      if (all.length !== 1) return { rc: false, reason: 'en Wayland, con varios monitores todavía no se puede saber cuál estás compartiendo' }
+      const disp = all[0]
+      const sf = disp.scaleFactor || 1
+      const w = Number(shape?.w); const h = Number(shape?.h)
+      const covers = [1, sf].some((k) => Math.abs(w - disp.bounds.width * k) <= 2 && Math.abs(h - disp.bounds.height * k) <= 2)
+      if (!covers) return { rc: false, reason: 'solo se puede manejar una pantalla entera: lo que compartes no cubre el monitor entero' }
       const res = await check()
       if (!res.ok) return { rc: false, reason: res.reason }
-      share = { sourceId: pick, displayId: '' }
+      share = { sourceId: 'wayland', displayId: '' }
       if (!displayFor(share)) { share = null; return { rc: false, reason: 'no se sabe qué pantalla es' } }
       host.setSharing(true)
       return { rc: true }
@@ -252,7 +258,7 @@ function createRemoteControl(d) {
   }
 
   function register(handle) {
-    handle('rc:share', (_e, on, sourceId, surface) => setShare(!!on, typeof sourceId === 'string' ? sourceId.slice(0, 80) : null, ['monitor', 'window', 'browser'].includes(surface) ? surface : null))
+    handle('rc:share', (_e, on, sourceId, shape) => setShare(!!on, typeof sourceId === 'string' ? sourceId.slice(0, 80) : null, shape && Number.isFinite(shape.w) && Number.isFinite(shape.h) ? { w: Math.min(65536, Math.max(0, Math.round(shape.w))), h: Math.min(65536, Math.max(0, Math.round(shape.h))) } : null))
     handle('rc:request', (_e, hostId) => {
       const node = d.getNode(); const room = d.getRoom()
       if (!node || !room || typeof hostId !== 'string') return false

@@ -68,7 +68,6 @@ let win = null
 let node = null
 let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada)
 let rc = null // control remoto de pantalla (ver rcmain.js)
-let waylandPick = null // id de la fuente que dio el portal de captura de Wayland la última vez (monitor o ventana)
 const screenMeta = new Map() // id de fuente de pantalla -> { displayId } (para saber qué monitor se comparte)
 const RELEASES_URL = (() => { // página de descargas del proyecto, para el aviso de invitar a un amigo
   const m = /github\.com[/:]([^/]+\/[^/.]+)/.exec(require('../../package.json').repository?.url || '')
@@ -400,7 +399,6 @@ function setupSession() {
       // Wayland: el portal del sistema pregunta aquí qué compartir.
       const sources = await getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
       if (!sources.length) return callback(null)
-      waylandPick = sources[0].id
       callback({ video: sources[0] })
     } catch {
       callback(null)
@@ -419,7 +417,7 @@ function setupIpc() {
   // Control remoto de pantalla (rcmain.js). Sus canales solo los atiende la ventana principal, nunca otra página.
   rc = createRemoteControl({
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
-    screenInfo: (id) => screenMeta.get(id), waylandPick: () => waylandPick, log: (m) => console.log('[humblechat]', m)
+    screenInfo: (id) => screenMeta.get(id), log: (m) => console.log('[humblechat]', m)
   })
   rc.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')

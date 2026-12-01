@@ -5,6 +5,8 @@
 // Enseña el diálogo de compartir pantalla del escritorio (hay que elegir el monitor) y no abre ninguna ventana visible.
 const { app, BrowserWindow, session, desktopCapturer, globalShortcut, screen } = require('electron')
 const { spawn } = require('child_process')
+const fs = require('fs')
+const path = require('path')
 
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto')
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
@@ -20,7 +22,7 @@ app.whenReady().then(async () => {
   log('atajo:', JSON.stringify(out.atajo))
 
   // 2) La captura de pantalla por el portal, igual que la aplicación
-  try { spawn('notify-send', ['HumbleChat · prueba', 'Elige tu monitor en el diálogo de compartir pantalla de GNOME y pulsa Compartir.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
+  try { spawn('notify-send', ['HumbleChat · prueba', 'Elige el MONITOR entero (pestaña Pantalla) en el diálogo de compartir de GNOME y pulsa Compartir.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
   session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
@@ -29,8 +31,11 @@ app.whenReady().then(async () => {
       cb(sources.length ? { video: sources[0] } : null)
     } catch (e) { out.errorFuentes = String(e.message || e); cb(null) }
   }, { useSystemPicker: false })
+  // Hace falta un origen seguro (file://): en una página data: no existe navigator.mediaDevices
+  const page = path.join(__dirname, 'rc-probe.html')
+  fs.writeFileSync(page, '<!doctype html><title>rc</title>')
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
-  await win.loadURL('data:text/html,<title>rc</title>')
+  await win.loadFile(page)
   try {
     out.captura = await win.webContents.executeJavaScript(`(async () => {
       const s = await navigator.mediaDevices.getDisplayMedia({ video: true })
@@ -41,6 +46,17 @@ app.whenReady().then(async () => {
     })()`, true)
   } catch (e) { out.captura = { error: String(e.message || e) } }
   log('captura:', JSON.stringify(out.captura))
+
+  // 3) La lógica de producción (rcmain.js) con el Electron y el portal REALES: ¿qué diagnostica y se cedería esta captura?
+  try {
+    const { createRemoteControl } = require('../src/main/rcmain')
+    const rc = createRemoteControl({ electron: require('electron'), send: () => {}, getWin: () => null, getNode: () => null, getRoom: () => null, screenInfo: () => null, log: (m) => log('rc:', m) })
+    const st = out.captura?.settings || {}
+    out.rc = { diagnostico: await rc.diagnose(), cederia: await rc.setShare(true, null, { w: st.width, h: st.height }), conVentanaPequena: await rc.setShare(true, null, { w: 800, h: 600 }) }
+    rc.shutdown()
+  } catch (e) { out.rc = { error: String(e.message || e) } }
+  log('rc:', JSON.stringify(out.rc))
+  try { fs.rmSync(page, { force: true }) } catch {}
   log('RESULTADO ' + JSON.stringify(out))
   app.exit(0)
 })
