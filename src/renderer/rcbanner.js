@@ -6,6 +6,6 @@ const key = (q.get('k') || '').slice(0, 30)
 const txt = document.getElementById('txt')
 txt.textContent = `${name} está controlando tu pantalla`
 const small = document.createElement('small')
-small.textContent = key ? `Para cortarlo ya: ${key}` : ''
+small.textContent = key ? `Para cortarlo ya: ${key}` : 'Para cortarlo: «Detener» o el indicador de pantalla compartida de tu escritorio'
 txt.append(small)
 document.getElementById('stop').addEventListener('click', () => window.rcBanner?.stop())

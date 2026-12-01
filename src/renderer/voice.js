@@ -1020,7 +1020,7 @@ async function startShare() {
     })
     if (choice.audio && !screen.getAudioTracks().length) toast('No se pudo capturar el audio del sistema; se comparte solo la imagen.', 'warn')
     shareRc = false
-    try { shareRc = !!(choice.id && (await window.humble.rcShare(true, choice.id))?.rc) } catch {} // ¿se puede ceder el control de esta pantalla?
+    try { shareRc = !!(await window.humble.rcShare(true, choice.id || null, screen.getVideoTracks()[0]?.getSettings?.().displaySurface || null))?.rc } catch {} // ¿se puede ceder el control de esta pantalla? (solo enteras)
   } catch (e) {
     screen = null
     console.warn('compartir pantalla:', e?.name, e?.message)

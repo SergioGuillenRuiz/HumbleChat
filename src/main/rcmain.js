@@ -7,6 +7,7 @@ const path = require('path')
 const { RcHost } = require('./remotecontrol')
 const { RcClient } = require('./rcclient')
 const inject = require('./inject')
+const portal = require('./inject/portal')
 
 const SHORTCUT = 'CommandOrControl+Alt+Shift+Escape'
 const SHORTCUT_TEXT = 'Ctrl+Alt+Mayús+Esc'
@@ -25,7 +26,10 @@ function createRemoteControl(d) {
   const env = d.env || process.env
   const log = d.log || (() => {})
   const sink = env.HUMBLECHAT_RC_TEST === 'record' ? (d.sink || (globalThis.__hcRc = [])) : null // solo pruebas: el inyector solo apunta
+  // Wayland: el ratón y el teclado se ceden por el portal del escritorio (inject/portal.js) y hay diferencias que se explican abajo
+  const wayland = d.wayland ?? (process.platform === 'linux' && env.HUMBLECHAT_RC_TEST !== 'record' && portal.isWayland(env))
   const injector = new inject.SessionInjector(env, sink)
+  let emergencyKey = false // ¿se pudo registrar el atajo global de emergencia en esta sesión?
 
   /** Pantalla entera que se está compartiendo ahora: { sourceId, displayId }. null = nada o no se puede manejar. */
   let share = null
@@ -51,6 +55,17 @@ function createRemoteControl(d) {
       if (!disp) return null
       const b = disp.bounds
       const sig0 = signature()
+      if (injector.coordSpace === 'stream') {
+        // Wayland: las coordenadas son las del monitor que ha cedido el portal. Tiene que ser el que Electron dice que se comparte
+        // (con varios monitores no se puede saber cuál es: por eso solo se admite uno) y medir lo mismo, o no se empieza.
+        const g = injector.geometry()
+        if (!g || Math.abs(g.w - b.width) > 2 || Math.abs(g.h - b.height) > 2) { log(`rc: el monitor cedido por el portal (${g ? g.w + 'x' + g.h : '?'}) no coincide con el compartido (${b.width}x${b.height})`); return null }
+        return {
+          map: (nx, ny) => ({ x: nx * (g.w - 1), y: ny * (g.h - 1) }),
+          excluded: () => false, // sin posición garantizada para el aviso no hay zona que proteger: el aviso solo sirve para parar
+          stale: () => signature() !== sig0
+        }
+      }
       if (!injector.virtual) {
         // Lo que el sistema dice que es la posición del puntero debe coincidir con lo que dice Electron: si no, la escala no cuadra
         // (pantallas con ampliación mal reconocida) y los clics caerían donde no es. Se prefiere no empezar.
@@ -82,16 +97,16 @@ function createRemoteControl(d) {
       const win = new BrowserWindow({
         x: Math.round(b.x + (b.width - BANNER.w) / 2), y: b.y, width: BANNER.w, height: BANNER.h,
         frame: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
-        skipTaskbar: true, alwaysOnTop: true, show: false, hasShadow: false, title: 'Control remoto', backgroundColor: '#b3261e',
+        skipTaskbar: true, alwaysOnTop: !wayland, show: false, hasShadow: false, title: 'Control remoto', backgroundColor: '#b3261e',
         webPreferences: { preload: path.join(__dirname, 'rcbanner-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false }
       })
       bannerWin = win
-      win.setAlwaysOnTop(true, 'screen-saver')
+      if (!wayland) win.setAlwaysOnTop(true, 'screen-saver') // en Wayland no existe «siempre encima» para una ventana normal
       win.setMenuBarVisibility(false)
       win.on('closed', () => { if (bannerWin === win) { bannerWin = null; bannerRect = null } })
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       win.webContents.on('will-navigate', (e) => e.preventDefault())
-      await win.loadURL(`humble://app/rcbanner.html?n=${encodeURIComponent(name)}&k=${encodeURIComponent(SHORTCUT_TEXT)}`)
+      await win.loadURL(`humble://app/rcbanner.html?n=${encodeURIComponent(name)}&k=${encodeURIComponent(emergencyKey ? SHORTCUT_TEXT : '')}`)
       if (bannerWin !== win || win.isDestroyed()) throw new Error('el aviso se cerró al abrirse')
       win.showInactive()
       bannerRect = win.getBounds()
@@ -106,8 +121,15 @@ function createRemoteControl(d) {
 
   // ───────────── Atajo de emergencia ─────────────
   const shortcut = {
-    register(fn) { try { return globalShortcut.register(SHORTCUT, fn) === true && globalShortcut.isRegistered(SHORTCUT) } catch { return false } },
-    unregister() { try { globalShortcut.unregister(SHORTCUT) } catch {} }
+    register(fn) {
+      let ok = false
+      try { ok = globalShortcut.register(SHORTCUT, fn) === true && globalShortcut.isRegistered(SHORTCUT) } catch { ok = false }
+      emergencyKey = ok
+      // En Wayland muchos escritorios no dejan atajos globales a una aplicación; ahí el permiso lo da el portal del sistema (con su
+      // indicador de pantalla compartida, que corta la sesión) y el aviso trae su botón «Detener». En X11 y Windows sin atajo no se empieza.
+      return ok || wayland
+    },
+    unregister() { emergencyKey = false; try { globalShortcut.unregister(SHORTCUT) } catch {} }
   }
 
   // ───────────── Diálogo nativo ─────────────
@@ -124,7 +146,9 @@ function createRemoteControl(d) {
         'Si aceptas, podrá mover el ratón y usar el teclado en TODA tu pantalla compartida, igual que si estuviera sentada a tu mesa: ' +
         'abrir programas, escribir, borrar archivos…\n\n' +
         (info.clash ? '⚠ OJO: hay otra persona en esta sala con un nombre igual o casi igual. Comprueba el código de arriba antes de aceptar.\n\n' : '') +
-        `• Mientras dure verás un aviso rojo arriba, y puedes cortarlo cuando quieras con el botón «Detener» o con ${SHORTCUT_TEXT}.\n` +
+        (wayland
+          ? `• Tu escritorio te enseñará ADEMÁS su propio permiso (el de pantalla y control) y un indicador mientras dure. Puedes cortarlo cuando quieras con el botón «Detener» del aviso rojo, con el indicador de pantalla compartida de tu escritorio o con ${SHORTCUT_TEXT} si tu escritorio permite atajos globales; y, si hiciera falta, desconectando la red.\n`
+          : `• Mientras dure verás un aviso rojo arriba, y puedes cortarlo cuando quieras con el botón «Detener» o con ${SHORTCUT_TEXT}.\n`) +
         '• Se corta solo a los 30 minutos o si se pierde la conexión.\n' +
         '• El permiso es solo para ahora: la próxima vez te lo volverá a preguntar.\n\n' +
         'Acepta solo si es alguien de tu confianza y lo estás esperando. Si dudas, rechaza.'
@@ -169,16 +193,40 @@ function createRemoteControl(d) {
   function peerGone(room, from) { host.peerGone(from, room.id); client.hostGone(from, room.id) }
 
   // ───────────── Lo que se puede pedir desde la interfaz ─────────────
-  async function setShare(on, sourceId) {
+  /** Última comprobación del escritorio (sin abrir sesión ni diálogos), con un breve caché. */
+  async function check() {
+    if (Date.now() - probed.at > (probed.res.ok ? PROBE_TTL : 20_000)) probed = { at: Date.now(), res: await inject.probe(env, sink) }
+    return probed.res
+  }
+
+  /**
+   * La interfaz avisa de que se comparte (o se deja de compartir) una pantalla. Solo se puede ceder una PANTALLA ENTERA:
+   *  · X11 y Windows: lo dice el selector (`sourceId` = «screen:…»).
+   *  · Wayland: el selector es el del portal; `d.waylandPick()` es la fuente que dio ese portal y `surface` lo que dice la captura
+   *    (`displaySurface`). Si cualquiera de los dos dice «ventana», o hay varios monitores (no se sabe cuál se comparte), no se cede.
+   */
+  async function setShare(on, sourceId, surface) {
     if (!on) { share = null; host.setSharing(false); return { rc: false } }
     share = null
     host.setSharing(false)
+    const NO_WINDOW = { rc: false, reason: 'solo se puede manejar una pantalla entera, no una ventana' }
+    if (wayland) {
+      const pick = d.waylandPick?.()
+      if (typeof pick !== 'string' || !pick.startsWith('screen:') || surface === 'window' || surface === 'browser') return NO_WINDOW
+      if (screen.getAllDisplays().length !== 1) return { rc: false, reason: 'en Wayland, con varios monitores todavía no se puede saber cuál estás compartiendo' }
+      const res = await check()
+      if (!res.ok) return { rc: false, reason: res.reason }
+      share = { sourceId: pick, displayId: '' }
+      if (!displayFor(share)) { share = null; return { rc: false, reason: 'no se sabe qué pantalla es' } }
+      host.setSharing(true)
+      return { rc: true }
+    }
     const sid = typeof sourceId === 'string' ? sourceId : ''
-    if (!sid.startsWith('screen:')) return { rc: false, reason: 'solo se puede manejar una pantalla entera, no una ventana' }
+    if (!sid.startsWith('screen:')) return NO_WINDOW
     const info = d.screenInfo?.(sid)
     if (!info) return { rc: false, reason: 'no se sabe qué pantalla es' }
-    if (Date.now() - probed.at > PROBE_TTL || !probed.res.ok) probed = { at: Date.now(), res: await inject.probe(env, sink) }
-    if (!probed.res.ok) return { rc: false, reason: probed.res.reason }
+    const res = await check()
+    if (!res.ok) return { rc: false, reason: res.reason }
     const cand = { sourceId: sid, displayId: info.displayId }
     if (!displayFor(cand)) return { rc: false, reason: 'no se sabe qué pantalla es' }
     share = cand
@@ -186,8 +234,16 @@ function createRemoteControl(d) {
     return { rc: true }
   }
 
+  /** Para Diagnóstico: ¿puede este equipo ceder el control, y si no, por qué? */
+  async function diagnose() {
+    const res = await check().catch((e) => ({ ok: false, reason: String(e?.message || e) }))
+    const kind = wayland ? 'Wayland (portal del escritorio)' : process.platform === 'win32' ? 'Windows' : 'X11'
+    const extra = wayland && res.ok && screen.getAllDisplays().length !== 1 ? 'pero con varios monitores todavía no se puede en Wayland' : ''
+    return { ok: !!res.ok && !extra, kind, reason: extra || res.reason || '' }
+  }
+
   function register(handle) {
-    handle('rc:share', (_e, on, sourceId) => setShare(!!on, sourceId))
+    handle('rc:share', (_e, on, sourceId, surface) => setShare(!!on, typeof sourceId === 'string' ? sourceId.slice(0, 80) : null, ['monitor', 'window', 'browser'].includes(surface) ? surface : null))
     handle('rc:request', (_e, hostId) => {
       const node = d.getNode(); const room = d.getRoom()
       if (!node || !room || typeof hostId !== 'string') return false
@@ -206,7 +262,7 @@ function createRemoteControl(d) {
     try { banner.hide(); shortcut.unregister(); injector.close() } catch {}
   }
 
-  return { host, client, register, onNodeMessage, peerGone, setShare, stopAll, shutdown: () => { clearInterval(timer); stopAll('quit') }, SHORTCUT, SHORTCUT_TEXT }
+  return { host, client, register, onNodeMessage, peerGone, setShare, diagnose, stopAll, shutdown: () => { clearInterval(timer); stopAll('quit') }, SHORTCUT, SHORTCUT_TEXT }
 }
 
 /** Nombre sin mayúsculas, tildes, espacios ni signos: dos nombres que se ven iguales dan la misma clave. */

@@ -174,12 +174,15 @@ class RcHost {
     let disp = null
     let failed = null
     try {
-      await within(this.d.banner.show(info), this.L.START_MS)
-      if (this.d.shortcut.register(() => this.stop('host')) !== true) throw new Error('no se pudo registrar el atajo de emergencia')
-      await within(this.d.injector.init(), this.L.START_MS)
+      // Primero el inyector (en Wayland, aquí el sistema enseña SU diálogo de permiso y hay que dar tiempo a una persona), y solo
+      // cuando ya hay permiso se enseñan el aviso y el atajo: así nunca se anuncia un control que todavía no existe.
+      const inj = this.d.injector
+      await within(inj.init(), inj.interactive === true ? this.L.ASK_MS : this.L.START_MS)
       // La geometría se resuelve con el inyector ya conectado: se comprueba que coincide con la de Electron (si no, no se empieza)
       disp = await within(this.d.display.open(), this.L.START_MS)
       if (!disp) throw new Error('no se pudo saber qué pantalla se comparte')
+      if (this.d.shortcut.register(() => this.stop('host')) !== true) throw new Error('no se pudo registrar el atajo de emergencia')
+      await within(this.d.banner.show(info), this.L.START_MS)
       if (this.d.banner.alive() !== true) throw new Error('el aviso no está visible')
     } catch (e) { failed = e }
     const cancel = this.starting?.cancel
@@ -190,7 +193,7 @@ class RcHost {
       this.gen++
       this.emitState({ why: failed ? 'error' : cancel })
       if (failed) this.log('no se pudo empezar: ' + (failed.message || failed))
-      return no(failed ? 'error' : cancel === 'share' ? 'notsharing' : cancel === 'call' ? 'nocall' : 'error')
+      return no(failed ? (failed.code === 'denied' ? 'denied' : 'error') : cancel === 'share' ? 'notsharing' : cancel === 'call' ? 'nocall' : 'error')
     }
     const now = this.d.now()
     this.s = {
@@ -318,6 +321,7 @@ class RcHost {
     } else if (this.state === 'starting' && this.starting) {
       this.starting.cancel = this.starting.cancel || why // la rutina de arranque lo ve al volver y lo deshace todo
       this.gen++
+      safe(() => this.d.injector.close()) // si estaba esperando un diálogo del sistema, la espera acaba ya
     } else if (this.state === 'active') this._endActive(why)
   }
 

@@ -108,7 +108,7 @@ test('camino feliz: petición → diálogo nativo → «Permitir» → sesión �
   assert.equal(ok.rid, 'b'.repeat(16))
   r.sid = ok.sid; r.seq = 0
   assert.match(ok.sid, /^[0-9a-f]{32}$/)
-  assert.deepEqual(r.calls.map((c) => c[0]).slice(0, 3), ['banner.show', 'shortcut.register', 'init'], 'primero el aviso y el atajo, y solo después el inyector')
+  assert.deepEqual(r.calls.map((c) => c[0]).slice(0, 3), ['init', 'shortcut.register', 'banner.show'], 'primero el inyector (permiso del sistema si lo hay) y solo después el atajo y el aviso')
   assert.equal(r.bannerUp, 1); assert.equal(r.shortcutUp, 1); assert.ok(r.injOpen)
 
   await r.input([mv(0.5, 0.5), dn(0, 0.5, 0.5), up(0, 0.5, 0.5), { e: 'w', dx: 0, dy: 2 }, key('KeyA', 1), key('KeyA', 0)])
@@ -735,4 +735,41 @@ test('el diálogo avisa cuando hay otra persona con un nombre igual o casi igual
   const p2 = q.host.onMessage(A, { k: 'req', rid: 'b'.repeat(16) }, ctx2); await flush()
   assert.equal(q.dialogs[0].info.clash, false, 'si no se puede saber, no se inventa')
   q.dialogs[0].resolve('deny'); await p2
+})
+
+test('un inyector interactivo (el portal de Wayland) tiene el plazo de una persona, no el de las piezas rápidas', async () => {
+  const r = rig({ limits: { START_MS: 60 } })
+  r.injector.interactive = true
+  const init = r.injector.init
+  r.injector.init = async () => { await new Promise((res) => setTimeout(res, 250)); return init() } // «la persona tarda 250 ms en aceptar»
+  const p = r.host.onMessage(A, { k: 'req', rid: 'b'.repeat(16) }, r.ctx()); await flush()
+  r.dialogs[0].resolve('allow'); await p
+  assert.equal(r.host.state, 'active')
+  const q = rig({ limits: { START_MS: 60 } }) // sin ser interactivo, el mismo retraso es un fallo
+  const init2 = q.injector.init
+  q.injector.init = async () => { await new Promise((res) => setTimeout(res, 250)); return init2() }
+  const p2 = q.host.onMessage(A, { k: 'req', rid: 'b'.repeat(16) }, q.ctx()); await flush()
+  q.dialogs[0].resolve('allow'); await p2
+  assert.equal(q.host.state, 'idle'); assert.equal(q.last('no').why, 'error')
+})
+
+test('si la persona rechaza el diálogo del sistema (error «denied» del inyector) el controlador recibe «denied»', async () => {
+  const r = rig()
+  r.injector.init = async () => { const e = new Error('has cancelado'); e.code = 'denied'; throw e }
+  const p = r.host.onMessage(A, { k: 'req', rid: 'b'.repeat(16) }, r.ctx()); await flush()
+  r.dialogs[0].resolve('allow'); await p
+  assert.equal(r.host.state, 'idle'); assert.equal(r.last('no').why, 'denied'); assert.equal(r.bannerUp, 0); assert.equal(r.shortcutUp, 0)
+})
+
+test('cancelar mientras se espera al diálogo del sistema cierra el inyector al instante (no se queda esperando)', async () => {
+  const r = rig()
+  r.injector.interactive = true
+  let release; r.hangInit = new Promise((res) => { release = res })
+  const p = r.host.onMessage(A, { k: 'req', rid: 'b'.repeat(16) }, r.ctx()); await flush()
+  r.dialogs[0].resolve('allow'); await flush()
+  assert.equal(r.host.state, 'starting')
+  r.host.setSharing(false)
+  assert.ok(r.calls.some((c) => c[0] === 'close'), 'cerrado en el acto')
+  release(); await p
+  assert.equal(r.host.state, 'idle'); assert.equal(r.bannerUp, 0); assert.equal(r.shortcutUp, 0)
 })

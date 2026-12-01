@@ -94,7 +94,14 @@ Dejar que otra persona maneje tu ordenador es lo más delicado que hace la aplic
 - **Se corta solo** si el controlador calla 4 segundos, si pasan 30 minutos (para seguir hay que volver a pedir y volver a aceptar), si dejas de compartir, si colgáis, si se cierra el aviso, si cambia la pantalla, si se cae la conexión o si cierras la aplicación. Al cortar se sueltan todas las teclas y botones que estuvieran pulsados.
 - **Solo lo necesario.** Ratón (izquierdo, central, derecho y rueda) y las teclas normales; no se admiten la tecla de Windows, las multimedia, las de energía ni combinaciones como Ctrl+Alt+F1 o Ctrl+Alt+Supr. Todo mensaje que no encaje exactamente con el formato se descarta, y hay un tope de ritmo y de teclas a la vez.
 
-Límites: funciona en Windows y en Linux con X11. **En Wayland no está disponible** (el sistema no deja que una aplicación maneje el escritorio entero) y el botón no aparece. En Windows no llega a ventanas ejecutadas como administrador ni a la pantalla de permisos (UAC): en ese caso el control se corta. El teclado se envía por posición física de la tecla, no por carácter. Quien controla puede hacer en tu ordenador todo lo que harías tú: acepta solo a quien conoces y esperas.
+Dónde funciona: **Windows, Linux con X11 y Linux con Wayland** (por ejemplo CachyOS con KDE Plasma o GNOME). En Wayland el sistema no deja que una aplicación maneje el escritorio por su cuenta: hay que pedírselo a través del portal de tu escritorio (`xdg-desktop-portal`), que enseña **su propio permiso** además del nuestro y un indicador mientras dure (desde el cual también se puede cortar). Por eso en Wayland:
+
+- Hace falta que tu escritorio ofrezca ese portal (KDE Plasma y GNOME lo tienen; Hyprland y otros basados en wlroots, no). Ajustes → Diagnóstico dice «Control remoto: disponible» o por qué no.
+- Solo se admite **un monitor** (con varios no hay forma de saber cuál estás compartiendo) y una pantalla entera, no una ventana.
+- El atajo `Ctrl+Alt+Mayús+Esc` solo funciona si tu escritorio deja atajos globales a las aplicaciones; si no, se corta con el botón «Detener» del aviso, con el indicador de pantalla compartida del escritorio, o desconectando la red (a los 4 segundos sin señal del controlador se corta solo).
+- Wayland no deja fijar la posición ni el «siempre encima» de una ventana: el aviso rojo sale donde decida el escritorio.
+
+Otros límites: en Windows no llega a ventanas ejecutadas como administrador ni a la pantalla de permisos (UAC): en ese caso el control se corta. El teclado se envía por posición física de la tecla, no por carácter. Quien controla puede hacer en tu ordenador todo lo que harías tú: acepta solo a quien conoces y esperas.
 
 ### En qué se diferencia de un chat con servidor
 

@@ -3,6 +3,7 @@
 // (init al empezar, close al acabar) y nunca queda ninguna conexión abierta con el sistema fuera de una sesión.
 const x11 = require('./x11')
 const win32 = require('./win32')
+const portal = require('./portal')
 
 /**
  * Solo para pruebas (HUMBLECHAT_RC_TEST=record): en vez de tocar el sistema, apunta lo que se le pide. Quita capacidades, nunca las
@@ -23,6 +24,7 @@ class RecordInjector {
 /** ¿Hay un inyector utilizable en este sistema? (sin efectos: conecta, comprueba y cierra) */
 async function probe(env = process.env, sink = null) {
   if (env.HUMBLECHAT_RC_TEST === 'record') return { ok: true }
+  if (process.platform === 'linux' && portal.isWayland(env)) return portal.probe(env) // Wayland: portal del escritorio (sin abrir sesión ni diálogos)
   const a = process.platform === 'win32' ? win32.available() : x11.available(env)
   if (!a.ok) return a
   const inj = create(env, sink)
@@ -33,15 +35,20 @@ async function probe(env = process.env, sink = null) {
 function create(env = process.env, sink = null) {
   if (env.HUMBLECHAT_RC_TEST === 'record') return new RecordInjector(sink || [])
   if (process.platform === 'win32') return new win32.Win32Injector()
-  if (process.platform === 'linux') return new x11.X11Injector({ env })
+  if (process.platform === 'linux') return portal.isWayland(env) ? new portal.PortalInjector({ env }) : new x11.X11Injector({ env })
   throw new Error('este sistema no admite el control remoto')
 }
 
 /** Lo que usa RcHost: un solo objeto que por dentro renueva el inyector real en cada sesión. */
 class SessionInjector {
-  constructor(env = process.env, sink = null) { this.env = env; this.sink = sink; this.impl = null }
+  constructor(env = process.env, sink = null) { this.env = env; this.sink = sink; this.impl = null; this.wayland = process.platform === 'linux' && env.HUMBLECHAT_RC_TEST !== 'record' && portal.isWayland(env) }
   get autorepeat() { return this.impl ? this.impl.autorepeat : true }
   get virtual() { return !!this.impl?.virtual }
+  /** ¿Algún paso de `init` espera a una persona? (el diálogo del portal en Wayland: se le da tiempo) */
+  get interactive() { return this.wayland }
+  /** `'stream'`: las coordenadas son las del monitor cedido por el portal; si no, las de la pantalla del sistema. */
+  get coordSpace() { return this.impl ? this.impl.coordSpace || 'screen' : this.wayland ? 'stream' : 'screen' }
+  geometry() { return this.impl?.geometry?.() ?? null }
   async init() {
     this.close()
     const impl = create(this.env, this.sink)

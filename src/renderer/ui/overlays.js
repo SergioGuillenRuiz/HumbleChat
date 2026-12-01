@@ -299,6 +299,7 @@ async function buildReport(voice) {
     ...(state.nat ? [line('Tipo de red (NAT)', { cone: 'cono (bueno)', symmetric: 'simétrico (problemático)', unknown: 'desconocido', blocked: 'UDP bloqueado' }[state.nat.type]), '                       ' + state.nat.text] : []),
     ...(d.status.mismatch ? [line('¡Atención!', 'un amigo tiene OTRA VERSIÓN de la app y no puede conectarse')] : []),
     line('Amigos conectados', d.peers.length + (d.peers.length ? '  (' + d.peers.map((p) => `${p.name} ${p.link}, ${p.app ? 'versión ' + p.app : 'versión anterior a la 0.2.2'}`).join('; ') + ')' : '')),
+    ...(d.rc ? [line('Control remoto', d.rc.ok ? `disponible (${d.rc.kind})` : `no disponible (${d.rc.kind}): ${d.rc.reason}`)] : []),
     line('Comprobar versión', d.update ? (d.update.ok ? `última publicada ${d.update.latest} (hace ${Math.round((Date.now() - d.update.at) / 60000)} min)` : 'SIN RESPUESTA de GitHub: no se puede saber si hay una versión nueva') : 'aún sin comprobar'),
     ''
   ]

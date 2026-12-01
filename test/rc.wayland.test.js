@@ -1,0 +1,157 @@
+'use strict'
+// Control remoto en Wayland: el cableado de producción (rcmain.js) con el inyector del portal (contra un portal de mentira sobre un bus
+// D-Bus real) y Electron sustituido por dobles. Lo que NO se puede probar aquí es un escritorio real (KDE, GNOME): ver README.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { spawnSync } = require('child_process')
+const { createRemoteControl } = require('../src/main/rcmain')
+const P = require('../src/core/rcproto')
+const { startDaemon, startFakePortal } = require('./lib.portal')
+const { fakeElectron, fakeNode } = require('./lib.rcfake')
+
+const hasDaemon = process.platform === 'linux' && spawnSync('dbus-daemon', ['--version'], { stdio: 'ignore' }).status === 0
+const real = { skip: !hasDaemon && 'sin dbus-daemon' }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, ms = 4000, what = 'condición') { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return; await sleep(15) } throw new Error('timeout: ' + what) }
+
+const PEER = 'a'.repeat(64)
+let daemon; let address; let portal = null
+test.before(async () => { if (hasDaemon) ({ daemon, address } = await startDaemon()) })
+test.after(() => { portal?.stop(); daemon?.kill() })
+const fresh = async (behavior) => { portal?.stop(); await sleep(60); portal = await startFakePortal(address, behavior); return portal }
+
+/** Un anfitrión en «Wayland»: el portal falso, Electron de mentira, un nodo de mentira y una captura que dio el portal de captura. */
+function app({ pick = 'screen:0:0', electron: eo, limits } = {}) {
+  const { electron, log } = fakeElectron(eo)
+  const ui = []
+  const node = fakeNode(PEER)
+  const room = { id: 'sala-1', name: 'Sala de Beto' }
+  const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: address, ...(limits ? { HUMBLECHAT_RC_LIMITS: JSON.stringify(limits) } : {}) }
+  const rc = createRemoteControl({ electron, send: (t, x) => ui.push([t, x]), getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => null, waylandPick: () => pick, env, log: () => {} })
+  const h = {}
+  rc.register((n, fn) => { h[n] = (...a) => fn({}, ...a) })
+  const req = (rid = 'b'.repeat(16)) => rc.onNodeMessage(node, room, PEER, { k: 'req', rid })
+  return { rc, node, log, ui, h, req, last: () => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === 'host')?.[1], reply: (k) => [...node.sent].reverse().find((m) => m.k === k) }
+}
+
+test('solo se cede una pantalla ENTERA y un único monitor; la razón se dice', real, async () => {
+  await fresh({})
+  let a = app()
+  assert.deepEqual(await a.h['rc:share'](true, null, 'monitor'), { rc: true })
+  assert.deepEqual(await a.h['rc:share'](true, null, null), { rc: true }, 'si la captura no dice qué es, vale lo que dijo el portal de captura')
+  a = app({ pick: 'window:12:0' })
+  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /pantalla entera/)
+  a = app({ pick: null })
+  assert.equal((await a.h['rc:share'](true, null, 'monitor')).rc, false)
+  a = app()
+  assert.match((await a.h['rc:share'](true, null, 'window')).reason, /pantalla entera/)
+  assert.match((await a.h['rc:share'](true, null, 'browser')).reason, /pantalla entera/)
+  a = app({ electron: { displays: [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, rotation: 0 }, { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, rotation: 0 }] } })
+  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /varios monitores/)
+  assert.deepEqual(await a.h['rc:share'](false), { rc: false })
+  await fresh({ noRemoteDesktop: true })
+  a = app()
+  assert.match((await a.h['rc:share'](true, null, 'monitor')).reason, /RemoteDesktop|wlroots/)
+})
+
+test('de punta a punta en Wayland: diálogo propio, diálogo del portal, aviso, entrada con las medidas del portal y cierre de la sesión', real, async () => {
+  const f = await fresh({ delay: 120, size: [1920, 1080], streamId: 31 })
+  const a = app({ electron: { shortcut: false } }) // y un escritorio que no deja atajos globales
+  await a.h['rc:share'](true, null, 'monitor')
+  const p = a.req()
+  await until(() => a.log.dialogs.length === 1, 3000, 'diálogo nativo')
+  const dlg = a.log.dialogs[0].opts
+  assert.match(dlg.detail, /ADEMÁS su propio permiso/); assert.match(dlg.detail, /indicador de pantalla compartida/); assert.equal(dlg.defaultId, 1)
+  a.log.dialogs[0].resolve({ response: 0 })
+  await p
+  await until(() => a.reply('ok'), 6000, 'sesión concedida')
+  assert.equal(f.calls('Start').length, 1, 'el portal enseñó su permiso')
+  assert.equal(a.last().state, 'active')
+  assert.equal(a.log.banners.length, 1)
+  assert.equal(a.log.banners[0].o.alwaysOnTop, false, 'en Wayland no se pide «siempre encima» (no existe)')
+  assert.deepEqual(a.log.alwaysOnTop, [])
+  assert.match(a.log.banners[0].url, /rcbanner\.html\?n=Ana&k=$/, 'sin atajo, el aviso no lo anuncia')
+  const sid = a.reply('ok').sid
+  await a.rc.onNodeMessage(a.node, { id: 'sala-1', name: 'Sala de Beto' }, PEER, { k: 'in', sid, seq: 0, evs: [{ e: 'm', x: 0.25, y: 0.75 }, { e: 'k', c: 'KeyH', d: 1 }, { e: 'd', b: 2, x: 0.25, y: 0.75 }] })
+  await until(() => f.log.filter((l) => l.member.startsWith('Notify')).length >= 4, 3000, 'entrada')
+  const m = f.log.filter((l) => l.member === 'NotifyPointerMotionAbsolute')[0].args.slice(2)
+  assert.deepEqual(m, [31, 0.25 * 1919, 0.75 * 1079])
+  assert.deepEqual(f.log.filter((l) => l.member === 'NotifyPointerButton')[0].args.slice(2), [273, 1], 'botón derecho')
+  a.rc.host.stop('host')
+  await until(() => f.calls('Session.Close').length === 1, 3000, 'sesión del portal cerrada')
+  const ups = f.log.filter((l) => l.member === 'NotifyKeyboardKeycode' || l.member === 'NotifyPointerButton').filter((l) => l.args[3] === 0)
+  assert.equal(ups.length, 2, 'la tecla y el botón pulsados se sueltan antes de cerrar')
+  assert.equal(a.log.banners[0].dead, true)
+})
+
+test('si el monitor que cede el portal no es el que se comparte (otras medidas), no se empieza', real, async () => {
+  const f = await fresh({ size: [1280, 720] })
+  const a = app()
+  await a.h['rc:share'](true, null, 'monitor')
+  const p = a.req()
+  await until(() => a.log.dialogs.length === 1, 3000)
+  a.log.dialogs[0].resolve({ response: 0 })
+  await p
+  await until(() => a.reply('no'), 6000, 'respuesta')
+  assert.equal(a.reply('no').why, 'error'); assert.equal(a.reply('ok'), undefined)
+  assert.equal(a.log.banners.length, 0)
+  await until(() => f.calls('Session.Close').length === 1, 3000, 'sesión del portal cerrada')
+})
+
+test('si la persona rechaza el permiso del portal: «denied» para el controlador, sin aviso', real, async () => {
+  await fresh({ decide: 'deny' })
+  const a = app()
+  await a.h['rc:share'](true, null, 'monitor')
+  const p = a.req()
+  await until(() => a.log.dialogs.length === 1, 3000)
+  a.log.dialogs[0].resolve({ response: 0 })
+  await p
+  await until(() => a.reply('no'), 6000)
+  assert.equal(a.reply('no').why, 'denied'); assert.equal(a.log.banners.length, 0)
+})
+
+test('si cierran la sesión desde el indicador del sistema, el control se corta', real, async () => {
+  const f = await fresh({})
+  const a = app()
+  await a.h['rc:share'](true, null, 'monitor')
+  const p = a.req()
+  await until(() => a.log.dialogs.length === 1, 3000)
+  a.log.dialogs[0].resolve({ response: 0 })
+  await p
+  await until(() => a.reply('ok'), 6000)
+  const sid = a.reply('ok').sid
+  f.closeFromSystem()
+  await sleep(150)
+  await a.rc.onNodeMessage(a.node, { id: 'sala-1', name: 'x' }, PEER, { k: 'in', sid, seq: 0, evs: [{ e: 'm', x: 0.1, y: 0.1 }] })
+  assert.equal(a.rc.host.state, 'idle'); assert.equal(a.reply('end').why, 'error'); assert.equal(a.log.banners[0].dead, true)
+})
+
+test('FUERA de Wayland (X11 y Windows) el atajo de emergencia sigue siendo obligatorio: sin él no se empieza', async () => {
+  const { electron, log } = fakeElectron({ shortcut: false })
+  const node = fakeNode(PEER); const room = { id: 'sala-1', name: 'Sala' }; const sink = []
+  const rc = createRemoteControl({ electron, send: () => {}, getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => ({ displayId: '1' }), sink, env: { HUMBLECHAT_RC_TEST: 'record' }, wayland: false, log: () => {} })
+  const h = {}; rc.register((n, fn) => { h[n] = (...a) => fn({}, ...a) })
+  assert.deepEqual(await h['rc:share'](true, 'screen:0:0'), { rc: true })
+  const p = rc.onNodeMessage(node, room, PEER, { k: 'req', rid: 'b'.repeat(16) })
+  await until(() => log.dialogs.length === 1, 3000)
+  log.dialogs[0].resolve({ response: 0 })
+  await p
+  await until(() => node.sent.find((m) => m.k === 'no'), 4000)
+  assert.equal(node.sent.find((m) => m.k === 'no').why, 'error'); assert.equal(node.sent.find((m) => m.k === 'ok'), undefined)
+  assert.equal(log.banners.length, 0); assert.ok(!sink.some((e) => ['move', 'btn', 'key'].includes(e[0])))
+  assert.match(log.dialogs[0].opts.detail, /Ctrl\+Alt\+Mayús\+Esc/); assert.doesNotMatch(log.dialogs[0].opts.detail, /ADEMÁS su propio permiso/)
+})
+
+test('Diagnóstico: dice si se puede y, si no, por qué', real, async () => {
+  await fresh({})
+  let a = app()
+  assert.deepEqual(await a.rc.diagnose(), { ok: true, kind: 'Wayland (portal del escritorio)', reason: '' })
+  await fresh({ noRemoteDesktop: true })
+  a = app()
+  const d = await a.rc.diagnose()
+  assert.equal(d.ok, false); assert.match(d.reason, /RemoteDesktop|wlroots/)
+  a = app({ electron: { displays: [{ id: 1, bounds: { x: 0, y: 0, width: 10, height: 10 }, scaleFactor: 1, rotation: 0 }, { id: 2, bounds: { x: 10, y: 0, width: 10, height: 10 }, scaleFactor: 1, rotation: 0 }] } })
+  await fresh({})
+  assert.equal((await a.rc.diagnose()).ok, false)
+  void P
+})
