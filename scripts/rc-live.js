@@ -4,7 +4,7 @@
 // comprueba qué recibe. Antes de cada paso peligroso (clics, rueda, teclas) comprueba que el puntero está dentro de la ventana de
 // observación y, para el teclado, que la ventana tiene el foco: si no, no lo hace.
 //   node scripts/rc-live.js            solo consulta (no abre nada)
-//   node scripts/rc-live.js --live     prueba completa (hace falta un escritorio Wayland con GTK4 de Python y aceptar el permiso del sistema)
+//   node scripts/rc-live.js --live [--espera=SEGUNDOS]   prueba completa (espera por defecto: 120 s a que se acepte el permiso) (hace falta un escritorio Wayland con GTK4 de Python y aceptar el permiso del sistema)
 const { spawn } = require('child_process')
 const path = require('path')
 let portal
@@ -20,18 +20,20 @@ const log = (...a) => console.log(...a)
   if (!process.argv.includes('--live')) return log(JSON.stringify(out))
   if (!out.probe.ok) return log('el portal no sirve: ' + out.probe.reason)
 
+  const espera = Number((process.argv.find((a) => a.startsWith('--espera=')) || '').slice(9)) || 120
   const events = []
-  const obs = spawn('python3', [path.join(__dirname, require('fs').existsSync(path.join(__dirname, 'rc-gtkprobe.py')) ? 'rc-gtkprobe.py' : 'gtkprobe.py')], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const obs = spawn('python3', [path.join(__dirname, require('fs').existsSync(path.join(__dirname, 'rc-gtkprobe.py')) ? 'rc-gtkprobe.py' : 'gtkprobe.py'), String(espera + 120)], { stdio: ['ignore', 'pipe', 'inherit'] })
   let buf = ''
   obs.stdout.on('data', (c) => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { events.push({ t: Date.now(), ...JSON.parse(l) }) } catch {} } })
   const until = async (fn, ms, what) => { const t = Date.now(); while (Date.now() - t < ms) { const r = fn(); if (r) return r; await sleep(40) } throw new Error('no llegó: ' + what) }
   const since = (t0, e) => events.filter((x) => x.t >= t0 && x.e === e)
-  const inj = new portal.PortalInjector({ env: process.env })
+  const inj = new portal.PortalInjector({ env: process.env, stepMs: espera * 1000 })
   try {
     await until(() => events.find((e) => e.e === 'ready'), 15000, 'ventana de observación')
     out.window = events.find((e) => e.e === 'ready')
     log('ventana de observación lista:', JSON.stringify(out.window))
-    log('>>> AHORA: GNOME te va a enseñar un permiso de «control remoto / compartir pantalla». Acéptalo (tienes 2 minutos) <<<')
+    log(`>>> AHORA: GNOME te va a enseñar un permiso de «control remoto / compartir pantalla». Acéptalo (tienes ${espera} s) <<<`)
+    try { spawn('notify-send', ['-u', 'critical', 'HumbleChat · prueba del control remoto', `Acepta el permiso de compartir pantalla y control que te va a enseñar GNOME (tienes ${espera} s).`], { stdio: 'ignore' }).on('error', () => {}) } catch {}
     const t0 = Date.now()
     await inj.init()
     out.steps.sesion = { ok: true, tardoMs: Date.now() - t0, monitor: inj.geometry() }

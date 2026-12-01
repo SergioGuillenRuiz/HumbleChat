@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Ventana de OBSERVACIÓN para la prueba del control remoto en Wayland: enseña (en JSON, por la salida estándar) lo que recibe de verdad
-# una aplicación de GNOME: entrada y movimiento del puntero, botones, rueda y teclas. Se cierra sola a los 90 s.
+# una aplicación de GNOME: entrada y movimiento del puntero, botones, rueda y teclas. Se cierra sola (90 s o el primer argumento).
 import json, sys
 import gi
 gi.require_version('Gtk', '4.0')
@@ -44,6 +44,6 @@ class App(Gtk.Application):
         win.connect('notify::is-active', lambda w, p: emit(e='active', v=bool(w.is_active())))
         win.connect('map', lambda w: emit(e='ready', w=area.get_width(), h=area.get_height()))
         win.present()
-        GLib.timeout_add_seconds(90, lambda: (self.quit(), False)[1])
+        GLib.timeout_add_seconds(int(sys.argv[1]) if len(sys.argv) > 1 else 90, lambda: (self.quit(), False)[1])
 
 App().run([])

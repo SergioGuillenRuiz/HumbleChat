@@ -60,7 +60,7 @@ async function probe(env = process.env) {
 }
 
 class PortalInjector {
-  /** @param {{env?:object}} [o] */
+  /** @param {{env?:object, stepMs?:number}} [o] */
   constructor(o = {}) {
     this.env = o.env || process.env
     this.interactive = true // el portal enseña un diálogo del sistema: hay que dar tiempo a una persona
@@ -73,6 +73,7 @@ class PortalInjector {
     this.closed = false
     this.error = null
     this.waiters = new Map() // ruta de la petición -> { resolve, reject, timer }
+    this.stepMs = o.stepMs > 0 ? o.stepMs : STEP_MS // cuánto espera cada paso que depende de una persona
   }
 
   /** Medidas del monitor cedido (para comprobar que es el que se comparte). */
@@ -133,7 +134,7 @@ class PortalInjector {
   _waitFor(path) {
     let entry
     const promise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.waiters.delete(path); reject(new PortalError('el portal no contestó a tiempo')) }, STEP_MS)
+      const timer = setTimeout(() => { this.waiters.delete(path); reject(new PortalError('el portal no contestó a tiempo')) }, this.stepMs)
       entry = { resolve, reject, timer, paths: [path] }
       this.waiters.set(path, entry)
     })
