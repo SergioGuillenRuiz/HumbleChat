@@ -19,6 +19,19 @@ let passed = 0
 const ok = (msg) => { passed++; console.log('  ✔', msg) }
 const tmpFile = (name, bytes) => { const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hc-f-')), name); fs.writeFileSync(f, bytes); return f }
 const everyone = (ps, fn) => Promise.all(ps.map(fn))
+/**
+ * Abre el diálogo de compartir pantalla. Bajo Xvfb, listar las pantallas a veces devuelve una lista VACÍA varias veces seguidas (cada
+ * intento tarda unos 3 s y la aplicación reintenta 5 veces): entonces avisa «No se encontró ninguna pantalla» y no abre el diálogo.
+ * Una persona volvería a pulsar; aquí también (hasta 4 veces), en vez de esperar 90 s a un diálogo que no va a salir.
+ */
+async function abrirCompartir(p) {
+  for (let intento = 0; intento < 4; intento++) {
+    if (await p.page.locator('.seg-item').count()) return
+    await p.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
+    try { await p.page.waitForSelector('.seg-item', { timeout: 45000 }); return } catch { /* sin pantallas esta vez: otra vez */ }
+  }
+  throw new Error('el diálogo de compartir pantalla no se abrió tras 4 intentos')
+}
 const cancel = (e) => { throw e }
 
 async function content() {
@@ -1173,8 +1186,7 @@ async function calidad() {
 
     // Pantalla: tres modos
     const abrirDialogo = async () => { // un solo clic: listar las pantallas puede tardar varios segundos con la máquina cargada
-      if (!(await ana.page.locator('.seg-item').count())) await ana.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
-      await ana.page.waitForSelector('.seg-item', { timeout: 90000 })
+      await abrirCompartir(ana)
     }
     const modos = await (async () => { await abrirDialogo(); return ana.page.locator('.seg-item b').allTextContents() })()
     if (modos.join('|') !== 'Fluida|Óptima|Cine') throw new Error('los modos deberían ser Fluida, Óptima y Cine: ' + modos)
@@ -1354,8 +1366,7 @@ async function control() {
   const shortcutOn = (p) => p.app.evaluate(({ globalShortcut }, k) => globalShortcut.isRegistered(k), SHORTCUT)
   const toasts = (p) => p.page.locator('.toast').allTextContents()
   const diaCompartir = async (p) => {
-    if (!(await p.page.locator('.seg-item').count())) await p.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
-    await p.page.waitForSelector('.seg-item', { timeout: 90000 })
+    await abrirCompartir(p)
   }
   try {
     console.log('Control remoto de pantalla (permiso, aviso, atajo de emergencia y entrada)')
@@ -1522,8 +1533,7 @@ async function controlReal() {
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2, 30000, 'Ana y Beto se ven')
     await beto.app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }) }) // «Permitir esta vez»
     await everyone([ana, beto], (p) => p.page.locator('.vch .ch', { hasText: 'General' }).click())
-    if (!(await beto.page.locator('.seg-item').count())) await beto.page.locator('.round[aria-label="Compartir pantalla"]').click({ timeout: 10000 })
-    await beto.page.waitForSelector('.seg-item', { timeout: 90000 })
+    await abrirCompartir(beto)
     await beto.page.locator('.seg-item', { hasText: 'Fluida' }).click()
     await beto.page.locator('.src-card').first().click()
     await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana ve el botón de ver')
