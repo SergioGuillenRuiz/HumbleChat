@@ -42,7 +42,7 @@ class X11Injector {
     const x11 = require('x11')
     return new Promise((resolve, reject) => {
       let done = false
-      const fail = (e) => { if (done) { this.error = this.error || e; return } done = true; this.closed = true; reject(e instanceof Error ? e : new Error(String(e))) }
+      const fail = (e) => { if (done) { this.error = this.error || e; return } done = true; this.closed = true; reject(e instanceof Error && e.message ? e : new Error('no se pudo conectar con la pantalla X11 ' + this.env.DISPLAY + (e && (e.code || e.message) ? ' (' + (e.code || e.message) + ')' : ''))) }
       let timer = setTimeout(() => fail(new Error('X11 no responde')), 5000)
       const clear = () => { clearTimeout(timer); timer = null }
       try {
