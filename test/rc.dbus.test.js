@@ -206,7 +206,7 @@ test('si nos llaman a nosotros se contesta «no existe» (nadie se queda esperan
 // ───────────── Servidores que se portan mal ─────────────
 
 
-test('autenticación rechazada, servidor mudo, basura o mensaje enorme: falla limpio y rápido', async () => {
+test('autenticación rechazada, servidor mudo, basura o mensaje enorme: falla limpio y rápido', { skip: process.platform === 'win32' && 'el bus de sesión por socket de Unix solo existe en Linux' }, async () => {
   // (se usa un socket de Unix en un directorio temporal)
   const fs = require('fs'); const os = require('os'); const path = require('path')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-dbus-'))

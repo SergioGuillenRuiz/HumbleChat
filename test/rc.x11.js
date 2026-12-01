@@ -175,7 +175,8 @@ test('cerrar: después de close() todo lanza y no se inyecta nada más', async (
 })
 
 test('un DISPLAY que no existe o no es local falla rápido y con un motivo, sin colgarse', async () => {
-  for (const d of [':99', 'otrohost:0', '']) {
+  // (no «:99»: es el display que usa xvfb-run en el CI y sí existe)
+  for (const d of [':987', 'otrohost:0', '']) {
     const t = Date.now()
     await assert.rejects(() => new X11Injector({ env: { DISPLAY: d } }).init(), (e) => e instanceof Error && e.message.length > 0, d)
     assert.ok(Date.now() - t < 6000, 'rápido: ' + d)

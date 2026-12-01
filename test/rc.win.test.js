@@ -160,6 +160,10 @@ test('cerrar: después nada se inyecta y se puede repetir; y se puede volver a i
   again.moveTo(3, 3)
   const real = require('koffi')
   const a = mk({ koffi: real }); const b = mk({ koffi: real })
-  await assert.rejects(() => a.init(), (e) => /user32|dll|load/i.test(e.message) || e instanceof Error) // en Linux no hay user32: falla limpio
-  await assert.rejects(() => b.init(), (e) => e instanceof Error)
+  if (process.platform === 'win32') { // aquí user32 sí existe: los dos inician bien y cierran
+    await a.init(); await b.init(); a.close(); b.close()
+  } else {
+    await assert.rejects(() => a.init(), (e) => /user32|dll|load/i.test(e.message) || e instanceof Error) // en Linux no hay user32: falla limpio
+    await assert.rejects(() => b.init(), (e) => e instanceof Error)
+  }
 })
