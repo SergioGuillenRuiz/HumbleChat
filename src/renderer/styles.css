@@ -790,7 +790,10 @@ textarea:disabled { cursor: not-allowed; opacity: .75; }
 
 /* ── Control remoto de pantalla ── */
 .theater-video.rc-on { outline: 3px solid #e5484d; outline-offset: -3px; }
-.theater-video.rc-on .theater-bar { opacity: 1; background: linear-gradient(rgba(150, 20, 25, .85), transparent); }
+/* Mientras se controla, la barra se reduce a un botón arriba en el centro: justo donde el anfitrión tiene su aviso (que el ratón no puede
+   pisar), así no tapa nada que se pueda manejar (barras de título, menús y barras de tareas de arriba). */
+.theater-video.rc-on .theater-bar { opacity: 1; left: 50%; right: auto; transform: translateX(-50%); width: auto; padding: 6px 10px; border-radius: 0 0 12px 12px; background: rgba(179, 38, 30, .92); }
+.theater-video.rc-on .theater-bar > span, .theater-video.rc-on .theater-bar .lb-btn:not(.rc-release) { display: none; }
 .theater-video.rc-on video { cursor: crosshair; }
 .rc-release { background: #e5484d !important; color: #fff !important; }
 .rc-host { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #b3261e; color: #fff; }
