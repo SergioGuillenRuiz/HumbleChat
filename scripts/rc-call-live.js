@@ -17,6 +17,9 @@ const log = (...a) => console.log(...a)
 const step = (n, v) => { out.pasos[n] = v; log(n + ':', JSON.stringify(v)) }
 const notify = (title, body) => { try { spawn('notify-send', ['-u', 'critical', title, body], { stdio: 'ignore' }).on('error', () => {}) } catch {} }
 const count = (p, sel) => p.page.locator(sel).count()
+const logs = { Ana: '', Beto: '' } // lo que escriben por consola las dos aplicaciones (el control remoto cuenta ahí por qué empieza o no)
+const spy = (p) => { for (const f of ['stdout', 'stderr']) p.app.process()[f]?.on('data', (d) => { logs[p.name] = (logs[p.name] + d).slice(-6000) }) }
+const toasts = (p) => p.page.locator('.toast').allTextContents().catch(() => [])
 
 ;(async () => {
   const net = await startNet()
@@ -28,6 +31,7 @@ const count = (p, sel) => p.page.locator(sel).count()
     // Así la captura es la real del escritorio; el micrófono real se silencia nada más entrar en la llamada.
     const beto = await launch(net, 'Beto', { size: [940, 600], fakeMedia: false }); apps.push(beto)
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2 && (await count(beto, '.member:not(.offline)')) === 2, 60000, 'Ana y Beto se ven')
+    spy(ana); spy(beto)
     for (const p of [ana, beto]) await p.page.locator('.vch .ch', { hasText: 'General' }).click({ force: true })
     await waitFor(async () => (await count(ana, '.vuser')) === 2, 30000, 'los dos en la llamada')
     for (const p of [ana, beto]) await p.page.locator('.round[aria-label^="Silenciar"]').first().click({ force: true }).catch(() => {}) // nadie habla: sin acoples
@@ -87,16 +91,25 @@ const count = (p, sel) => p.page.locator(sel).count()
       throw new Error('no aparece «Pedir control»')
     }
 
+    // Quien comparte tiene 30 s para pulsar «Permitir esta vez»: si no llega, la petición caduca (y cuenta como rechazo: dos intentos como mucho).
     const sesion = async (n) => {
-      notify(`HumbleChat · permisos de la sesión ${n}`, 'Pulsa «Permitir esta vez» en el aviso de HumbleChat y, después, acepta el permiso de control del escritorio.')
-      await ana.page.locator('.theater-video').hover({ force: true })
-      await ana.page.locator('.rc-ask').click({ force: true })
       const t0 = Date.now()
-      await waitFor(async () => (await count(ana, '.rc-release')) === 1, 240000, `Ana controla (sesión ${n})`)
-      return Date.now() - t0
+      const intentos = []
+      for (let intento = 1; intento <= 2; intento++) {
+        notify(`HumbleChat · AHORA (sesión ${n}, intento ${intento})`, 'Tienes 30 s: pulsa «Permitir esta vez» en el aviso de HumbleChat y, después, acepta el permiso de control del escritorio.')
+        await ana.page.locator('.theater-video').hover({ force: true })
+        await ana.page.locator('.rc-ask').click({ force: true })
+        await sleep(1500)
+        const fin = await waitFor(async () => (await count(ana, '.rc-release')) === 1 || (await count(ana, '.rc-ask')) === 1, 100000, 'respuesta').then(() => true, () => false)
+        if (await count(ana, '.rc-release') === 1) return { ms: Date.now() - t0, intentos }
+        intentos.push({ intento, terminoLaPeticion: fin, avisosDeAna: await toasts(ana) })
+        step(`sesion${n}_intento${intento}_fallido`, { avisosDeAna: await toasts(ana), logDeBeto: logs.Beto.split('\n').filter((l) => /rc|control/i.test(l)).slice(-6) })
+        await sleep(1500)
+      }
+      throw new Error(`no se concedió el control (${JSON.stringify(intentos)})`)
     }
 
-    const ms = await sesion(1)
+    const { ms } = await sesion(1)
     const ventanas = beto.app.windows().filter((w) => /rcbanner\.html/.test(w.url()))
     step('control_concedido', { ok: true, tardoMs: ms, avisoRojo: ventanas.length === 1, franjaEnBeto: (await count(beto, '.rc-host')) === 1 })
 
