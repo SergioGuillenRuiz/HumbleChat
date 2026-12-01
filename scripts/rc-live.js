@@ -44,6 +44,7 @@ const log = (...a) => console.log(...a)
     //    Cada medida va precedida de un movimiento aparte (para que siempre haya un evento nuevo) y se repite si algo la estropea
     //    (por ejemplo, la mano de la persona rozando el ratón de verdad).
     try { spawn('notify-send', ['HumbleChat · prueba del control remoto', 'No toques el ratón ni el teclado durante unos 20 segundos.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
+    await sleep(6000) // tiempo para soltar el ratón tras aceptar el permiso
     inj.moveTo(g.w / 2, g.h / 2)
     const enter = await until(() => events.find((e) => e.e === 'enter' || e.e === 'motion'), 5000, 'el puntero entra en la ventana').catch((e) => { out.steps.entrada = { ok: false, motivo: e.message }; return null })
     if (!enter) throw new Error('el puntero no llegó a la ventana de observación: no se sigue (sin clics ni teclas)')
@@ -55,12 +56,20 @@ const log = (...a) => console.log(...a)
       const m = since(tm, 'motion').pop()
       return m ? { x: Math.round(m.x), y: Math.round(m.y) } : null
     }
-    const base = await measure(0, 0)
+    // Una medida solo vale si dos seguidas coinciden (si la persona toca el ratón de verdad, no coinciden y se repite)
+    const stable = async (dx, dy) => {
+      for (let i = 0; i < 6; i++) {
+        const a = await measure(dx, dy); const b = await measure(dx, dy)
+        if (a && b && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1) return b
+      }
+      return null
+    }
+    const base = await stable(0, 0)
     const pts = []
     for (const [dx, dy] of [[100, 0], [100, 60], [-100, -60], [200, 100], [0, 0]]) {
-      let visto = null; let bien = false; let intentos = 0
-      while (intentos < 3 && !bien) { intentos++; visto = await measure(dx, dy); bien = !!base && !!visto && Math.abs(visto.x - base.x - dx) <= 2 && Math.abs(visto.y - base.y - dy) <= 2 }
-      pts.push({ dx, dy, visto, ok: bien, intentos })
+      const visto = await stable(dx, dy)
+      const bien = !!base && !!visto && Math.abs(visto.x - base.x - dx) <= 2 && Math.abs(visto.y - base.y - dy) <= 2
+      pts.push({ dx, dy, visto, ok: bien })
     }
     out.steps.movimiento = { base, puntos: pts, ok: !!base && pts.every((p) => p.ok) }
     log('movimiento:', JSON.stringify(out.steps.movimiento))
