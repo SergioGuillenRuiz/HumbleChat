@@ -1020,7 +1020,13 @@ async function startShare() {
     })
     if (choice.audio && !screen.getAudioTracks().length) toast('No se pudo capturar el audio del sistema; se comparte solo la imagen.', 'warn')
     shareRc = false
-    try { const st = screen.getVideoTracks()[0]?.getSettings?.() || {}; shareRc = !!(await window.humble.rcShare(true, choice.id || null, { w: st.width, h: st.height }))?.rc } catch {} // ¿se puede ceder el control de esta pantalla? (solo enteras; en Wayland lo decide el tamaño de lo compartido)
+    try { // ¿se puede ceder el control de esta pantalla? (solo enteras; en Wayland lo decide el tamaño de lo compartido)
+      const st = screen.getVideoTracks()[0]?.getSettings?.() || {}
+      // En Wayland (portal) getSettings() NO dice lo que mide lo compartido: con «crop-and-scale» devuelve lo PEDIDO (2560x1440 sobre un monitor de
+      // 1920x1080; medido en un GNOME real, y por eso no salía «Pedir control»). Solo el fotograma real lo dice.
+      const real = choice.id ? null : await frameSize(screen)
+      shareRc = !!(await window.humble.rcShare(true, choice.id || null, { w: real?.w || st.width, h: real?.h || st.height, cw: p.cap.w, ch: p.cap.h }))?.rc
+    } catch {}
   } catch (e) {
     screen = null
     console.warn('compartir pantalla:', e?.name, e?.message)
@@ -1036,6 +1042,20 @@ async function startShare() {
   publish()
   bus.emit('voice')
   bus.emit('streams')
+}
+
+/** Tamaño real de los fotogramas de una captura (null si no llega ninguno en 3 s). */
+function frameSize(stream) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video')
+    v.muted = true
+    let t = 0
+    const end = () => { clearTimeout(t); const r = v.videoWidth ? { w: v.videoWidth, h: v.videoHeight } : null; v.srcObject = null; resolve(r) }
+    t = setTimeout(end, 3000)
+    v.onloadedmetadata = end
+    v.srcObject = stream
+    v.play().catch(() => {})
+  })
 }
 
 function stopShare(update = true) {

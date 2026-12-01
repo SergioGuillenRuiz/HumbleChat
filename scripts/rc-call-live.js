@@ -24,11 +24,14 @@ const count = (p, sel) => p.page.locator(sel).count()
   try {
     notify('HumbleChat · prueba de llamada real', 'Se abren dos ventanas (Ana y Beto). Te pediré aceptar tres permisos: sigue los avisos.')
     const ana = await launch(net, 'Ana', { size: [940, 600] }); apps.push(ana)
-    const beto = await launch(net, 'Beto', { size: [940, 600] }); apps.push(beto)
+    // Beto SIN medios falsos: HUMBLECHAT_FAKE_MEDIA también falsea la captura de pantalla (no sale el portal y siempre da el tamaño pedido).
+    // Así la captura es la real del escritorio; el micrófono real se silencia nada más entrar en la llamada.
+    const beto = await launch(net, 'Beto', { size: [940, 600], fakeMedia: false }); apps.push(beto)
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2 && (await count(beto, '.member:not(.offline)')) === 2, 60000, 'Ana y Beto se ven')
-    for (const p of [ana, beto]) await p.page.locator('.vch .ch', { hasText: 'General' }).click()
+    for (const p of [ana, beto]) await p.page.locator('.vch .ch', { hasText: 'General' }).click({ force: true })
     await waitFor(async () => (await count(ana, '.vuser')) === 2, 30000, 'los dos en la llamada')
-    step('llamada', { ok: true })
+    for (const p of [ana, beto]) await p.page.locator('.round[aria-label^="Silenciar"]').first().click({ force: true }).catch(() => {}) // nadie habla: sin acoples
+    step('llamada', { ok: true, microsApagados: [await count(ana, '.round.off'), await count(beto, '.round.off')] })
 
     // Observadores en las dos ventanas: qué recibe de verdad cada una
     for (const p of [ana, beto]) {
@@ -40,27 +43,54 @@ const count = (p, sel) => p.page.locator(sel).count()
     }
     const eventos = (p, kind) => p.page.evaluate((k) => window.__ev.filter((e) => e[0] === k), kind)
 
+    // Qué pide y qué devuelve de verdad el sistema al compartir (para saber por qué se concede o no el control)
+    await beto.page.evaluate(() => {
+      const md = navigator.mediaDevices; const orig = md.getDisplayMedia.bind(md)
+      md.getDisplayMedia = async (c) => {
+        const t0 = performance.now(); const s = await orig(c); const t = s.getVideoTracks()[0]
+        window.__dm = { pedido: c && c.video, recibido: [t.getSettings()], etiqueta: t.label, tardoMs: Math.round(performance.now() - t0) }
+        const v = document.createElement('video'); v.muted = true; v.srcObject = s
+        v.onloadedmetadata = v.onresize = () => { window.__dm.real = [v.videoWidth, v.videoHeight] }
+        v.play().catch(() => {}); window.__dmv = v
+        return s
+      }
+    })
     // 1) Beto comparte la pantalla (el sistema pregunta qué)
-    notify('HumbleChat · permiso 1 de 3', 'Elige el MONITOR entero (pestaña Pantalla) y pulsa Compartir.')
-    await beto.page.locator('.round[aria-label="Compartir pantalla"]').click()
+    notify('HumbleChat · permiso 1 de 3', process.argv.includes('--ventana') ? 'Esta vez elige UNA VENTANA (no el monitor) y pulsa Compartir.' : 'Elige el MONITOR entero (pestaña Pantalla) y pulsa Compartir.')
+    await beto.page.locator('.round[aria-label="Compartir pantalla"]').click({ force: true })
     const cont = beto.page.locator('.btn.brand', { hasText: 'Continuar' })
-    if (await cont.count() || await beto.page.waitForSelector('.btn.brand', { timeout: 10000 }).then(() => true, () => false)) await cont.click()
+    if (await cont.count() || await beto.page.waitForSelector('.btn.brand', { timeout: 10000 }).then(() => true, () => false)) await cont.click({ force: true })
     await waitFor(async () => (await count(beto, '.round.on')) === 1, 180000, 'Beto comparte la pantalla')
     await waitFor(async () => (await count(ana, '.tile-watch')) > 0, 30000, 'Ana ve el botón de ver')
-    await ana.page.locator('.tile-watch').click()
+    await ana.page.locator('.tile-watch').click({ force: true })
     await waitFor(() => ana.page.evaluate(() => { const v = document.querySelector('.theater video'); return !!v && v.videoWidth > 0 }), 60000, 'Ana recibe la pantalla')
     step('compartir', { ok: true })
+    if (process.argv.includes('--captura')) { // solo medir qué entrega el sistema (sin pedir control)
+      await sleep(2500)
+      const dm = await beto.page.evaluate(() => ({ ...window.__dm, ahora: window.__dmv && [window.__dmv.videoWidth, window.__dmv.videoHeight] }))
+      const ozone = require('child_process').execSync("ps -eo args | grep -o -- '--ozone-platform=[a-z]*' | sort | uniq -c || true", { encoding: 'utf8' }).trim()
+      step('captura', { ...dm, ozone, pantallas: await beto.app.evaluate(({ screen }) => screen.getAllDisplays().map((x) => ({ w: x.bounds.width, h: x.bounds.height, f: x.scaleFactor }))) })
+      out.ok = true
+      return
+    }
 
     // 2) ¿Sale «Pedir control»? (aquí se jugaba que en Wayland saliera: Chromium llama «ventana» a toda captura)
     const sale = await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 20000, 'aparece «Pedir control»').then(() => true, () => false)
     const diag = await beto.page.evaluate(() => window.humble.diag()).catch(() => null)
     step('boton_pedir_control', { ok: sale, diagnostico: diag?.rc || null })
-    if (!sale) throw new Error('no aparece «Pedir control»: ' + JSON.stringify(diag?.rc))
+    if (!sale) {
+      const dm = await beto.page.evaluate(() => window.__dm || null)
+      const pantallas = await beto.app.evaluate(({ screen }) => screen.getAllDisplays().map((x) => ({ w: x.bounds.width, h: x.bounds.height, f: x.scaleFactor })))
+      const set = dm && dm.recibido && dm.recibido[0]
+      const respuesta = set ? await beto.page.evaluate((v) => window.humble.rcShare(true, null, v), { w: set.width, h: set.height }) : null
+      step('porque_no_hay_boton', { capturaPedida: dm && dm.pedido, capturaRecibida: dm && dm.recibido, capturaReal: dm && dm.real, etiqueta: dm && dm.etiqueta, pantallas, respuestaDeRcShare: respuesta })
+      throw new Error('no aparece «Pedir control»')
+    }
 
     const sesion = async (n) => {
       notify(`HumbleChat · permisos de la sesión ${n}`, 'Pulsa «Permitir esta vez» en el aviso de HumbleChat y, después, acepta el permiso de control del escritorio.')
-      await ana.page.locator('.theater-video').hover()
-      await ana.page.locator('.rc-ask').click()
+      await ana.page.locator('.theater-video').hover({ force: true })
+      await ana.page.locator('.rc-ask').click({ force: true })
       const t0 = Date.now()
       await waitFor(async () => (await count(ana, '.rc-release')) === 1, 240000, `Ana controla (sesión ${n})`)
       return Date.now() - t0
