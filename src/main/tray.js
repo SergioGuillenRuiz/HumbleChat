@@ -17,9 +17,9 @@ function trayHostAvailable() {
 function createTray({ onShow, onToggleMute, onQuit }) {
   const icon = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 24, height: 24 })
   const tray = new Tray(icon)
-  tray.setToolTip('HumbleChat')
+  tray.setToolTip('Pchat')
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Abrir HumbleChat', click: onShow },
+    { label: 'Abrir Pchat', click: onShow },
     { label: 'Silenciar o activar micrófono', click: onToggleMute },
     { type: 'separator' },
     { label: 'Salir', click: onQuit }

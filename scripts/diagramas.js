@@ -55,7 +55,7 @@ const lock = (x, y) => `<g transform="translate(${x} ${y})" filter="url(#shadow)
 function malla() {
   const W = 1200
   const H = 800
-  let s = head(W, H, 'Cómo se conecta una sala de HumbleChat', 'Tres pasos: los equipos preguntan a un directorio público quién más está en la sala; después cada equipo se conecta directamente con todos los demás formando una malla cifrada; y cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí.')
+  let s = head(W, H, 'Cómo se conecta una sala de Pchat', 'Tres pasos: los equipos preguntan a un directorio público quién más está en la sala; después cada equipo se conecta directamente con todos los demás formando una malla cifrada; y cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí.')
   s += `<text x="${W / 2}" y="62" text-anchor="middle" class="title">Una sala: todos conectados con todos, sin servidor en medio</text>`
   const px = [24, 420, 816]
   px.forEach((x) => { s += panel(x, 100, 360, 600) })
@@ -115,7 +115,7 @@ function malla() {
 function llamadas() {
   const W = 1200
   const H = 600
-  let s = head(W, H, 'Los caminos de una llamada en HumbleChat', 'La voz, la cámara y la pantalla buscan solas el mejor camino entre dos equipos: primero directo; si en 4 segundos no conecta, por la misma conexión que usa el chat; si tampoco, por un amigo que hace de puente; y por último por un servidor TURN, solo si está configurado.')
+  let s = head(W, H, 'Los caminos de una llamada en Pchat', 'La voz, la cámara y la pantalla buscan solas el mejor camino entre dos equipos: primero directo; si en 4 segundos no conecta, por la misma conexión que usa el chat; si tampoco, por un amigo que hace de puente; y por último por un servidor TURN, solo si está configurado.')
   s += `<text x="${W / 2}" y="62" text-anchor="middle" class="title">Una llamada busca sola el mejor camino</text>`
   const xs = [24, 321, 618, 915]
   const pw = 261

@@ -3,7 +3,7 @@
 import { h } from '../util.js'
 
 const REASON = {
-  outdated: 'Hay una versión más nueva y HumbleChat solo funciona con la última.',
+  outdated: 'Hay una versión más nueva y Pchat solo funciona con la última.',
   'known-outdated': 'No hay conexión para comprobarlo, pero ya se vio una versión más nueva que la tuya.'
 }
 
@@ -20,7 +20,7 @@ export function renderGate(root, u) {
   ]
   if (manual) {
     body.push(
-      h('p.muted', 'Descarga la versión nueva, instálala y vuelve a abrir HumbleChat. Mientras tanto no se conecta a tus amigos.'),
+      h('p.muted', 'Descarga la versión nueva, instálala y vuelve a abrir Pchat. Mientras tanto no se conecta a tus amigos.'),
       h('button.btn.brand.big#gate-download', { onclick: open }, `Descargar la versión ${u.version}`),
       h('div.row', h('button.btn.secondary#gate-recheck', { onclick: async (e) => { e.target.disabled = true; await window.humble.updateRecheck().catch(() => {}); e.target.disabled = false } }, 'Ya la instalé, volver a comprobar'),
         h('button.btn.secondary#gate-quit', { onclick: () => window.humble.quit() }, 'Salir'))

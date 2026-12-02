@@ -1,4 +1,4 @@
-# Maintainer: HumbleChat
+# Maintainer: Pchat
 # Compila la última versión desde el repositorio (sin la llave de sala: la aplicación pide el código al abrirse).
 #   cd packaging/aur && makepkg -si
 pkgname=humblechat-git
@@ -37,7 +37,7 @@ package() {
   install -Dm644 build/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/humblechat.png"
   install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/humblechat.desktop" <<DESKTOP
 [Desktop Entry]
-Name=HumbleChat
+Name=Pchat
 Comment=Chat de texto, voz y vídeo para tu grupo de amigos
 Exec=/usr/bin/humblechat %U
 Icon=humblechat

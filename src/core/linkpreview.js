@@ -97,7 +97,7 @@ async function fetchPreview(rawUrl, { lookup = dns.lookup, allowPrivate = false,
       const lib = url.protocol === 'https:' ? https : http
       const req = lib.request({
         host, port: url.port || undefined, path: url.pathname + url.search, method: 'GET', servername: net.isIP(host) ? undefined : host,
-        headers: { 'user-agent': 'Mozilla/5.0 (compatible; HumbleChat link preview)', accept: 'text/html,application/xhtml+xml', 'accept-language': 'es,en;q=0.8', host: url.host },
+        headers: { 'user-agent': 'Mozilla/5.0 (compatible; Pchat link preview)', accept: 'text/html,application/xhtml+xml', 'accept-language': 'es,en;q=0.8', host: url.host },
         lookup: (_h, _o, cb) => (_o?.all ? cb(null, [{ address: addr.address, family: addr.family }]) : cb(null, addr.address, addr.family)), // conecta a la IP ya comprobada
         timeout: Math.max(500, deadline - Date.now())
       }, resolve)

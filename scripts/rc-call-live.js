@@ -25,7 +25,7 @@ const toasts = (p) => p.page.locator('.toast').allTextContents().catch(() => [])
   const net = await startNet()
   const apps = []
   try {
-    notify('HumbleChat · prueba de llamada real', 'Se abren dos ventanas (Ana y Beto). Te pediré aceptar tres permisos: sigue los avisos.')
+    notify('Pchat · prueba de llamada real', 'Se abren dos ventanas (Ana y Beto). Te pediré aceptar tres permisos: sigue los avisos.')
     const ana = await launch(net, 'Ana', { size: [940, 600] }); apps.push(ana)
     // Beto SIN medios falsos: HUMBLECHAT_FAKE_MEDIA también falsea la captura de pantalla (no sale el portal y siempre da el tamaño pedido).
     // Así la captura es la real del escritorio; el micrófono real se silencia nada más entrar en la llamada.
@@ -60,7 +60,7 @@ const toasts = (p) => p.page.locator('.toast').allTextContents().catch(() => [])
       }
     })
     // 1) Beto comparte la pantalla (el sistema pregunta qué)
-    notify('HumbleChat · permiso 1 de 3', process.argv.includes('--ventana') ? 'Esta vez elige UNA VENTANA (no el monitor) y pulsa Compartir.' : 'Elige el MONITOR entero (pestaña Pantalla) y pulsa Compartir.')
+    notify('Pchat · permiso 1 de 3', process.argv.includes('--ventana') ? 'Esta vez elige UNA VENTANA (no el monitor) y pulsa Compartir.' : 'Elige el MONITOR entero (pestaña Pantalla) y pulsa Compartir.')
     await beto.page.locator('.round[aria-label="Compartir pantalla"]').click({ force: true })
     const cont = beto.page.locator('.btn.brand', { hasText: 'Continuar' })
     if (await cont.count() || await beto.page.waitForSelector('.btn.brand', { timeout: 10000 }).then(() => true, () => false)) await cont.click({ force: true })
@@ -96,7 +96,7 @@ const toasts = (p) => p.page.locator('.toast').allTextContents().catch(() => [])
       const t0 = Date.now()
       const intentos = []
       for (let intento = 1; intento <= 2; intento++) {
-        notify(`HumbleChat · AHORA (sesión ${n}, intento ${intento})`, 'Tienes 30 s: pulsa «Permitir esta vez» en el aviso de HumbleChat y, después, acepta el permiso de control del escritorio.')
+        notify(`Pchat · AHORA (sesión ${n}, intento ${intento})`, 'Tienes 30 s: pulsa «Permitir esta vez» en el aviso de Pchat y, después, acepta el permiso de control del escritorio.')
         await ana.page.locator('.theater-video').hover({ force: true })
         await ana.page.locator('.rc-ask').click({ force: true })
         await sleep(1500)
@@ -160,7 +160,7 @@ const toasts = (p) => p.page.locator('.toast').allTextContents().catch(() => [])
       await ana.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(false)).catch(() => {})
       await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 30000, 'el botón vuelve')
       await sesion(2)
-      notify('HumbleChat · prueba de parada', 'AHORA corta el control tú: botón «Detener» de esta notificación, del aviso rojo o del indicador de GNOME. Tienes 3 minutos.')
+      notify('Pchat · prueba de parada', 'AHORA corta el control tú: botón «Detener» de esta notificación, del aviso rojo o del indicador de GNOME. Tienes 3 minutos.')
       const t0 = Date.now()
       const cortado = await waitFor(async () => (await count(ana, '.rc-release')) === 0, 180000, 'la persona corta').then(() => true, () => false)
       const toasts = await ana.page.locator('.toast').allTextContents().catch(() => [])

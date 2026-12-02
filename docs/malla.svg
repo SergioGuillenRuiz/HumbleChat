@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="t d">
-<title id="t">Cómo se conecta una sala de HumbleChat</title><desc id="d">Tres pasos: los equipos preguntan a un directorio público quién más está en la sala; después cada equipo se conecta directamente con todos los demás formando una malla cifrada; y cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí.</desc>
+<title id="t">Cómo se conecta una sala de Pchat</title><desc id="d">Tres pasos: los equipos preguntan a un directorio público quién más está en la sala; después cada equipo se conecta directamente con todos los demás formando una malla cifrada; y cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí.</desc>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1026"/><stop offset="1" stop-color="#1c2148"/></linearGradient>
   <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#5865f2" stop-opacity=".35"/><stop offset="1" stop-color="#5865f2" stop-opacity="0"/></radialGradient>

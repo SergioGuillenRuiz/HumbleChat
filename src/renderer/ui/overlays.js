@@ -293,7 +293,7 @@ async function buildReport(voice) {
   const line = (k, v) => `${k.padEnd(22)} ${v}`
   const d = await window.humble.diag()
   const out = [
-    'HumbleChat ' + d.version + ' · ' + d.platform + ' ' + d.arch + ' · Electron ' + d.electron,
+    'Pchat ' + d.version + ' · ' + d.platform + ' ' + d.arch + ' · Electron ' + d.electron,
     line('Red P2P', { online: 'conectada', connecting: 'buscando…', offline: 'sin Internet' }[d.status.state] || d.status.state),
     line('Servicios de red', d.network),
     line('Cifrado de datos', { os: 'activo (llavero del sistema)', file: 'activo, pero SIN llavero del sistema: la clave está en un archivo junto a los datos (protege poco)', env: 'activo (clave de pruebas)' }[d.vault] || 'no'),
@@ -369,7 +369,7 @@ function overlayBox() {
     const btn = h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(on), dataset: { ov: 'overlay' }, onclick: () => set({ overlay: !on }) }, h('span.knob'))
     box.replaceChildren(
       h('h3.sub', 'Superposición sobre otras ventanas'),
-      h('div.sw-row', h('div', h('div.sw-label', 'Ver quién habla encima del juego'), h('div.muted', 'Una lista pequeña en una esquina de la pantalla mientras estás en una llamada y HumbleChat no está delante. No recibe clics ni toma el teclado. En un juego a pantalla completa «exclusiva» puede no verse: usa la ventana sin bordes.')), btn),
+      h('div.sw-row', h('div', h('div.sw-label', 'Ver quién habla encima del juego'), h('div.muted', 'Una lista pequeña en una esquina de la pantalla mientras estás en una llamada y Pchat no está delante. No recibe clics ni toma el teclado. En un juego a pantalla completa «exclusiva» puede no verse: usa la ventana sin bordes.')), btn),
       on && h('div.ov-grid',
         h('div.field', h('div.label', 'Esquina'), opts('overlayCorner', 'tr', [['tl', '↖ Arriba izquierda'], ['tr', '↗ Arriba derecha'], ['bl', '↙ Abajo izquierda'], ['br', '↘ Abajo derecha']])),
         h('div.field', h('div.label', 'Tamaño'), opts('overlaySize', 'm', [['s', 'Pequeño'], ['m', 'Mediano'], ['l', 'Grande']])),
@@ -743,8 +743,8 @@ export function openSettings(voice, startTab = 'account') {
       h('h3.sub', 'Control remoto de pantalla'),
       state.rcClipHost
         ? sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard')
-        : h('div.sw-row', h('div', h('div.sw-label', 'Ofrecer copiar y pegar texto'), h('div.muted', 'No disponible en Wayland: el escritorio solo deja escribir en el portapapeles a la ventana que tiene el foco, y mientras te controlan no tienes HumbleChat delante. Tú sí puedes usarlo como controlador si el otro equipo es Windows o Linux con X11.'))),
-      h('div.sw-row', h('div', h('div.sw-label', 'Versión ' + state.version), h('div.muted', 'Las actualizaciones son obligatorias: HumbleChat solo funciona con la última versión. Solo se consultan las publicaciones públicas del proyecto.')),
+        : h('div.sw-row', h('div', h('div.sw-label', 'Ofrecer copiar y pegar texto'), h('div.muted', 'No disponible en Wayland: el escritorio solo deja escribir en el portapapeles a la ventana que tiene el foco, y mientras te controlan no tienes Pchat delante. Tú sí puedes usarlo como controlador si el otro equipo es Windows o Linux con X11.'))),
+      h('div.sw-row', h('div', h('div.sw-label', 'Versión ' + state.version), h('div.muted', 'Las actualizaciones son obligatorias: Pchat solo funciona con la última versión. Solo se consultan las publicaciones públicas del proyecto.')),
         h('button.btn.secondary.small', { onclick: () => { window.humble.updateCheck(); toast('Buscando actualizaciones…') } }, 'Buscar ahora')))
   }
 

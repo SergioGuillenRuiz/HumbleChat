@@ -42,7 +42,7 @@ const killMarked = () => { for (const p of marked()) { try { process.kill(p.pid,
 function build(version, out, feed) {
   execFileSync(path.join(ROOT, 'node_modules', '.bin', 'electron-builder'), ['--config', 'test/autoupdate/builder.config.js', '--linux', '--x64', '--publish', 'never'],
     { cwd: ROOT, env: { ...process.env, AU_OUT: out, AU_VERSION: version, AU_FEED: feed }, stdio: 'pipe' })
-  return path.join(out, `HumbleChat-${version}-x86_64.AppImage`)
+  return path.join(out, `Pchat-${version}-x86_64.AppImage`)
 }
 
 ;(async () => {
@@ -76,7 +76,7 @@ function build(version, out, feed) {
     const newImage = build('0.0.2', newDir, base + '/')
     const work = path.join(tmp, 'instalada')
     fs.mkdirSync(work, { recursive: true })
-    const installed = path.join(work, 'HumbleChat.AppImage')
+    const installed = path.join(work, 'Pchat.AppImage')
     fs.copyFileSync(oldImage, installed)
     fs.chmodSync(installed, 0o755)
     const before = sha(installed)

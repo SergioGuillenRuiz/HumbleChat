@@ -398,7 +398,7 @@ async function sistema() {
 /**
  * Superposición de «quién habla» con Electron REAL: una ventanita transparente, siempre encima, que no recibe clics ni foco, en la esquina
  * elegida; con los nombres de la llamada; que se mueve al cambiar el ajuste y desaparece al apagarlo o al salir de la llamada.
- * (HUMBLECHAT_OVERLAY_TEST: se ve aunque HumbleChat esté delante; fuera de las pruebas solo se ve cuando está detrás.)
+ * (HUMBLECHAT_OVERLAY_TEST: se ve aunque Pchat esté delante; fuera de las pruebas solo se ve cuando está detrás.)
  */
 async function superposicion() {
   const net = await startNet()
@@ -1266,7 +1266,7 @@ async function exportar() {
     await ana.page.locator('.st-content .btn', { hasText: 'Exportar esta sala' }).click()
     await waitFor(async () => /Listo: 3 mensajes/.test(await ana.page.textContent('.st-content')), 15000, 'exportación terminada')
     const dirs = fs.readdirSync(out)
-    if (dirs.length !== 1 || !/^HumbleChat-.+-\d{4}-\d\d-\d\d/.test(dirs[0])) throw new Error('carpeta de la exportación: ' + dirs.join(','))
+    if (dirs.length !== 1 || !/^Pchat-.+-\d{4}-\d\d-\d\d/.test(dirs[0])) throw new Error('carpeta de la exportación: ' + dirs.join(','))
     const dir = path.join(out, dirs[0])
     const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8')
     const json = JSON.parse(fs.readFileSync(path.join(dir, 'historial.json'), 'utf8'))

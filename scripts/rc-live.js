@@ -33,7 +33,7 @@ const log = (...a) => console.log(...a)
     out.window = events.find((e) => e.e === 'ready')
     log('ventana de observación lista:', JSON.stringify(out.window))
     log(`>>> AHORA: GNOME te va a enseñar un permiso de «control remoto / compartir pantalla». Acéptalo (tienes ${espera} s) <<<`)
-    try { spawn('notify-send', ['-u', 'critical', 'HumbleChat · prueba del control remoto', `Acepta el permiso de compartir pantalla y control que te va a enseñar GNOME (tienes ${espera} s).`], { stdio: 'ignore' }).on('error', () => {}) } catch {}
+    try { spawn('notify-send', ['-u', 'critical', 'Pchat · prueba del control remoto', `Acepta el permiso de compartir pantalla y control que te va a enseñar GNOME (tienes ${espera} s).`], { stdio: 'ignore' }).on('error', () => {}) } catch {}
     const t0 = Date.now()
     await inj.init()
     out.steps.sesion = { ok: true, tardoMs: Date.now() - t0, monitor: inj.geometry() }
@@ -43,7 +43,7 @@ const log = (...a) => console.log(...a)
     // 1) Movimiento: al centro del monitor y a varios desplazamientos; se comprueba lo que ve la ventana.
     //    Cada medida va precedida de un movimiento aparte (para que siempre haya un evento nuevo) y se repite si algo la estropea
     //    (por ejemplo, la mano de la persona rozando el ratón de verdad).
-    try { spawn('notify-send', ['HumbleChat · prueba del control remoto', 'No toques el ratón ni el teclado durante unos 20 segundos.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
+    try { spawn('notify-send', ['Pchat · prueba del control remoto', 'No toques el ratón ni el teclado durante unos 20 segundos.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
     await sleep(6000) // tiempo para soltar el ratón tras aceptar el permiso
     inj.moveTo(g.w / 2, g.h / 2)
     const enter = await until(() => events.find((e) => e.e === 'enter' || e.e === 'motion'), 5000, 'el puntero entra en la ventana').catch((e) => { out.steps.entrada = { ok: false, motivo: e.message }; return null })

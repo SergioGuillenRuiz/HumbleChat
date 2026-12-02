@@ -148,7 +148,7 @@ function createRemoteControl(d) {
   const clipApi = clipboard && typeof clipboard.readText === 'function' && typeof clipboard.writeText === 'function'
     ? { read: async () => String((await clipboard.readText()) ?? ''), write: async (t) => { await clipboard.writeText(String(t)) } } : null
   // En Wayland (medido en un GNOME real) una ventana SIN foco no puede escribir en el portapapeles del sistema, y mientras te controlan no tienes
-  // HumbleChat delante: como anfitrión no se ofrece. Como controlador sí vale (el portapapeles se toca justo al pulsar el botón, con la ventana delante).
+  // Pchat delante: como anfitrión no se ofrece. Como controlador sí vale (el portapapeles se toca justo al pulsar el botón, con la ventana delante).
   const hostClip = wayland ? null : clipApi
 
   async function confirm(info, signal) {

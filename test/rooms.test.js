@@ -30,7 +30,7 @@ test('la primera sala nueva usa su carpeta propia; las demás, otra; nombres y p
   const k1 = key(); const k2 = key()
   const a = s.add(k1)
   const b = s.add(k2, { name: '  Los   del   fútbol  ' })
-  assert.equal(a.name, 'HumbleChat')
+  assert.equal(a.name, 'Pchat')
   assert.equal(b.name, 'Los del fútbol', 'espacios normalizados')
   assert.notEqual(s.dirOf(a), s.dirOf(b))
   assert.equal(s.dirOf(a), path.join(d, 'rooms', fingerprint(k1)))
@@ -332,4 +332,16 @@ test('«llegando»: quien entra con el código de una sala ajena queda marcado h
   assert.equal(new RoomStore(dir).get(a.id).joining, undefined, 'y al admitirlo se quita')
   const mine = s.add(key(), { founder: true, joining: true })
   assert.equal(mine.joining, undefined, 'quien crea la sala nunca está «llegando»')
+})
+
+test('una sala guardada con el nombre por defecto de antes (HumbleChat) pasa a llamarse Pchat; las demás conservan el suyo', () => {
+  const d = tmp()
+  const k1 = key(); const k2 = key(); const k3 = key()
+  fs.writeFileSync(path.join(d, 'rooms.json'), JSON.stringify({ active: fingerprint(k1), rooms: [
+    { id: fingerprint(k1), key: k1, name: 'HumbleChat', dir: 'data', addedAt: 1 },
+    { id: fingerprint(k2), key: k2, name: 'Los del fútbol', dir: 'rooms/x', addedAt: 2 },
+    { id: fingerprint(k3), key: k3, name: 'humblechat', dir: 'rooms/y', addedAt: 3 }
+  ] }))
+  const s = new RoomStore(d)
+  assert.deepEqual(s.list().map((r) => r.name), ['Pchat', 'Los del fútbol', 'humblechat'])
 })

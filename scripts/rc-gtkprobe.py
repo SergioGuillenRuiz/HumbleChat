@@ -14,7 +14,7 @@ class App(Gtk.Application):
         super().__init__(application_id='org.humblechat.RcProbe')
 
     def do_activate(self):
-        win = Gtk.ApplicationWindow(application=self, title='HumbleChat · prueba del control remoto (se cierra sola)')
+        win = Gtk.ApplicationWindow(application=self, title='Pchat · prueba del control remoto (se cierra sola)')
         win.set_default_size(720, 460)
         area = Gtk.DrawingArea()
         area.set_hexpand(True); area.set_vexpand(True)

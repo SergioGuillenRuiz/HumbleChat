@@ -1,7 +1,7 @@
 'use strict'
 // Lógica pura del bloqueo por versión: sin Electron ni red propia, para poder probarla entera.
 //
-// Regla: HumbleChat solo funciona si es la última versión publicada. Si hay una más nueva, la aplicación no
+// Regla: Pchat solo funciona si es la última versión publicada. Si hay una más nueva, la aplicación no
 // arranca la red ni deja usar el chat hasta actualizar. Si NO se puede comprobar (sin Internet, GitHub caído, límite
 // de peticiones), no se bloquea, salvo que ya se hubiera visto antes una versión más nueva que la actual.
 
@@ -60,7 +60,7 @@ async function tryFetch(fetchFn, url, opts, timeoutMs) {
  * a la etiqueta de la última publicación y no pasa por la API.
  */
 async function fetchLatest(fetchFn, url, { timeoutMs = 5000, fallbackUrl = null } = {}) {
-  const res = await tryFetch(fetchFn, url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'HumbleChat' } }, timeoutMs)
+  const res = await tryFetch(fetchFn, url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Pchat' } }, timeoutMs)
   if (res?.ok) {
     try {
       const rel = await res.json()
@@ -69,7 +69,7 @@ async function fetchLatest(fetchFn, url, { timeoutMs = 5000, fallbackUrl = null 
     } catch {}
   }
   if (!fallbackUrl) return null
-  const red = await tryFetch(fetchFn, fallbackUrl, { method: 'HEAD', redirect: 'follow', headers: { 'user-agent': 'HumbleChat' } }, timeoutMs)
+  const red = await tryFetch(fetchFn, fallbackUrl, { method: 'HEAD', redirect: 'follow', headers: { 'user-agent': 'Pchat' } }, timeoutMs)
   const m = red?.ok && /\/releases\/tag\/([^/?#]+)/.exec(red.url || '')
   const version = m ? parseVersion(decodeURIComponent(m[1])) : null
   return version ? { version, url: red.url } : null

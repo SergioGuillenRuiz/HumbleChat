@@ -4,7 +4,7 @@
 // El icono y los metadatos del .exe solo se incrustan al compilar EN Windows (en Linux haría falta wine).
 module.exports = {
   "appId": "com.humblechat.app",
-  "productName": "HumbleChat",
+  "productName": "Pchat",
   "executableName": "humblechat",
   "npmRebuild": false,
   "nodeGypRebuild": false,
@@ -52,21 +52,21 @@ module.exports = {
     ],
     "icon": "build/icon.png",
     signAndEditExecutable: process.platform === 'win32',
-    "artifactName": "HumbleChat-${version}-win.${ext}"
+    "artifactName": "Pchat-${version}-win.${ext}"
   },
   "portable": {
-    "artifactName": "HumbleChat-${version}-portable.${ext}"
+    "artifactName": "Pchat-${version}-portable.${ext}"
   },
   "nsis": {
     "oneClick": true,
     "createDesktopShortcut": "always",
     "createStartMenuShortcut": true,
-    "shortcutName": "HumbleChat",
-    "uninstallDisplayName": "HumbleChat",
+    "shortcutName": "Pchat",
+    "uninstallDisplayName": "Pchat",
     "perMachine": false,
     "runAfterFinish": true,
     "deleteAppDataOnUninstall": false,
-    "artifactName": "HumbleChat-Setup-${version}.${ext}"
+    "artifactName": "Pchat-Setup-${version}.${ext}"
   },
   "linux": {
     "target": [
@@ -87,11 +87,11 @@ module.exports = {
     "category": "Network;Chat;AudioVideo;",
     "synopsis": "Chat privado de texto y voz",
     "desktop": { "entry": { "StartupWMClass": "humblechat" } },
-    "artifactName": "HumbleChat-${version}.${ext}",
-    "maintainer": "HumbleChat <noreply@users.noreply.github.com>"
+    "artifactName": "Pchat-${version}.${ext}",
+    "maintainer": "Pchat <noreply@users.noreply.github.com>"
   },
   "appImage": {
-    "artifactName": "HumbleChat-${version}-x86_64.${ext}"
+    "artifactName": "Pchat-${version}-x86_64.${ext}"
   },
   "asarUnpack": [
     "**/*.node"
