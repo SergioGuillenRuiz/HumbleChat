@@ -355,6 +355,30 @@ function settingSwitch(label, help, key) {
   return h('div.sw-row', h('div', h('div.sw-label', label), h('div.muted', help)), btn)
 }
 
+/** Superposición de «quién habla» sobre otras ventanas: un interruptor y tres opciones sencillas (esquina, tamaño y a quién enseña). */
+function overlayBox() {
+  const box = h('div.ov-box')
+  const set = async (patch) => { state.settings = await window.humble.setSettings(patch); draw() }
+  const opts = (key, dflt, list) => h('div.ov-opts', ...list.map(([v, label]) => h('button.ov-opt' + ((state.settings[key] ?? dflt) === v ? '.on' : ''), { type: 'button', dataset: { ov: key, v }, onclick: () => set({ [key]: v }) }, label)))
+  function draw() {
+    const on = state.settings.overlay === true
+    if (!state.overlaySupported) {
+      box.replaceChildren(h('h3.sub', 'Superposición sobre otras ventanas'), h('p.muted', 'No está disponible en este sistema: en Wayland el escritorio no deja a las aplicaciones dibujar encima de otras ventanas. Funciona en Windows y en Linux con X11.'))
+      return
+    }
+    const btn = h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(on), dataset: { ov: 'overlay' }, onclick: () => set({ overlay: !on }) }, h('span.knob'))
+    box.replaceChildren(
+      h('h3.sub', 'Superposición sobre otras ventanas'),
+      h('div.sw-row', h('div', h('div.sw-label', 'Ver quién habla encima del juego'), h('div.muted', 'Una lista pequeña en una esquina de la pantalla mientras estás en una llamada y HumbleChat no está delante. No recibe clics ni toma el teclado. En un juego a pantalla completa «exclusiva» puede no verse: usa la ventana sin bordes.')), btn),
+      on && h('div.ov-grid',
+        h('div.field', h('div.label', 'Esquina'), opts('overlayCorner', 'tr', [['tl', '↖ Arriba izquierda'], ['tr', '↗ Arriba derecha'], ['bl', '↙ Abajo izquierda'], ['br', '↘ Abajo derecha']])),
+        h('div.field', h('div.label', 'Tamaño'), opts('overlaySize', 'm', [['s', 'Pequeño'], ['m', 'Mediano'], ['l', 'Grande']])),
+        h('div.field', h('div.label', 'Muestra'), opts('overlayMode', 'speaking', [['speaking', 'Solo quien habla'], ['all', 'Todos los de la llamada']]))))
+  }
+  draw()
+  return box
+}
+
 export function openSettings(voice, startTab = 'account') {
   const { el, close } = layer('settings')
   let tab = startTab
@@ -577,6 +601,7 @@ export function openSettings(voice, startTab = 'account') {
       h('label.field', 'Cámara', camSel),
       camBox,
       h('p.muted', 'Cancelación de eco y control automático de ganancia: activados.'),
+      overlayBox(),
       h('h3.sub', 'Inactividad en una llamada'),
       settingSwitch('Silenciar tras 30 minutos sin actividad', 'Si no tocas el ordenador ni hablas durante 30 minutos, se silencia tu micrófono. Al volver, lo activas tú.', 'afkMute'),
       settingSwitch('Salir de la llamada tras 1 hora sin actividad', 'Te avisa 5 minutos antes. Solo actúa si el sistema puede saber que de verdad llevas una hora sin tocar nada.', 'afkLeave'))

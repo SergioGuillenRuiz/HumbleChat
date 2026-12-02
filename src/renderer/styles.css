@@ -824,3 +824,10 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .board-wrap { padding: 10px 14px 0; }
 .board-canvas { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: calc(100vh - 190px); object-fit: contain; background: #1e1f22; border-radius: 6px; touch-action: none; cursor: crosshair; margin: 0 auto; }
 .board-foot { padding: 8px 14px 12px; font-size: 13px; }
+
+/* Superposición de «quién habla»: opciones en Ajustes */
+.ov-grid { display: grid; gap: 4px; margin: 4px 0 8px; }
+.ov-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.ov-opt { padding: 7px 12px; border-radius: 8px; background: var(--bg-side); color: var(--text-muted); border: 2px solid transparent; font-size: 14px; cursor: pointer; }
+.ov-opt:hover { color: var(--text-head); }
+.ov-opt.on { background: rgba(88,101,242,.18); border-color: var(--brand); color: var(--text-head); }

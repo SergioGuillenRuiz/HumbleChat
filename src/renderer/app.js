@@ -7,6 +7,7 @@ import { mountMembers } from './ui/members.js'
 import { mountRail } from './ui/rail.js'
 import { startAfk } from './afk.js'
 import { startPerf } from './perf.js'
+import { startOverlayFeed } from './overlayfeed.js'
 import { mountTools } from './ui/tools.js'
 import { mountMusic } from './ui/music.js'
 import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
@@ -31,6 +32,7 @@ async function boot() {
   const init = await window.humble.init()
   state.firstRun = firstRun
   state.settings = init.settings
+  state.overlaySupported = init.overlaySupported === true
   state.version = init.version
   Object.assign(state, {
     me: init.me, server: init.server, channels: init.channels, status: init.status, platform: init.platform,
@@ -111,6 +113,7 @@ async function boot() {
   window.humble.onMessage(onMessage)
   startAfk()
   startPerf()
+  startOverlayFeed()
   mountTools()
   mountMusic()
   onView()

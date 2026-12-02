@@ -116,7 +116,11 @@ function controls() {
     h('button.round' + (mu.listening ? '.on' : '') + (mu.ping ? '.ping' : ''), {
       tip: mu.ping ? 'Hay música sonando: pulsa para escucharla juntos' : mu.listening ? 'Escuchando música juntos' : 'Escuchar música juntos (YouTube)', dataset: { music: '1' }, onclick: toggleMusic
     }, icon('music', 24)),
-    h('button.round', { tip: 'Utilidades: ruleta, equipos, cara o cruz…', dataset: { tools: '1' }, onclick: (e) => openToolsMenu(e.currentTarget, v.ch) }, icon('dice', 24)),
+    h('button.round', { tip: 'Utilidades: ruleta, equipos, cara o cruz, pizarra…', dataset: { tools: '1' }, onclick: (e) => openToolsMenu(e.currentTarget, v.ch) }, icon('dice', 24)),
+    state.overlaySupported && h('button.round' + (state.settings.overlay === true ? '.on' : ''), {
+      tip: state.settings.overlay === true ? 'Superposición activada (se ve quién habla sobre el juego): pulsa para quitarla' : 'Ver quién habla encima del juego (superposición)', dataset: { overlay: '1' },
+      onclick: async () => { state.settings = await window.humble.setSettings({ overlay: state.settings.overlay !== true }); bus.emit('voice') }
+    }, icon('overlay', 24)),
     h('button.round.hang', { tip: 'Desconectar', onclick: () => voice.leave() }, icon('hangup', 24))
   ]
 }

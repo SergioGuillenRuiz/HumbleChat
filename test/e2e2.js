@@ -395,6 +395,100 @@ async function sistema() {
 }
 
 /** Utilidades de la llamada: el resultado lo calcula quien pulsa y lo ven igual todos los de la llamada. */
+/**
+ * Superposición de «quién habla» con Electron REAL: una ventanita transparente, siempre encima, que no recibe clics ni foco, en la esquina
+ * elegida; con los nombres de la llamada; que se mueve al cambiar el ajuste y desaparece al apagarlo o al salir de la llamada.
+ * (HUMBLECHAT_OVERLAY_TEST: se ve aunque HumbleChat esté delante; fuera de las pruebas solo se ve cuando está detrás.)
+ */
+async function superposicion() {
+  const net = await startNet()
+  const apps = []
+  const ventana = (p) => p.app.windows().find((w) => /overlay\.html/.test(w.url()))
+  const geom = (p) => p.app.evaluate(({ BrowserWindow, screen }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => /overlay\.html/.test(x.webContents.getURL()))
+    if (!w) return null
+    return { b: w.getBounds(), wa: screen.getPrimaryDisplay().workArea, top: w.isAlwaysOnTop(), focusable: w.isFocusable(), visible: w.isVisible() }
+  })
+  const filas = async (p) => (await ventana(p).locator('.row').allTextContents()).map((t) => t.trim())
+  const ajustes = async (p, fn) => { await p.page.locator('.up-btns .icon-btn').last().click(); await p.page.locator('.st-item', { hasText: 'Voz y vídeo' }).click(); await fn(); await p.page.keyboard.press('Escape'); await p.page.waitForSelector('.layer.settings', { state: 'detached', timeout: 10000 }) }
+  try {
+    console.log('Superposición de «quién habla»')
+    const ana = await launch(net, 'Ana', { env: { HUMBLECHAT_OVERLAY_TEST: '1' } }); apps.push(ana)
+    const beto = await launch(net, 'Beto'); apps.push(beto)
+    for (const p of [ana, beto]) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 2, 30000, 'se ven')
+    await everyone([ana, beto], (p) => p.page.locator('.vch .ch', { hasText: 'General' }).click())
+    for (const p of [ana, beto]) await waitFor(async () => (await count(p, '.vuser')) === 2, 20000, 'los dos en la llamada')
+    if (await geom(ana)) throw new Error('apagada (por defecto), no debe existir la ventana de la superposición')
+    ok('por defecto la superposición está apagada: no hay ninguna ventana')
+
+    // Un clic en el botón de la llamada la enciende; con «Todos» salen los dos de la llamada
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlayMode"][data-v="all"]').waitFor({ state: 'detached', timeout: 1000 }).catch(() => {}) })
+    await ana.page.locator('[data-overlay="1"]').click()
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlayMode"][data-v="all"]').click() })
+    await waitFor(async () => !!(await geom(ana)) && (await filas(ana)).length === 2, 20000, 'aparece la superposición con los dos')
+    let g = await geom(ana)
+    if (!g.top || g.focusable) throw new Error('debe ir siempre encima y NO aceptar el foco: ' + JSON.stringify(g))
+    const nombres = (await filas(ana)).join('|')
+    if (!/Ana/.test(nombres) || !/Beto/.test(nombres)) throw new Error('debería listar a los dos: ' + nombres)
+    ok(`el botón de la llamada enciende la superposición: ventana siempre encima, sin foco, con ${nombres.replace('|', ' y ')}`)
+
+    // Esquina y tamaño
+    const dentro = (g2, esq) => {
+      const { b, wa } = g2
+      const izq = b.x - wa.x; const der = wa.x + wa.width - (b.x + b.width); const arr = b.y - wa.y; const aba = wa.y + wa.height - (b.y + b.height)
+      return esq === 'tr' ? der === 16 && arr === 16 : esq === 'tl' ? izq === 16 && arr === 16 : esq === 'bl' ? izq === 16 && aba === 16 : der === 16 && aba === 16
+    }
+    if (!dentro(g, 'tr')) throw new Error('por defecto, arriba a la derecha a 16 px del borde: ' + JSON.stringify(g))
+    for (const [esq, nombre] of [['bl', 'Abajo izquierda'], ['tl', 'Arriba izquierda'], ['br', 'Abajo derecha']]) {
+      await ajustes(ana, async () => { await ana.page.locator(`[data-ov="overlayCorner"][data-v="${esq}"]`).click() })
+      await waitFor(async () => { const x = await geom(ana); return x && dentro(x, esq) }, 8000, nombre)
+    }
+    const h0 = (await geom(ana)).b
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlaySize"][data-v="l"]').click() })
+    await waitFor(async () => (await geom(ana)).b.width > h0.width, 8000, 'tamaño grande')
+    ok('las cuatro esquinas quedan a 16 px del borde y el tamaño grande agranda la ventana')
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlaySize"][data-v="m"]').click(); await ana.page.locator('[data-ov="overlayCorner"][data-v="tr"]').click() })
+
+    // «Solo quien habla» frente a «Todos»: si Beto silencia su micro, sale de la lista en el primero y se queda atenuado en el segundo
+    await beto.page.locator('.round[aria-label^="Silenciar"]').first().click()
+    await waitFor(async () => /Beto/.test((await filas(ana)).join('|')) && (await ventana(ana).locator('.row:not(.s)').count()) >= 1, 15000, 'en «Todos», Beto sigue en la lista pero sin resaltar')
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlayMode"][data-v="speaking"]').click() })
+    await waitFor(async () => !/Beto/.test((await filas(ana)).join('|')), 15000, 'en «Solo quien habla», Beto (callado) desaparece')
+    if ((await filas(ana)).length > 1) throw new Error('en «Solo quien habla», con Beto callado, solo puede quedar Ana (y a veces nadie, entre pitidos del micro de pruebas): ' + (await filas(ana)).join('|'))
+    await beto.page.locator('.round.off').first().click() // Beto vuelve a hablar
+    await waitFor(async () => /Beto/.test((await filas(ana)).join('|')), 15000, 'Beto vuelve a salir al hablar')
+    ok('«Solo quien habla» quita a quien calla (Beto, con el micro silenciado) y lo vuelve a poner al hablar; «Todos» lo deja atenuado')
+    await ajustes(ana, async () => { await ana.page.locator('[data-ov="overlayMode"][data-v="all"]').click() })
+
+    // Apagar: la ventana desaparece del todo
+    await ana.page.locator('[data-overlay="1"]').click()
+    await waitFor(async () => !(await geom(ana)), 8000, 'se cierra al apagarla')
+    ok('al apagarla desaparece la ventana (no queda nada abierto)')
+
+    // Encender de nuevo y colgar: sin llamada no hay superposición
+    await ana.page.locator('[data-overlay="1"]').click()
+    await waitFor(async () => !!(await geom(ana)) && (await filas(ana)).length >= 1, 15000, 'vuelve')
+    await ana.page.locator('.round.hang').click()
+    await waitFor(async () => { const x = await geom(ana); return !x || !x.visible }, 10000, 'sin llamada se esconde')
+    ok('al colgar la llamada la superposición se esconde')
+
+    // Donde el sistema no lo permite (Wayland; aquí se simula sin arrancar Wayland): ni botón en la llamada, y Ajustes lo explica
+    const wl = await launch(net, 'Carla', { env: { HUMBLECHAT_FAKE_NO_OVERLAY: '1', HUMBLECHAT_OVERLAY_TEST: '1' } }); apps.push(wl)
+    await wl.page.locator('.vch .ch', { hasText: 'General' }).click()
+    await waitFor(async () => (await count(wl, '.round.hang')) === 1, 15000, 'Carla en la llamada')
+    if (await count(wl, '[data-overlay="1"]')) throw new Error('en Wayland no debe haber botón de superposición')
+    await ajustes(wl, async () => { await wl.page.locator('.ov-box', { hasText: 'No está disponible en este sistema' }).waitFor({ timeout: 5000 }) })
+    if (await geom(wl)) throw new Error('en Wayland no se crea ninguna ventana de superposición')
+    ok('en Wayland (donde el sistema no deja dibujar encima) no hay botón, Ajustes lo explica y no se crea ninguna ventana')
+  } catch (e) {
+    await capturarFallo('e2e2-superposicion')
+    throw e
+  } finally {
+    for (const p of apps.splice(0)) await p.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 async function utilidades() {
   const net = await startNet()
   const apps = []
@@ -1713,6 +1807,7 @@ async function controlReal() {
   if (!only || only === 'exportar') await exportar()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()
+  if (!only || only === 'superposicion') await superposicion()
   if (!only || only === 'musica') await musica('embed')
   if (!only || only === 'musica-watch') await musica('watch')
   console.log(`\n${passed} comprobaciones OK`)

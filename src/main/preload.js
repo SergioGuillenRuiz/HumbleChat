@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('humble', {
   rcInput: call('rc:input'),
   rcStop: call('rc:stop'),
   perfSample: call('perf:sample'),
+  overlayUpdate: call('overlay:update'),
   rcClipPush: call('rc:clipPush'),
   rcClipPull: call('rc:clipPull'),
   rcHostStop: call('rc:hostStop'),
