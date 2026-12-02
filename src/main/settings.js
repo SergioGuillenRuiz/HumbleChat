@@ -11,6 +11,8 @@ const DEFAULTS = {
   afkMute: true, // en una llamada, silenciar el micrófono tras 30 min de inactividad
   afkLeave: true, // y salir de la llamada tras 1 h
   rcClipboard: false, // control remoto: ofrecer además copiar y pegar texto (se confirma en el diálogo de cada sesión)
+  latShare: true, // contar a los demás mis latencias (y lo cargado que va mi equipo) para recomendar quién debería alojar una partida
+  portsAccept: true, // mostrar las ofertas de puertos que comparten mis amigos (nada se abre sin que yo lo pida)
   perfAuto: true, // ajustar sola la calidad de la aplicación según lo holgado que vaya el equipo
   overlay: false, // superposición de «quién habla» sobre otras ventanas (Windows y X11); se activa en la llamada o en Ajustes
   overlayCorner: 'tr', // tl | tr | bl | br

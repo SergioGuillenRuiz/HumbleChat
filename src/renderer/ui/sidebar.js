@@ -7,12 +7,13 @@ import { openSettings, openVolumeMenu, openContextMenu, openInvite, openChannelM
 import { openProfile } from './popout.js'
 import { toggleMusic, musicInfo, musicMini } from './music.js'
 import { muteItems, isMuted as isChMuted } from './mutes.js'
+import { openPorts, portsChip } from './ports.js'
 
 let root
 
 export function mountSidebar(el) {
   root = el
-  for (const evt of ['members', 'voice', 'unread', 'view', 'status', 'collapsed', 'channels', 'dms', 'rooms', 'music']) bus.on(evt, render)
+  for (const evt of ['members', 'voice', 'unread', 'view', 'status', 'collapsed', 'channels', 'dms', 'rooms', 'music', 'ports']) bus.on(evt, render)
   bus.on('speaking', applySpeaking)
   render()
 }
@@ -74,6 +75,7 @@ function serverMenu(e) {
   const close = openContextMenu(r.left + 10, r.bottom + 4, [
     { label: 'Invitar a amigos', icon: 'invite', onclick: () => openInvite() },
     { label: 'Crear canal', icon: 'add', onclick: () => channelDialog({}) },
+    { label: 'Jugar juntos: compartir un puerto', icon: 'gamepad', onclick: () => openPorts() },
     { label: 'Marcar todo como leído', icon: 'check', onclick: markAllRead },
     ...(state.roomsLocked ? [] : [{ label: 'Añadir o crear una sala', icon: 'add', onclick: () => openRoomModal() }]),
     'sep',
@@ -111,6 +113,7 @@ function render() {
       ...voices.filter((c) => !state.collapsed.voice || visibleWhenCollapsed(c)).map(voiceChannel)
     ),
     state.voice && callPanel(),
+    portsChip(),
     userPanel()
   )
   applySpeaking()

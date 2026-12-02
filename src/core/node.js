@@ -23,11 +23,14 @@ const dmcrypto = require('./dmcrypto')
 const { Blobs } = require('./blobs')
 const { Vault } = require('./vault')
 const { Transfers, fmtBytes } = require('./xfer')
+const { Ports } = require('./portshare')
+const { Latency } = require('./lat')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
 const G = require('./gov')
 const { MAX_CLIP_BYTES: RC_CLIP_BYTES } = require('./rcproto')
+const { LIMITS: REC_LIMITS } = require('./recovery')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAILBOX = new Map() // identidad -> (etiqueta de sala -> petición): una identidad tiene UN buzón en la DHT; si pide entrar en dos salas a la vez, van las dos
@@ -76,7 +79,8 @@ class Peer {
       (h, off, total, data) => node._onBlobFrame(this, h, off, total, data),
       () => this.close(),
       (data) => node.emit('datagram', this.id, data),
-      (id, off, data) => node.xfer?.onData(this, id, off, data)
+      (id, off, data) => node.xfer?.onData(this, id, off, data),
+      (fromClient, c, data) => node.ports?.onData(this, fromClient, c, data)
     )
     conn.on('data', (d) => this.decoder.push(d))
     conn.on('error', () => {})
@@ -158,6 +162,8 @@ class ChatNode extends EventEmitter {
     this.startedAt = Date.now()
     this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
     this.xfer = new Transfers(this) // envíos directos de archivos grandes (xfer.js): no pasan por la sala ni ocupan espacio
+    this.lat = new Latency(this) // latencias con cada miembro, para recomendar quién aloja una partida (lat.js)
+    this.ports = new Ports(this) // puertos compartidos con miembros de la sala (portshare.js): túnel TCP/UDP por la conexión directa
     this.lastSeen = new Map() // id -> cuándo se le vio conectado por última vez (para saber quién está ausente)
     this.joinAt = 0
     this.gov = null
@@ -231,6 +237,7 @@ class ChatNode extends EventEmitter {
     this.discovery = this.swarm.join(topicOf(this.groupKey), { server: !this.joining, client: true })
     for (const k of this.oldKeys) this._joinGrace(k)
     this.relay.start()
+    this.lat.start()
     this._startGov()
     this._startRediscovery()
     this.connectTimer = setTimeout(() => { if (!this.ready) this._setState('offline') }, 15000)
@@ -280,6 +287,8 @@ class ChatNode extends EventEmitter {
     clearTimeout(this.constituteTimer)
     this.relay.stop()
     this.xfer.stop()
+    this.ports.stop()
+    this.lat.stop()
     this._saveNodes()
     for (const p of [...this.all]) { p.send({ t: 'bye' }); }
     await new Promise((r) => setTimeout(r, 50))
@@ -574,6 +583,18 @@ class ChatNode extends EventEmitter {
     return true
   }
 
+  /**
+   * Mensaje de la recuperación de cuenta con amigos (recovery.js). Como `rcSend`: SOLO por una conexión directa con un miembro, nunca por el
+   * relé de un tercero (quien recibe se fía de la clave de la conexión para saber de quién es la parte que le piden guardar).
+   */
+  rcvSend(to, d) {
+    if (this._pending()) return false
+    const p = this.peers.get(to)
+    if (!p || p.closed || !p.ready || p.limited) return false
+    p.send({ t: 'rcv', d })
+    return true
+  }
+
   /** Envía un datagrama del túnel UDP a un amigo con conexión directa. */
   sendDatagram(to, data) {
     return !!this.peers.get(to)?.sendDatagram(data)
@@ -755,6 +776,8 @@ class ChatNode extends EventEmitter {
   _onPeerClose(peer) {
     if (!this.all.delete(peer)) return
     this.limited.delete(peer)
+    this.ports.peerClosed(peer)
+    if (this.peers.get(peer.id) === peer) this.lat.peerGone(peer.id)
     this.blobs.abortFrom(peer.id)
     for (const [h, w] of [...this.wanted]) if (w.peerId === peer.id) this.wanted.delete(h)
     for (const set of this.waiters.values()) set.delete(peer)
@@ -796,6 +819,11 @@ class ChatNode extends EventEmitter {
       case 'sync': return this._onSync(peer, m)
       case 'gsync': return this._onGovSync(peer, m)
       case 'xo': case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
+      case 'lat': return this.lat.onMessage(peer, m) // latencias (lat.js): solo números, por la conexión directa
+      case 'rcv': // recuperación de cuenta con amigos (recovery.js): solo por la conexión directa y con la identidad de la conexión
+        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= REC_LIMITS.MAX_MSG) this.emit('rcv', peer.id, m.d)
+        return
+      case 'pt': return this.ports.onMessage(peer, m.d) // puertos compartidos (portproto.js): solo por la conexión directa y con la identidad de la conexión
       case 'resync': return peer.send({ t: 'sync', vec: this.store.vector() }) // me admitieron: pide de nuevo todo lo que te faltaba
       case 'ev': return this._ingest(peer, [m.e])
       case 'evs': return Array.isArray(m.list) && this._ingest(peer, m.list.slice(0, 500))
@@ -836,6 +864,8 @@ class ChatNode extends EventEmitter {
     this.relay.greet(peer)
     this._emitMembers()
     this.emit('status', this.status())
+    this.ports.peerJoined(peer) // lo que se haya compartido con él
+    this.emit('peer-joined', peer.id)
   }
 
   /** Lo admitieron mientras estaba conectado: la misma conexión pasa a ser de un amigo, sin cortar ni volver a conectar. */
@@ -975,6 +1005,7 @@ class ChatNode extends EventEmitter {
     this._adoptEpoch()
     this._epochTick()
     this._enforceMembership(prev, S)
+    this.ports.recheck() // quien ya no es miembro deja de usar lo compartido, al momento
     this._requestEntry(S)
     this._noticeGov(prev, S)
   }

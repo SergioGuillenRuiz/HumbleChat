@@ -6,6 +6,7 @@ import { icon } from '../icons.js'
 import { state, bus, member, channel } from '../state.js'
 import { setMute } from './mutes.js'
 import { openBackup, backupLine } from './backup.js'
+import { recoveryBox } from './recovery.js'
 import { LEVEL_LABEL } from '../mutelogic.js'
 import { clashes, rawName } from '../namelogic.js'
 import { MODES, modeOf } from '../qualitylogic.js'
@@ -435,7 +436,9 @@ export function openSettings(voice, startTab = 'account') {
       h('p.muted', 'No hay cuentas ni contraseñas: tu identidad es una clave que se crea sola en este equipo.'),
       h('h3', 'Copia de seguridad'),
       h('p.muted', 'Si cambias de PC o reinstalas, sin copia tu identidad se pierde y tus amigos te verían como otra persona.'),
-      h('div.row', h('button.btn.secondary', { onclick: () => openBackup(render) }, 'Guardar una copia…'), h('span.muted', backupLine()))
+      h('div.row', h('button.btn.secondary', { onclick: () => openBackup(render) }, 'Guardar una copia…'), h('span.muted', backupLine())),
+      h('h3', 'Recuperación con amigos'),
+      recoveryBox()
     )
   }
 
@@ -740,6 +743,9 @@ export function openSettings(voice, startTab = 'account') {
       sw('Iniciar con el sistema', 'Se abre sola al encender el ordenador, en segundo plano.', 'autostart'),
       sw('Vistas previas de enlaces', 'Al enviar un enlace, se añade su título y descripción para todos. Solo tu equipo visita la página, una vez.', 'linkPreviews'),
       sw('Ajustar la calidad según lo holgado que vaya tu equipo', 'Si tu ordenador va justo, la aplicación baja sola la calidad del vídeo que envías y quita efectos visuales; cuando vuelve a ir holgado, la sube. No tienes que hacer nada.', 'perfAuto'),
+      h('h3.sub', 'Jugar juntos'),
+      sw('Compartir mis latencias con la sala', 'Para recomendar quién debería alojar una partida, tu equipo cuenta a los demás cuánto tarda en llegar a cada uno y lo cargado que va (solo esos números). Si lo desactivas, tus amigos no podrán contar contigo en la recomendación; tú sigues viendo la tuya.', 'latShare'),
+      sw('Mostrar los puertos que comparten mis amigos', 'Si lo desactivas, no verás las ofertas de «Jugar juntos». Aunque lo tengas activado, nunca se abre nada en tu equipo si no pulsas «Usar».', 'portsAccept'),
       h('h3.sub', 'Control remoto de pantalla'),
       state.rcClipHost
         ? sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard')
