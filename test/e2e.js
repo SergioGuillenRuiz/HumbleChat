@@ -41,12 +41,12 @@ const ok = (msg) => { passed++; console.log('  ✔', msg) }
     ok('los 3 se encuentran entre sí')
 
     console.log('Chat')
-    await say(a, 'Hola equipo 👋 esto es **HumbleChat**')
+    await say(a, 'Hola equipo 👋 esto es **Pchat**')
     await say(b, 'Funciona `código` y _cursiva_')
     await waitFor(async () => (await count(c, '.msg')) === 2, 10000, 'C recibe 2 mensajes')
     ok('mensajes llegan a todos')
     const bold = await c.page.locator('.msg strong').first().textContent()
-    if (bold !== 'HumbleChat') throw new Error('markdown roto: ' + bold)
+    if (bold !== 'Pchat') throw new Error('markdown roto: ' + bold)
     ok('markdown renderizado')
 
     console.log('Imágenes')
@@ -180,7 +180,7 @@ const ok = (msg) => { passed++; console.log('  ✔', msg) }
     if (kbps < 45 || kbps > 140) throw new Error('bitrate de audio fuera de lo esperado (adaptativo: empieza en 64 y sube hasta 128 si el enlace es excelente): ' + kbps)
     ok(`diagnóstico: Opus a ${kbps} kbps (adaptativo, empieza en 64)`)
     const rep = await a.page.locator('pre.diag').textContent()
-    if (/\d+\.\d+\.\d+\.\d+/.test(rep.replace(/HumbleChat \d+\.\d+\.\d+/, '').replace(/Electron \d+\.\d+\.\d+/, ''))) throw new Error('el informe no debe contener IPs')
+    if (/\d+\.\d+\.\d+\.\d+/.test(rep.replace(/Pchat \d+\.\d+\.\d+/, '').replace(/Electron \d+\.\d+\.\d+/, ''))) throw new Error('el informe no debe contener IPs')
     ok('el informe de diagnóstico no contiene IPs')
     await shot(a, '09-diagnostico')
     await a.page.keyboard.press('Escape')

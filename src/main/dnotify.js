@@ -29,7 +29,7 @@ class StopNotice {
       await this.bus.addMatch(`type='signal',interface='${BUS}',member='ActionInvoked'`)
       const r = await this.bus.call({
         destination: BUS, path: PATH, iface: BUS, member: 'Notify', signature: 'susssasa{sv}i', timeoutMs: 3000,
-        body: ['HumbleChat', 0, 'dialog-warning', String(title).slice(0, 120), String(body).slice(0, 300), ['stop', 'Detener'],
+        body: ['Pchat', 0, 'dialog-warning', String(title).slice(0, 120), String(body).slice(0, 300), ['stop', 'Detener'],
           { urgency: V('y', 2), resident: V('b', true), 'desktop-entry': V('s', 'humblechat'), category: V('s', 'device') }, 0]
       })
       this.id = r.body[0]

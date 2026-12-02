@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-labelledby="t d">
-<title id="t">Los caminos de una llamada en HumbleChat</title><desc id="d">La voz, la cámara y la pantalla buscan solas el mejor camino entre dos equipos: primero directo; si en 4 segundos no conecta, por la misma conexión que usa el chat; si tampoco, por un amigo que hace de puente; y por último por un servidor TURN, solo si está configurado.</desc>
+<title id="t">Los caminos de una llamada en Pchat</title><desc id="d">La voz, la cámara y la pantalla buscan solas el mejor camino entre dos equipos: primero directo; si en 4 segundos no conecta, por la misma conexión que usa el chat; si tampoco, por un amigo que hace de puente; y por último por un servidor TURN, solo si está configurado.</desc>
 <defs>
   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1026"/><stop offset="1" stop-color="#1c2148"/></linearGradient>
   <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#5865f2" stop-opacity=".35"/><stop offset="1" stop-color="#5865f2" stop-opacity="0"/></radialGradient>

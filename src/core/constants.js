@@ -1,7 +1,7 @@
 'use strict'
 // Lo único "configurable" de la app vive aquí, en código. Sin menús, sin ficheros.
 
-const SERVER_NAME = 'HumbleChat'
+const SERVER_NAME = 'Pchat'
 
 const CHANNELS = [
   { id: 'general', type: 'text', name: 'general', topic: 'Charla general' },

@@ -22,7 +22,7 @@ test('se enseña crítico y con el botón «Detener»; el botón para y solo el 
   try {
     assert.equal(await n.show({ title: 'Ana está controlando tu pantalla', body: 'Para cortarlo ya, pulsa «Detener».' }), true)
     const [app, replaces, icon, title, body, actions, hints, timeout] = f.notifies[0]
-    assert.equal(app, 'HumbleChat'); assert.equal(replaces, 0); assert.equal(icon, 'dialog-warning')
+    assert.equal(app, 'Pchat'); assert.equal(replaces, 0); assert.equal(icon, 'dialog-warning')
     assert.equal(title, 'Ana está controlando tu pantalla'); assert.match(body, /Detener/)
     assert.deepEqual(actions, ['stop', 'Detener'])
     assert.equal(hints.urgency, 2, 'crítico: no desaparece solo'); assert.equal(hints.resident, true)

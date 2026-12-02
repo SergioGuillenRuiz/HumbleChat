@@ -322,7 +322,7 @@ function createWindow(page = 'index') {
       win.hide()
       if (!trayNoticeShown && Notification.isSupported()) {
         trayNoticeShown = true
-        new Notification({ title: 'HumbleChat sigue abierto', body: 'Está en la bandeja del sistema. Pulsa su icono para abrirlo; el menú tiene «Salir».' }).show()
+        new Notification({ title: 'Pchat sigue abierto', body: 'Está en la bandeja del sistema. Pulsa su icono para abrirlo; el menú tiene «Salir».' }).show()
       }
       return
     }
@@ -330,7 +330,7 @@ function createWindow(page = 'index') {
     e.preventDefault()
     dialog.showMessageBox(win, {
       type: 'question', buttons: ['Salir y colgar', 'Quedarme en la llamada'], defaultId: 1, cancelId: 1,
-      title: 'Estás en una llamada', message: 'Estás en una llamada de voz.', detail: 'Si cierras HumbleChat, saldrás de la llamada.'
+      title: 'Estás en una llamada', message: 'Estás en una llamada de voz.', detail: 'Si cierras Pchat, saldrás de la llamada.'
     }).then((r) => { if (r.response === 0) { forceClose = true; win?.close() } })
   })
 
@@ -346,7 +346,7 @@ function createWindow(page = 'index') {
   }
   wc.on('did-start-loading', () => { rendererReady = false; music?.close(); rc?.stopAll('call') }) // al recargar la interfaz se acaba la llamada, y con ella la música y el control remoto
   wc.on('render-process-gone', () => rc?.stopAll('call'))
-  for (const evt of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) win.on(evt, () => overlay?.refresh()) // la superposición solo se ve con HumbleChat detrás
+  for (const evt of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) win.on(evt, () => overlay?.refresh()) // la superposición solo se ve con Pchat detrás
   win.on('closed', () => { overlay?.close(); music?.close() }) // sin esto, la ventana oculta del reproductor impediría que la aplicación se cierre
   win.loadURL(`humble://app/${page}.html?platform=${process.platform}`)
 }
@@ -562,9 +562,9 @@ function setupIpc() {
   const backupFile = async (kind) => {
     if (process.env.HUMBLECHAT_BACKUP_FILE) return process.env.HUMBLECHAT_BACKUP_FILE
     const parent = win && !win.isDestroyed() ? win : undefined
-    const filters = [{ name: 'Copia de seguridad de HumbleChat', extensions: [BACKUP_EXT] }]
+    const filters = [{ name: 'Copia de seguridad de Pchat', extensions: [BACKUP_EXT] }]
     if (kind === 'save') {
-      const r = await dialog.showSaveDialog(parent, { title: 'Guardar la copia de seguridad', defaultPath: path.join(app.getPath('documents'), `HumbleChat-cuenta.${BACKUP_EXT}`), filters })
+      const r = await dialog.showSaveDialog(parent, { title: 'Guardar la copia de seguridad', defaultPath: path.join(app.getPath('documents'), `Pchat-cuenta.${BACKUP_EXT}`), filters })
       return r.canceled ? null : r.filePath
     }
     const r = await dialog.showOpenDialog(parent, { title: 'Elegir la copia de seguridad', properties: ['openFile'], filters })
@@ -588,8 +588,8 @@ function setupIpc() {
       if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true }
       parent = r.filePaths[0]
     }
-    let dir = path.join(parent, `HumbleChat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}`)
-    for (let i = 2; fs.existsSync(dir); i++) dir = path.join(parent, `HumbleChat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}-${i}`)
+    let dir = path.join(parent, `Pchat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}`)
+    for (let i = 2; fs.existsSync(dir); i++) dir = path.join(parent, `Pchat-${safeFileName(room.name, 'sala')}-${new Date().toISOString().slice(0, 10)}-${i}`)
     fs.mkdirSync(dir, { recursive: true })
     const nameOf = (id) => n.store.names.get(id)?.name || 'Amigo ' + id.slice(0, 4)
     const everything = (page) => { // los mensajes de uno en uno por páginas, del más nuevo al más viejo
@@ -642,7 +642,7 @@ function setupIpc() {
     if (typeof phrase !== 'string' || !phrase.trim()) throw new Error('Escribe la frase de la copia.')
     const file = await backupFile('open')
     if (!file) return { ok: false, canceled: true }
-    if (fs.statSync(file).size > 1024 * 1024) throw new Error('Ese archivo no es una copia de seguridad de HumbleChat.')
+    if (fs.statSync(file).size > 1024 * 1024) throw new Error('Ese archivo no es una copia de seguridad de Pchat.')
     const data = backup.readBackup(fs.readFileSync(file), phrase)
     const done = backup.applyBackup(data, { identityDir: rooms.identityDir, store: rooms, vault })
     settings.set({ backupAt: Date.now() })
@@ -739,7 +739,7 @@ function applyAutostart(on) {
       const file = path.join(dir, 'humblechat.desktop')
       if (on) {
         fs.mkdirSync(dir, { recursive: true })
-        fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=HumbleChat\nExec="${exe}" --hidden\nIcon=humblechat\nX-GNOME-Autostart-enabled=true\n`)
+        fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Pchat\nExec="${exe}" --hidden\nIcon=humblechat\nX-GNOME-Autostart-enabled=true\n`)
       } else fs.rmSync(file, { force: true })
     }
   } catch {}
@@ -782,7 +782,7 @@ app.whenReady().then(async () => {
     vault = new Vault(k.key)
     vaultMode = k.mode
   } catch (e) {
-    dialog.showErrorBox('HumbleChat no puede abrir tus datos', e instanceof VaultLocked
+    dialog.showErrorBox('Pchat no puede abrir tus datos', e instanceof VaultLocked
       ? 'Tus datos están cifrados con una clave del llavero de este usuario del sistema y ahora no se puede abrir (¿otro usuario, o se reinició el llavero?). No se ha tocado nada.'
       : `No se pudo preparar el cifrado de tus datos: ${e.message}`)
     app.exit(1)

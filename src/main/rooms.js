@@ -32,7 +32,7 @@ class RoomStore {
    * @param {string} [o.defaultName] nombre de la primera sala
    * @param {import('../core/vault').Vault} [o.vault] cifrado en reposo (rooms.json lleva las llaves de las salas)
    */
-  constructor(userDataDir, { fixedKey = null, defaultName = 'HumbleChat', vault = null } = {}) {
+  constructor(userDataDir, { fixedKey = null, defaultName = 'Pchat', vault = null } = {}) {
     this.vault = vault || new Vault(null)
     this.root = userDataDir
     this.file = path.join(userDataDir, 'rooms.json')
@@ -68,7 +68,7 @@ class RoomStore {
       const now = Date.now()
       this.rooms.push({
         id, key: r.key,
-        name: cleanRoomName(r.name) || this.defaultName,
+        name: (r.name === 'HumbleChat' ? 'Pchat' : cleanRoomName(r.name)) || this.defaultName, // el nombre por defecto de antes (la aplicación se llamaba HumbleChat) pasa a ser el nuevo
         dir: r.dir === LEGACY_DIR ? LEGACY_DIR : path.join('rooms', id),
         addedAt: Number(r.addedAt) || 0,
         ...(Number.isInteger(r.epoch) && r.epoch > 0 ? { epoch: r.epoch } : {}),

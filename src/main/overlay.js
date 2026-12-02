@@ -2,7 +2,7 @@
 // Superposición de «quién habla»: una ventanita transparente, siempre encima, que NO recibe clics ni el teclado, en una esquina de la pantalla.
 // Solo existe en Windows y en Linux con X11 (en Wayland el sistema no deja a una aplicación dibujar encima de otras ventanas).
 // Es solo un espejo: la interfaz principal le manda ya las filas listas (nombre, color, si habla) y esta ventana no puede pedir nada de vuelta;
-// su página no tiene más puente que «recibir datos». Lo que llega se valida en overlaygeom.js. No se ve con HumbleChat delante (ahí ya se ve
+// su página no tiene más puente que «recibir datos». Lo que llega se valida en overlaygeom.js. No se ve con Pchat delante (ahí ya se ve
 // la llamada) ni fuera de una llamada, y nunca se queda abierta si se apaga el ajuste.
 const path = require('path')
 const G = require('./overlaygeom')
@@ -13,7 +13,7 @@ const G = require('./overlaygeom')
  * @param {() => import('electron').BrowserWindow|null} d.getMainWin
  * @param {() => object} d.getSettings  los ajustes de la aplicación (settings.all())
  * @param {boolean} d.supported         ¿puede este sistema dibujar encima de otras ventanas?
- * @param {boolean} [d.alwaysShow]      solo pruebas: se ve aunque HumbleChat esté delante
+ * @param {boolean} [d.alwaysShow]      solo pruebas: se ve aunque Pchat esté delante
  */
 function createOverlay(d) {
   const { BrowserWindow, screen } = d.electron

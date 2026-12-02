@@ -67,7 +67,7 @@ section{border-top:1px solid #dcdde1;margin-top:2em;padding-top:.5em}
 @media (prefers-color-scheme:dark){body{color:#dbdee1;background:#1e1f22}section{border-color:#3f4147}.muted{color:#949ba4}.men{background:#3c4270}a{color:#8ea1e1}}
 </style></head><body>
 <h1>${esc(roomName)}</h1>
-<p class="muted">Historial exportado el ${esc(fmtDate(exportedAt))} desde HumbleChat · ${total} mensajes. Es una copia de lo que había en este equipo.</p>
+<p class="muted">Historial exportado el ${esc(fmtDate(exportedAt))} desde Pchat · ${total} mensajes. Es una copia de lo que había en este equipo.</p>
 <ul>${index}</ul>
 ${body}
 </body></html>

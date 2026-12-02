@@ -1,4 +1,4 @@
-# HumbleChat
+# Pchat
 
 Chat de texto, voz y vídeo para un grupo de amigos. Sin cuentas, sin contraseñas y sin servidor propio: las aplicaciones se encuentran y se conectan directamente entre sí. Windows y Linux.
 
@@ -11,7 +11,7 @@ Chat de texto, voz y vídeo para un grupo de amigos. Sin cuentas, sin contraseñ
 - **Voz, cámara y pantalla compartida** en buena calidad, con supresión de ruido, umbral de sensibilidad y pulsar para hablar con tecla global. **La calidad se ajusta sola, enlace por enlace**: si la conexión de una persona va mal se le manda algo menos de calidad para que no se corte, y a quien tiene una conexión excelente se le manda más (la voz va de 16 a 128 kbps). La pantalla tiene tres modos: **Fluida** (1080p a 60 fps, para juegos), **Óptima** (la mejor imagen que aguanten tu equipo y tu red, sin tirones, hasta 1440p a 60 fps; si baja por un mal momento, vuelve a subir en cuestión de segundos) y **Cine** (la calidad de una plataforma de streaming: 1080p a unos 5 Mbps con audio estéreo de 128 kbps, nunca por debajo de 24 imágenes por segundo, y quien lo ve usa un amortiguador mayor para que no haya tirones). Los tres modos suben y bajan de resolución solos según la CPU de quien comparte y la red de cada espectador. Además, **la aplicación mira lo holgado que va tu ordenador** (procesador, memoria y fluidez de la propia interfaz): si va justo, baja sola la calidad de la pantalla y la cámara que envías y quita animaciones; cuando vuelve a ir holgado, la sube. Nunca pasa de lo que tú elegiste, nunca toca la voz y no tienes que hacer nada. Se apaga en Ajustes → Aplicación.
 - **Control remoto de pantalla**: quien ve la pantalla entera de otra persona puede pedirle que le deje manejarla (para ayudarla, enseñarle algo o jugar juntos). Solo ocurre si ella acepta en un aviso del sistema, **cada vez**, y mientras dure se ve un aviso rojo y se corta al instante con `Ctrl+Alt+Mayús+Esc`. Ver [Control remoto](#control-remoto-de-pantalla).
 - **Música juntos**: busca una canción por nombre o pega el enlace de un vídeo o de una lista de YouTube y suena a la vez para todos los que quieran escuchar, con cola compartida, pausa, avance y volumen propio. Sin anuncios y también con los vídeos que YouTube no deja incrustar en otras páginas.
-- **Superposición de «quién habla»**: una lista pequeña en una esquina de la pantalla, **encima del juego o del programa que uses**, con quién habla (con su foto). No recibe clics ni toma el teclado, y solo se ve cuando estás en una llamada y HumbleChat no está delante. Se enciende con un botón en la llamada o en Ajustes → Voz y vídeo, donde eliges esquina, tamaño y si enseña solo a quien habla o a todos. Funciona en Windows y en Linux con X11; en Wayland el sistema no deja dibujar encima de otras ventanas. En un juego a pantalla completa «exclusiva» puede no verse (usa la ventana sin bordes).
+- **Superposición de «quién habla»**: una lista pequeña en una esquina de la pantalla, **encima del juego o del programa que uses**, con quién habla (con su foto). No recibe clics ni toma el teclado, y solo se ve cuando estás en una llamada y Pchat no está delante. Se enciende con un botón en la llamada o en Ajustes → Voz y vídeo, donde eliges esquina, tamaño y si enseña solo a quien habla o a todos. Funciona en Windows y en Linux con X11; en Wayland el sistema no deja dibujar encima de otras ventanas. En un juego a pantalla completa «exclusiva» puede no verse (usa la ventana sin bordes).
 - **Utilidades en la llamada**: ruleta con los miembros de la llamada, equipos aleatorios, cara o cruz, dado, orden aleatorio y una **pizarra compartida** donde dibujan todos a la vez. El resultado es el mismo para todos.
 - **Inactividad**: en una llamada, a los 30 minutos sin tocar nada se silencia tu micrófono y a la hora se sale de la llamada (se puede desactivar en Ajustes).
 - **Comodidades de escritorio**: bandeja del sistema, inicio automático, aviso de mensajes sin leer y actualizaciones automáticas.
@@ -22,10 +22,10 @@ Descarga el archivo de la **última versión** en la página de [Releases](https
 
 | Sistema | Archivo | Cómo instalarlo |
 |---|---|---|
-| Windows | `HumbleChat-Setup-<versión>.exe` | Ábrelo y sigue el instalador. **Se actualiza solo.** |
-| Windows (sin instalar) | `HumbleChat-<versión>-portable.exe` | Ábrelo directamente. No se actualiza solo: hay que descargar la versión nueva. |
-| Linux (cualquier distribución) | `HumbleChat-<versión>-x86_64.AppImage` | Dale permiso de ejecución (clic derecho, Propiedades, Permisos) y ábrelo con doble clic. **Se actualiza solo.** |
-| Arch / CachyOS | `HumbleChat-<versión>.pacman` | `sudo pacman -U HumbleChat-<versión>.pacman`. Aparece en el menú de aplicaciones. No se actualiza solo. |
+| Windows | `Pchat-Setup-<versión>.exe` | Ábrelo y sigue el instalador. **Se actualiza solo.** |
+| Windows (sin instalar) | `Pchat-<versión>-portable.exe` | Ábrelo directamente. No se actualiza solo: hay que descargar la versión nueva. |
+| Linux (cualquier distribución) | `Pchat-<versión>-x86_64.AppImage` | Dale permiso de ejecución (clic derecho, Propiedades, Permisos) y ábrelo con doble clic. **Se actualiza solo.** |
+| Arch / CachyOS | `Pchat-<versión>.pacman` | `sudo pacman -U Pchat-<versión>.pacman`. Aparece en el menú de aplicaciones. No se actualiza solo. |
 
 En Windows, la primera vez puede salir un aviso de SmartScreen porque el programa no está firmado: pulsa «Más información» y «Ejecutar de todas formas».
 
@@ -37,7 +37,7 @@ En Windows, la primera vez puede salir un aviso de SmartScreen porque el program
 
 ### Actualizaciones
 
-Para que todos hablen el mismo «idioma», **HumbleChat solo funciona si es la última versión publicada**. Al abrirla comprueba si hay una nueva y, si la hay, no se conecta hasta actualizar. Con el instalador de Windows y el AppImage se descarga e instala sola y se reinicia; no tienes que hacer nada. Si la tienes abierta, avisa con 30 segundos de antelación. Con el portable y el `.pacman` te muestra el enlace de descarga.
+Para que todos hablen el mismo «idioma», **Pchat solo funciona si es la última versión publicada**. Al abrirla comprueba si hay una nueva y, si la hay, no se conecta hasta actualizar. Con el instalador de Windows y el AppImage se descarga e instala sola y se reinicia; no tienes que hacer nada. Si la tienes abierta, avisa con 30 segundos de antelación. Con el portable y el `.pacman` te muestra el enlace de descarga.
 
 Para saberlo solo consulta la lista pública de versiones del proyecto; no envía ningún dato tuyo.
 
@@ -59,9 +59,9 @@ Para saberlo solo consulta la lista pública de versiones del proyecto; no enví
 
 ## Cómo funciona por dentro
 
-La mayoría de los chats funcionan con un **servidor central**: tus mensajes, tu voz y tu cuenta pasan por los ordenadores de una empresa, que es quien los guarda. HumbleChat funciona al revés: **no hay ningún sitio central**, la «sala» son los propios equipos de los amigos.
+La mayoría de los chats funcionan con un **servidor central**: tus mensajes, tu voz y tu cuenta pasan por los ordenadores de una empresa, que es quien los guarda. Pchat funciona al revés: **no hay ningún sitio central**, la «sala» son los propios equipos de los amigos.
 
-<p align="center"><img src="docs/malla.svg" width="100%" alt="Diagrama de una sala de HumbleChat en tres pasos. Uno: cinco equipos preguntan a un directorio público quién más está en la sala; el directorio solo da direcciones. Dos: cada equipo se conecta directamente, y cifrado, con todos los demás, formando una malla completa. Tres: cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí porque un amigo lo reenvía."></p>
+<p align="center"><img src="docs/malla.svg" width="100%" alt="Diagrama de una sala de Pchat en tres pasos. Uno: cinco equipos preguntan a un directorio público quién más está en la sala; el directorio solo da direcciones. Dos: cada equipo se conecta directamente, y cifrado, con todos los demás, formando una malla completa. Tres: cada mensaje se reenvía por la malla y cada equipo guarda su copia, de modo que llega aunque dos equipos no puedan conectar entre sí porque un amigo lo reenvía."></p>
 
 - **Encontrarse.** Cuando abres la aplicación, pregunta a un directorio público abierto «¿quién más está en esta sala?» y recibe las direcciones de tus amigos. El directorio no guarda conversaciones: es como una guía telefónica, y solo se usa para este primer paso. La sala se identifica con el **código de sala**, que solo conocéis vosotros.
 - **Todos con todos (una malla).** A partir de ahí tu equipo se conecta directamente con **cada uno** de los demás que estén en la sala (todos con todos), con una conexión cifrada y solo con quien conozca el código. No hay nadie en medio ni nadie «al mando»: si falta un equipo, el resto sigue como si nada.
@@ -108,7 +108,7 @@ Otros límites: en Windows no llega a ventanas ejecutadas como administrador ni 
 
 ### En qué se diferencia de un chat con servidor
 
-| | Chat con servidor central | HumbleChat |
+| | Chat con servidor central | Pchat |
 |---|---|---|
 | **Dónde están tus mensajes** | En los servidores de una empresa | En los equipos de los miembros de la sala |
 | **Cuenta** | Correo, contraseña y datos personales | Ninguna: tu identidad se crea sola y solo existe en tu equipo |
@@ -148,7 +148,7 @@ Para quien quiera ejecutar o modificar el código (los usuarios no necesitan nad
 
 ```bash
 git clone https://github.com/SergioGuillenRuiz/HumbleChat.git
-cd HumbleChat
+cd Pchat
 npm install
 npm start            # ejecutar sin compilar
 npm run verify       # todas las pruebas (con Electron real)

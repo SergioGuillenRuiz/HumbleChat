@@ -162,7 +162,7 @@ function showUpdate(u) {
     const left = () => Math.max(0, Math.ceil((u.deadline - Date.now()) / 1000))
     const text = h('span')
     const bar = h('div.update-bar', text)
-    const tick = () => { text.textContent = `Hay una versión nueva (${u.version}) y es obligatoria: HumbleChat se actualizará en ${left()} s. Termina lo que estés haciendo.` }
+    const tick = () => { text.textContent = `Hay una versión nueva (${u.version}) y es obligatoria: Pchat se actualizará en ${left()} s. Termina lo que estés haciendo.` }
     tick()
     clearInterval(graceTimer)
     graceTimer = setInterval(tick, 500)

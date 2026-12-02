@@ -10,7 +10,7 @@ export const bus = {
 
 export const state = {
   me: null,
-  server: 'HumbleChat',
+  server: 'Pchat',
   channels: [],
   members: [],
   byId: new Map(),

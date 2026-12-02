@@ -1,5 +1,5 @@
 'use strict'
-// Actualización OBLIGATORIA. HumbleChat solo funciona si es la última versión publicada:
+// Actualización OBLIGATORIA. Pchat solo funciona si es la última versión publicada:
 //   · Al arrancar se consulta la última publicación ANTES de levantar la red. Si la instalada es más antigua, no se
 //     conecta a nadie y se muestra la pantalla de actualización.
 //   · Mientras está abierta se vuelve a mirar cada 30 minutos: si aparece una versión nueva, hay un plazo de 30 s

@@ -22,7 +22,7 @@ app.whenReady().then(async () => {
   log('atajo:', JSON.stringify(out.atajo))
 
   // 2) La captura de pantalla por el portal, igual que la aplicación
-  try { spawn('notify-send', ['HumbleChat · prueba', 'Elige el MONITOR entero (pestaña Pantalla) en el diálogo de compartir de GNOME y pulsa Compartir.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
+  try { spawn('notify-send', ['Pchat · prueba', 'Elige el MONITOR entero (pestaña Pantalla) en el diálogo de compartir de GNOME y pulsa Compartir.'], { stdio: 'ignore' }).on('error', () => {}) } catch {}
   session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })

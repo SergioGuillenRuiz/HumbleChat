@@ -103,7 +103,7 @@ function createBackup({ identityDir, rooms, vault, phrase, verified = {} }) {
 
 /** Abre una copia con su frase. Lanza BackupError('formato') si no es una copia y BackupError('frase') si la frase no la abre. */
 function readBackup(buf, phrase) {
-  if (!Buffer.isBuffer(buf) || buf.length < MAGIC.length + 1 + SALT + 20 || !buf.subarray(0, 4).equals(MAGIC)) throw new BackupError('formato', 'Ese archivo no es una copia de seguridad de HumbleChat.')
+  if (!Buffer.isBuffer(buf) || buf.length < MAGIC.length + 1 + SALT + 20 || !buf.subarray(0, 4).equals(MAGIC)) throw new BackupError('formato', 'Ese archivo no es una copia de seguridad de Pchat.')
   const logN = buf[4]
   if (logN < 14 || logN > 20) throw new BackupError('formato', 'Esa copia usa un formato que esta versión no entiende.')
   const key = deriveKey(phrase, buf.subarray(5, 5 + SALT), logN)

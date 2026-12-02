@@ -42,10 +42,10 @@ async function tick() {
     toast(`Te hemos silenciado: llevas ${min(limits.muteAfterMs)} min sin actividad. Cuando vuelvas, activa el micrófono.`, 'warn', 12000)
   } else if (r.action === 'warn') {
     toast(`Llevas mucho rato inactivo: saldrás de la llamada en ${min(limits.warnBeforeMs)} min si no haces nada.`, 'warn', 20000)
-    window.humble.notify({ title: 'HumbleChat', body: 'Saldrás de la llamada por inactividad si no haces nada.', ch: v.ch }).catch(() => {})
+    window.humble.notify({ title: 'Pchat', body: 'Saldrás de la llamada por inactividad si no haces nada.', ch: v.ch }).catch(() => {})
   } else if (r.action === 'leave') {
     await voice.leave()
     toast(`Has salido de la llamada: llevabas ${min(limits.leaveAfterMs)} min sin actividad.`, 'warn', 15000)
-    window.humble.notify({ title: 'HumbleChat', body: 'Has salido de la llamada por inactividad.', ch: v.ch }).catch(() => {})
+    window.humble.notify({ title: 'Pchat', body: 'Has salido de la llamada por inactividad.', ch: v.ch }).catch(() => {})
   }
 }
