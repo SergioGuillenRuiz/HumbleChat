@@ -832,3 +832,29 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .ov-opt:hover { color: var(--text-head); }
 .ov-opt.on { background: rgba(88,101,242,.18); border-color: var(--brand); color: var(--text-head); }
 .board-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* ───────── Jugar juntos (puertos compartidos) ───────── */
+.cp-ports { display: flex; align-items: center; gap: 6px; margin: 6px 8px 0; padding: 5px 8px; border-radius: 4px; background: rgba(88,101,242,.16); color: var(--text); font-size: 12px; cursor: pointer; }
+.cp-ports:hover { background: rgba(88,101,242,.26); }
+.cp-ports.live { background: rgba(250,166,26,.16); } .cp-ports.live:hover { background: rgba(250,166,26,.26); }
+.cp-ports .icon { flex: none; color: var(--brand); } .cp-ports.live .icon { color: #faa61a; }
+.cp-ports-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal.ports { width: 640px; max-height: 90vh; display: flex; flex-direction: column; }
+.ports-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.ports-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 6px; background: var(--bg-side); border-left: 4px solid var(--brand); }
+.ports-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 14px; }
+.ports-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--text-head); }
+.ports-tag { padding: 1px 8px; border-radius: 10px; background: rgba(88,101,242,.22); font-size: 12px; font-weight: 600; }
+.ports-addr code { padding: 2px 6px; border-radius: 3px; background: #1e1f22; user-select: all; }
+.ports-new { margin: 4px 0 12px; }
+.ports-new summary { cursor: pointer; padding: 6px 0; color: var(--text-head); font-weight: 600; }
+.ports-form { padding-top: 8px; }
+.ports-who .check { display: block; margin: 6px 0; text-transform: none; font-weight: 400; color: var(--text); }
+.ports-who .chips { margin: 8px 0 0 22px; display: flex; flex-wrap: wrap; gap: 6px; }
+.hostpick-verdict { margin: 8px 0 12px; padding: 10px 12px; border-radius: 6px; background: rgba(59,165,93,.14); color: var(--text-head); font-weight: 600; }
+.hostpick-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 14px; }
+.hostpick-table th { text-align: left; padding: 4px 8px; font-size: 12px; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--line); }
+.hostpick-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.hostpick-table tr.best td { color: var(--text-head); font-weight: 600; background: rgba(59,165,93,.08); }
+.hostpick-note { font-size: 12px; }
+.lat-excelente { color: #3ba55d; } .lat-buena { color: #7bb75b; } .lat-jugable { color: #faa61a; } .lat-alta { color: #ed4245; }

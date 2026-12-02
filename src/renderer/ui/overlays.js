@@ -740,6 +740,9 @@ export function openSettings(voice, startTab = 'account') {
       sw('Iniciar con el sistema', 'Se abre sola al encender el ordenador, en segundo plano.', 'autostart'),
       sw('Vistas previas de enlaces', 'Al enviar un enlace, se añade su título y descripción para todos. Solo tu equipo visita la página, una vez.', 'linkPreviews'),
       sw('Ajustar la calidad según lo holgado que vaya tu equipo', 'Si tu ordenador va justo, la aplicación baja sola la calidad del vídeo que envías y quita efectos visuales; cuando vuelve a ir holgado, la sube. No tienes que hacer nada.', 'perfAuto'),
+      h('h3.sub', 'Jugar juntos'),
+      sw('Compartir mis latencias con la sala', 'Para recomendar quién debería alojar una partida, tu equipo cuenta a los demás cuánto tarda en llegar a cada uno y lo cargado que va (solo esos números). Si lo desactivas, tus amigos no podrán contar contigo en la recomendación; tú sigues viendo la tuya.', 'latShare'),
+      sw('Mostrar los puertos que comparten mis amigos', 'Si lo desactivas, no verás las ofertas de «Jugar juntos». Aunque lo tengas activado, nunca se abre nada en tu equipo si no pulsas «Usar».', 'portsAccept'),
       h('h3.sub', 'Control remoto de pantalla'),
       state.rcClipHost
         ? sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard')

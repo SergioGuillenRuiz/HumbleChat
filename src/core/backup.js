@@ -77,14 +77,22 @@ function checkPhrase(phrase) {
  * @param {object} [o.verified] marcas «verificado» de la persona (solo viven en la interfaz y se pasan al guardar)
  * @returns {Buffer}
  */
-function createBackup({ identityDir, rooms, vault, phrase, verified = {} }) {
+function createBackup({ identityDir, rooms, vault, phrase, verified = {}, withAvatar = true }) {
   checkPhrase(phrase)
+  const payload = payloadOf({ identityDir, rooms, vault, verified, withAvatar })
+  const salt = crypto.randomBytes(SALT)
+  const sealed = new Vault(deriveKey(phrase, salt, LOGN)).sealFile(Buffer.from(JSON.stringify(payload)), 'backup')
+  return Buffer.concat([MAGIC, Buffer.from([LOGN]), salt, sealed])
+}
+
+/** Lo que lleva una copia (sin sellar). `withAvatar: false` la deja sin foto (la recuperación con amigos la quita: pesa mucho y se vuelve a sincronizar). */
+function payloadOf({ identityDir, rooms, vault, verified = {}, withAvatar = true }) {
   const ident = vault.readJson(path.join(identityDir, 'identity.json'), 'identity')
   if (!ident || !HEX64.test(ident.seed || '')) throw new BackupError('formato', 'Aún no hay una identidad que guardar.')
   let avatar = null
-  try { avatar = vault.openFile(fs.readFileSync(path.join(identityDir, 'avatar.bin')), 'avatar') } catch {}
+  if (withAvatar) { try { avatar = vault.openFile(fs.readFileSync(path.join(identityDir, 'avatar.bin')), 'avatar') } catch {} }
   const now = Date.now()
-  const payload = {
+  return {
     v: 1, at: now,
     identity: { seed: ident.seed, name: String(ident.name || '') },
     avatar: avatar && avatar.length ? avatar.toString('base64') : null,
@@ -96,9 +104,6 @@ function createBackup({ identityDir, rooms, vault, phrase, verified = {} }) {
       ...(Array.isArray(r.oldKeys) ? { oldKeys: r.oldKeys.filter((k) => k && HEX64.test(k.key) && k.until > now).map((k) => ({ key: k.key, until: k.until })) } : {})
     }))
   }
-  const salt = crypto.randomBytes(SALT)
-  const sealed = new Vault(deriveKey(phrase, salt, LOGN)).sealFile(Buffer.from(JSON.stringify(payload)), 'backup')
-  return Buffer.concat([MAGIC, Buffer.from([LOGN]), salt, sealed])
 }
 
 /** Abre una copia con su frase. Lanza BackupError('formato') si no es una copia y BackupError('frase') si la frase no la abre. */
@@ -165,4 +170,4 @@ function reminderDue({ now = Date.now(), firstRunAt = 0, backupAt = 0, nagAt = 0
   return now - backupAt >= 30 * DAY && now - nagAt >= 14 * DAY
 }
 
-module.exports = { createBackup, readBackup, applyBackup, makePhrase, canonPhrase, checkPhrase, reminderDue, BackupError, MIN_OWN }
+module.exports = { createBackup, payloadOf, readBackup, applyBackup, makePhrase, canonPhrase, checkPhrase, reminderDue, BackupError, MIN_OWN }

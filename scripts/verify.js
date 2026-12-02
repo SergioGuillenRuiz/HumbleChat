@@ -34,6 +34,7 @@ if (!quick) {
     steps.push({ name: 'Calidad adaptativa de voz y pantalla', cmd: ['node', 'test/e2e2.js', 'calidad'], gui: true })
     steps.push({ name: 'Control remoto de pantalla (inyector grabador)', cmd: ['node', 'test/e2e2.js', 'control'], gui: true })
     steps.push({ name: 'Control remoto: inyector real de Windows', cmd: ['node', '--test', 'test/rc.win.real.js'], gui: true })
+    steps.push({ name: 'Jugar juntos (puertos compartidos)', cmd: ['node', 'test/e2e2.js', 'puertos'], gui: true })
     steps.push({ name: 'Exportar el historial', cmd: ['node', 'test/e2e2.js', 'exportar'], gui: true })
     steps.push({ name: 'Inactividad en llamada', cmd: ['node', 'test/e2e2.js', 'afk'], gui: true })
     steps.push({ name: 'Utilidades de la llamada', cmd: ['node', 'test/e2e2.js', 'utilidades'], gui: true })

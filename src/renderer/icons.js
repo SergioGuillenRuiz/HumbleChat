@@ -43,6 +43,7 @@ const P = {
   shuffle: '<path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
   tools: '<path d="M22.7 19 13.6 9.9a5.5 5.5 0 0 0-1.3-5.9 5.4 5.4 0 0 0-5.3-1.3L10.4 6 9 9l-3 1.4-3.4-3.4a5.4 5.4 0 0 0 1.3 5.3 5.5 5.5 0 0 0 5.9 1.3L19 22.7 22.7 19Z"/>',
   image: '<path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2ZM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5Z"/>',
+  gamepad: '<path d="M7 8h10a5 5 0 0 1 5 5v1.5a3 3 0 0 1-5.4 1.8L15 15H9l-1.6 1.3A3 3 0 0 1 2 14.5V13a5 5 0 0 1 5-5Z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/><path d="M8 10.8v3M6.5 12.3h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="15.6" cy="11.4" r="1.1"/><circle cx="17.8" cy="13.4" r="1.1"/>',
   music: '<path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/>',
   play: '<path d="M8 5v14l11-7L8 5Z"/>',
   pause: '<path d="M6 19h4V5H6v14Zm8-14v14h4V5h-4Z"/>',

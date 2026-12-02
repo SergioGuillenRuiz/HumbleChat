@@ -9,6 +9,7 @@ import { startAfk } from './afk.js'
 import { startPerf } from './perf.js'
 import { startOverlayFeed } from './overlayfeed.js'
 import { mountTools } from './ui/tools.js'
+import { mountPorts, onPorts } from './ui/ports.js'
 import { mountMusic } from './ui/music.js'
 import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
 import { mountXfer, onXfer } from './ui/xfer.js'
@@ -121,6 +122,7 @@ async function boot() {
   bus.emit('unread')
   mountEntering() // quien aún no es miembro ve solo una pantalla de espera
   mountXfer() // envíos directos de archivos grandes: ofertas y progreso
+  mountPorts() // puertos compartidos («Jugar juntos»)
   catchUpGov()
   if (state.gov?.expelledMe) setTimeout(onExpelled, 600)
   const twin = clashes(state.me.name, state.members, state.me.id)[0] // entraste con un nombre que se confunde con el de alguien
@@ -205,6 +207,7 @@ function onMessage(msg) {
     case 'gov': state.gov = msg.view; return bus.emit('gov')
     case 'gov-notice': return onNotice(msg.items)
     case 'xfer': return onXfer(msg.ev)
+    case 'ports': return onPorts(msg.ev)
     case 'expelled': state.gov = { ...(state.gov || {}), expelledMe: true }; bus.emit('gov'); return onExpelled()
     case 'rooms': { // cambió la lista de salas o lo no leído de alguna
       state.rooms = msg.rooms

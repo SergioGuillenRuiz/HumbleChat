@@ -1793,6 +1793,147 @@ async function controlReal() {
   }
 }
 
+
+/** Compartir un puerto («Jugar juntos»): tres instancias reales, diálogo NATIVO sustituido desde el proceso principal y servicios reales. */
+async function puertos() {
+  const net_ = require('net')
+  const net = await startNet()
+  const apps = []
+  const nativeDialog = (p) => p.app.evaluate(({ dialog }) => {
+    globalThis.__dlg = []
+    dialog.showMessageBox = (...args) => {
+      const opts = args[args.length - 1]
+      return new Promise((resolve) => { globalThis.__dlg.push({ opts: { ...opts, signal: undefined }, resolve }) })
+    }
+  })
+  const dialogs = (p) => p.app.evaluate(() => globalThis.__dlg.map((d) => d.opts))
+  const answer = (p, i, response, checked) => p.app.evaluate((_e, a) => globalThis.__dlg[a.i].resolve({ response: a.response, ...(a.checked === undefined ? {} : { checkboxChecked: a.checked }) }), { i, response, checked })
+  const toasts = (p) => p.page.locator('.toast').allTextContents()
+  const openModal = async (p) => {
+    await p.page.locator('.sb-header').click()
+    await p.page.locator('.ctx-item', { hasText: 'Jugar juntos' }).click()
+    await p.page.waitForSelector('[data-ports-modal]')
+  }
+  const closeModal = (p) => p.page.locator('[data-ports-modal] ~ .modal-foot .btn.brand, .modal.ports .modal-foot .btn.brand').first().click()
+  // un servicio TCP de eco en el proceso de la prueba (el «servidor de juego» de Ana)
+  const conns = []
+  const svc = net_.createServer((s) => { conns.push(s); s.pipe(s) })
+  await new Promise((r) => svc.listen(0, '127.0.0.1', r))
+  const port = svc.address().port
+  const talk = (p, msg) => new Promise((resolve, reject) => {
+    const s = net_.connect({ host: '127.0.0.1', port: p })
+    const t = setTimeout(() => { s.destroy(); reject(new Error('sin respuesta del túnel')) }, 15000)
+    s.on('data', (d) => { clearTimeout(t); s.destroy(); resolve(d.toString()) })
+    s.on('error', (e) => { clearTimeout(t); reject(e) })
+    s.write(msg)
+  })
+  try {
+    console.log('Jugar juntos: compartir un puerto (diálogo nativo, permisos, túnel de verdad y cortes)')
+    for (const name of ['Ana', 'Beto', 'Carla']) apps.push(await launch(net, name))
+    const [ana, beto, carla] = apps
+    for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 3, 40000, p.name + ' ve a los 3')
+    await nativeDialog(ana)
+
+    // ── Quién debería alojar: latencias reales entre las tres instancias ──
+    await openModal(ana)
+    await waitFor(async () => /Lo mejor es que/.test((await ana.page.locator('.hostpick-verdict').textContent().catch(() => '')) || ''), 90000, 'recomendación de quién aloja')
+    if ((await count(ana, 'tr[data-cand]')) !== 3 || (await count(ana, '[data-player]')) !== 3) throw new Error('con tres personas conectadas hay tres candidatos y tres jugadores')
+    if (!/\d+ ms/.test(await ana.page.locator('tr[data-cand].best').textContent())) throw new Error('el mejor candidato enseña su latencia en ms')
+    await ana.page.locator('[data-player]', { hasText: 'Carla' }).click()
+    await waitFor(async () => (await count(ana, 'tr[data-cand]')) === 2, 10000, 'sin Carla solo quedan dos candidatos')
+    await ana.page.locator('[data-player]', { hasText: 'Carla' }).click()
+    await waitFor(async () => (await count(ana, 'tr[data-cand]')) === 3, 10000, 'con Carla otra vez, tres')
+    await ana.page.screenshot({ path: path.join(__dirname, 'shots', 'puertos.png') }).catch(() => {})
+    ok('«Quién debería alojar»: con tres equipos reales sale una recomendación con latencias medidas, y se puede quitar a quien no juegue')
+
+    // ── Sin confirmación no se comparte nada ──
+    await ana.page.fill('[data-f=name]', 'Mi servidor')
+    await ana.page.fill('[data-f=port]', String(port))
+    await ana.page.locator('[data-who]', { hasText: 'Beto' }).click()
+    await ana.page.locator('[data-go=share]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 1, 15000, 'diálogo nativo en Ana')
+    let d = (await dialogs(ana))[0]
+    if (d.type !== 'warning' || d.defaultId !== 1 || d.cancelId !== 1 || d.buttons[0] !== 'Compartir' || d.buttons[1] !== 'Cancelar') throw new Error('el diálogo debe cancelar por defecto: ' + JSON.stringify(d))
+    if (!new RegExp(`puerto ${port}`).test(d.message) || !/Beto/.test(d.detail) || /Carla/.test(d.detail) || !/como si estuviera sentado en tu propio equipo/.test(d.detail) || !/Nadie verá tu dirección IP/.test(d.detail)) throw new Error('el diálogo debe decir qué puerto, con quién y qué implica:\n' + d.message + '\n' + d.detail)
+    if (d.checkboxLabel) throw new Error('un puerto normal no pide casilla de riesgo')
+    ok('Ana ve un diálogo NATIVO que dice qué puerto, con quién y qué implica, con «Cancelar» por defecto')
+    await answer(ana, 0, 1) // Cancelar
+    await waitFor(async () => (await toasts(ana)).some((t) => /No has confirmado/.test(t)), 10000, 'Ana se entera de que no se comparte')
+    await sleep(1500)
+    if ((await count(beto, '[data-portsChip], [data-ports-chip]')) || (await toasts(beto)).some((t) => /comparte/.test(t))) throw new Error('si Ana cancela, Beto no debe ver ninguna oferta')
+    ok('si se cancela el diálogo no se comparte nada y nadie recibe oferta')
+
+    // ── Confirmar ──
+    await ana.page.locator('[data-go=share]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 2, 15000, 'segundo diálogo')
+    await answer(ana, 1, 0) // Compartir
+    await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'tarjeta de lo que Ana comparte')
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Mi servidor»/.test(t)), 20000, 'Beto recibe la oferta')
+    await waitFor(async () => (await count(beto, '[data-ports-chip]')) === 1, 10000, 'barra lateral de Beto')
+    if ((await toasts(carla)).some((t) => /comparte/.test(t)) || (await count(carla, '[data-ports-chip]'))) throw new Error('Carla no está en la lista: no debe enterarse de nada')
+    ok('Beto (elegido) recibe la oferta y su barra lateral lo muestra; Carla (no elegida) no ve nada')
+    if (!(await count(ana, '[data-ports-chip]'))) throw new Error('mientras compartes, la barra lateral lo recuerda')
+
+    // ── Beto lo usa ──
+    await openModal(beto)
+    await beto.page.locator('[data-use]').click()
+    await waitFor(async () => (await count(beto, '.ports-addr code')) === 1, 15000, 'Beto ve la dirección local')
+    const addr = (await beto.page.locator('.ports-addr code').textContent()).trim()
+    const m = /^127\.0\.0\.1:(\d+)$/.exec(addr)
+    if (!m) throw new Error('la dirección debe ser 127.0.0.1:puerto, no ' + addr)
+    const echo = await talk(Number(m[1]), 'hola por el túnel')
+    if (echo !== 'hola por el túnel') throw new Error('el eco debe volver igual: ' + echo)
+    ok('Beto pulsa «Usar», se abre SOLO 127.0.0.1 y lo que envía llega al servicio de Ana y vuelve')
+    await waitFor(async () => (await toasts(ana)).some((t) => /Beto se ha conectado a «Mi servidor»/.test(t)), 10000, 'Ana se entera de que alguien se conecta')
+    ok('Ana recibe un aviso cada vez que alguien se conecta a lo que comparte')
+
+    // ── Puerto delicado: hace falta marcar la casilla de riesgo ──
+    await closeModal(beto)
+    await ana.page.fill('[data-f=port]', '2375')
+    await ana.page.fill('[data-f=name]', 'Docker')
+    await ana.page.locator('[data-who]', { hasText: 'Beto' }).click()
+    await ana.page.locator('[data-go=share]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 3, 15000, 'diálogo del puerto delicado')
+    d = (await dialogs(ana))[2]
+    if (!d.checkboxLabel || d.checkboxChecked !== false || !/Docker/.test(d.detail)) throw new Error('un puerto delicado exige casilla desmarcada y explicación: ' + JSON.stringify(d))
+    await answer(ana, 2, 0, false) // «Compartir» pero SIN marcar la casilla: no vale
+    await waitFor(async () => (await toasts(ana)).filter((t) => /No has confirmado/.test(t)).length >= 2, 10000, 'sin casilla no se comparte')
+    if ((await count(ana, '[data-share]')) !== 1) throw new Error('sin la casilla de riesgo no se comparte el puerto delicado')
+    ok('en un puerto delicado (Docker), aceptar sin marcar la casilla de riesgo NO comparte nada')
+
+    // ── Dejar de compartir corta todo ──
+    const conn = net_.connect({ host: '127.0.0.1', port: Number(m[1]) })
+    await new Promise((r) => conn.once('connect', r))
+    conn.write('x'); await new Promise((r) => conn.once('data', r))
+    await ana.page.locator('[data-stop]').click()
+    await waitFor(() => new Promise((r) => { if (conn.destroyed) return r(true); conn.once('close', () => r(true)); conn.once('end', () => { conn.destroy(); r(true) }); setTimeout(() => r(false), 100) }), 15000, 'la conexión de Beto se corta')
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana ha dejado de compartir «Mi servidor»/.test(t)), 15000, 'Beto se entera')
+    await waitFor(async () => (await count(beto, '[data-offer]')) === 0 && (await count(ana, '[data-share]')) === 0, 15000, 'ya no hay nada')
+    await waitFor(() => talk(Number(m[1]), 'otra vez').then(() => false, () => true), 10000, 'el puerto local de Beto ya no existe')
+    ok('«Dejar de compartir»: Beto lo sabe, su conexión se corta y su puerto local desaparece')
+
+    // ── Beto puede no querer ofertas ──
+    await beto.page.evaluate(() => window.humble.setSettings({ portsAccept: false }))
+    await ana.page.fill('[data-f=port]', String(port))
+    if (!(await ana.page.locator('[data-who].on').count())) await ana.page.locator('[data-who]', { hasText: 'Beto' }).click()
+    await ana.page.locator('[data-go=share]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 4, 15000, 'cuarto diálogo').catch(async (e) => { throw new Error(e.message + ' · avisos de Ana: ' + JSON.stringify(await toasts(ana))) })
+    await answer(ana, 3, 0)
+    await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'Ana comparte de nuevo')
+    await sleep(2500)
+    if ((await count(beto, '[data-ports-chip]')) || (await toasts(beto)).filter((t) => /comparte «/.test(t)).length > 1) throw new Error('con las ofertas desactivadas Beto no debe ver nada nuevo')
+    ok('con «Mostrar los puertos que comparten mis amigos» desactivado, Beto no ve la oferta')
+  } catch (e) {
+    await capturarFallo('e2e2-puertos')
+    throw e
+  } finally {
+    svc.close()
+    for (const c of conns) c.destroy()
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 ;(async () => {
   if (!only || only === 'contenido') await content()
   if (!only || only === 'sistema') await sistema()
@@ -1804,6 +1945,7 @@ async function controlReal() {
   if (!only || only === 'copia') await copia()
   if (!only || only === 'calidad') await calidad()
   if (!only || only === 'control') await control()
+  if (!only || only === 'puertos') await puertos()
   if (!only || only === 'exportar') await exportar()
   if (!only || only === 'afk') await afk()
   if (!only || only === 'utilidades') await utilidades()

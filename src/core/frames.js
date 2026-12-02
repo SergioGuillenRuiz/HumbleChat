@@ -1,13 +1,16 @@
 'use strict'
 // Tramas sobre el stream cifrado de Hyperswarm:  [u32 len][u8 kind][payload]
 //   kind 0 = JSON, kind 1 = trozo binario de un adjunto, kind 2 = datagrama UDP del túnel de voz/vídeo,
-//   kind 3 = trozo de un envío directo (desplazamiento de 64 bits: archivos de más de 4 GB).
+//   kind 3 = trozo de un envío directo (desplazamiento de 64 bits: archivos de más de 4 GB),
+//   kind 4 = datos de un puerto compartido (portproto.js): [bandera u8: 1 = lo manda el cliente][canal u32][datos].
 const { LIMITS } = require('./constants')
 
 const KIND_JSON = 0
 const KIND_BLOB = 1
 const KIND_UDP = 2
 const KIND_XFER = 3
+const KIND_PORT = 4
+const PORT_HEADER = 1 + 4
 const XFER_HEADER = 64 + 8 // id hex ascii + desplazamiento (u64)
 const BLOB_HEADER = 64 + 4 + 4 // hash hex ascii + offset + total
 
@@ -43,10 +46,19 @@ function encodeDatagram(data) {
   return frame(KIND_UDP, data)
 }
 
+/** Datos de un puerto compartido. `fromClient`: true si los manda quien usa el puerto (hacia el anfitrión). */
+function encodePort(fromClient, chan, data) {
+  const head = Buffer.allocUnsafe(PORT_HEADER)
+  head[0] = fromClient ? 1 : 0
+  head.writeUInt32BE(chan >>> 0, 1)
+  return frame(KIND_PORT, Buffer.concat([head, data]))
+}
+
 class Decoder {
-  constructor(onJSON, onBlob, onError, onDatagram = null, onXfer = null) {
+  constructor(onJSON, onBlob, onError, onDatagram = null, onXfer = null, onPort = null) {
     this.onDatagram = onDatagram
     this.onXfer = onXfer
+    this.onPort = onPort
     this.buf = Buffer.alloc(0)
     this.onJSON = onJSON
     this.onBlob = onBlob
@@ -65,6 +77,7 @@ class Decoder {
       try {
         if (kind === KIND_JSON) this.onJSON(JSON.parse(body.toString('utf8')))
         else if (kind === KIND_UDP) this.onDatagram?.(Buffer.from(body))
+        else if (kind === KIND_PORT && body.length > PORT_HEADER && (body[0] & 0xfe) === 0) this.onPort?.(body[0] === 1, body.readUInt32BE(1), Buffer.from(body.subarray(PORT_HEADER)))
         else if (kind === KIND_XFER && body.length > XFER_HEADER) this.onXfer?.(body.toString('ascii', 0, 64), Number(body.readBigUInt64BE(64)), body.subarray(XFER_HEADER))
         else if (kind === KIND_BLOB && body.length >= BLOB_HEADER) {
           this.onBlob(
@@ -81,4 +94,4 @@ class Decoder {
   }
 }
 
-module.exports = { encodeJSON, encodeBlob, encodeXfer, encodeDatagram, Decoder }
+module.exports = { encodeJSON, encodeBlob, encodeXfer, encodeDatagram, encodePort, Decoder }

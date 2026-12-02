@@ -24,6 +24,7 @@ const { createStorage } = require('./storage')
 const { osIdleSeconds } = require('./idle')
 const { createMusicPlayer } = require('./musicplayer')
 const { createRemoteControl } = require('./rcmain')
+const { createPortShare } = require('./portmain')
 const { trayHostAvailable, createTray } = require('./tray')
 const ptt = require('./ptt')
 const { loadNetwork } = require('../core/network')
@@ -72,6 +73,7 @@ let win = null
 let node = null
 let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada)
 let rc = null // control remoto de pantalla (ver rcmain.js)
+let ports = null // puertos compartidos con la sala (ver portmain.js y core/portshare.js)
 let overlay = null // superposición de «quién habla» sobre otras ventanas (ver overlay.js)
 const screenMeta = new Map() // id de fuente de pantalla -> { displayId } (para saber qué monitor se comparte)
 const RELEASES_URL = (() => { // página de descargas del proyecto, para el aviso de invitar a un amigo
@@ -217,6 +219,12 @@ function createRoomNode(room) {
   // Control remoto de pantalla: llega por la conexión directa con la clave de quien lo manda (no se fía de nada del mensaje)
   n.on('rc', (from, d) => rc?.onNodeMessage(n, room, from, d))
   n.on('peer-left', (id) => rc?.peerGone(room, id))
+  // Puertos compartidos: el diálogo de confirmación es el NATIVO del sistema (portmain.js); sin él no se comparte nada
+  ports?.attach(n, room)
+  n.on('ports', (ev) => {
+    if (active()) send('ports', { ev: { ...ev, room: room.id } })
+    else if (ev.kind === 'change') send('ports', { ev: { kind: 'other', room: room.id } }) // algo cambió en otra sala: el resumen se refresca
+  })
   // Votaciones: la llave de la sala cambia por épocas (al echar a alguien o renovarla); se guarda aquí para el próximo arranque
   n.on('rekey', ({ key, oldKeys, epoch }) => {
     rooms.setKey(room.id, { key, oldKeys, epoch })
@@ -425,6 +433,14 @@ function setupIpc() {
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
     screenInfo: (id) => screenMeta.get(id), getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
   })
+  ports = createPortShare({
+    electron: require('electron'), getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
+    getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
+  })
+  ports.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
+    return fn(e, ...args)
+  }))
   overlay = createOverlay({ electron: require('electron'), getMainWin: () => win, getSettings: () => settings.all(), supported: OVERLAY_OK, alwaysShow: !!process.env.HUMBLECHAT_OVERLAY_TEST })
   rc.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
@@ -694,6 +710,7 @@ function setupIpc() {
     if ('autostart' in patch) applyAutostart(all.autostart)
     if ('tray' in patch) await applyTray()
     if (Object.keys(patch || {}).some((k) => k.startsWith('overlay'))) overlay?.refresh()
+    if (patch && ('portsAccept' in patch || 'latShare' in patch)) ports?.applySettings()
     return all
   })
   handle('perf:sample', () => perfSampler.sample())
@@ -760,6 +777,7 @@ app.on('activate', showWindow)
 app.on('before-quit', (e) => {
   overlay?.close()
   rc?.shutdown() // si alguien estaba manejando la pantalla, se suelta todo antes de salir
+  ports?.shutdown()
   if (quitting || !hub?.all().length) return
   e.preventDefault()
   quitting = true
