@@ -5,8 +5,9 @@
 // Windows rechaza la entrada, se lanza un error y el anfitrión corta la sesión.
 //
 // Teclas: se envía el CÓDIGO DE EXPLORACIÓN (posición física, igual que `KeyboardEvent.code`), nunca un carácter.
-// Límites del sistema: no llega a ventanas ejecutadas como administrador ni a la pantalla de UAC (aislamiento UIPI); en ese caso
-// Windows rechaza la entrada y la sesión se corta.
+// Límites del sistema: no llega a ventanas ejecutadas como administrador ni a la pantalla de UAC (aislamiento UIPI). Windows descarta
+// esa entrada SIN avisar (SendInput no da error), así que `blocked()` mira la ventana de delante para que el anfitrión pueda decírselo
+// con claridad a las dos personas en vez de dejar al controlador sin saber por qué «no pasa nada».
 const INPUT_MOUSE = 0
 const INPUT_KEYBOARD = 1
 const INPUT_SIZE = 40
@@ -60,6 +61,41 @@ function loadApi(koffi) {
   return f
 }
 
+const apiCache2 = new WeakMap()
+/** Funciones para saber si la ventana de delante es de administrador (se cargan la primera vez que hacen falta). */
+function loadPrivApi(koffi) {
+  let f = apiCache2.get(koffi)
+  if (f) return f
+  const user32 = koffi.load('user32.dll')
+  const kernel32 = koffi.load('kernel32.dll')
+  const advapi32 = koffi.load('advapi32.dll')
+  f = {
+    GetForegroundWindow: user32.func('void *GetForegroundWindow()'),
+    GetWindowThreadProcessId: user32.func('uint32 GetWindowThreadProcessId(void *hwnd, _Out_ uint32 *pid)'),
+    OpenProcess: kernel32.func('void *OpenProcess(uint32 access, int inherit, uint32 pid)'),
+    CloseHandle: kernel32.func('int CloseHandle(void *h)'),
+    GetCurrentProcess: kernel32.func('void *GetCurrentProcess()'),
+    OpenProcessToken: advapi32.func('int OpenProcessToken(void *proc, uint32 access, _Out_ void **token)'),
+    GetTokenInformation: advapi32.func('int GetTokenInformation(void *token, int cls, _Out_ uint32 *info, uint32 len, _Out_ uint32 *ret)')
+  }
+  apiCache2.set(koffi, f)
+  return f
+}
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+const TOKEN_QUERY = 0x0008
+const TOKEN_ELEVATION = 20
+
+/** ¿El proceso `proc` (un manejador) se ejecuta con privilegios elevados? null si no se pudo saber, 'denied' si ni siquiera deja mirarlo. */
+function tokenElevated(f, proc) {
+  const tok = [null]
+  if (!f.OpenProcessToken(proc, TOKEN_QUERY, tok) || !tok[0]) return 'denied'
+  try {
+    const info = [0]; const ret = [0]
+    if (!f.GetTokenInformation(tok[0], TOKEN_ELEVATION, info, 4, ret)) return null
+    return info[0] !== 0
+  } finally { try { f.CloseHandle(tok[0]) } catch {} }
+}
+
 class Win32Injector {
   /** @param {{koffi?:object, platform?:string, arch?:string}} [o] solo para pruebas */
   constructor(o = {}) {
@@ -95,6 +131,32 @@ class Win32Injector {
   }
 
   _ok() { if (this.closed || !this.api) throw new Error('Windows no está disponible') }
+
+  /**
+   * ¿Windows va a descartar la entrada que mandemos ahora? Devuelve 'elevated' (la ventana de delante es de administrador),
+   * 'secure' (no hay ventana de delante: la pantalla de permisos UAC o el bloqueo de sesión) o null (se puede manejar o no se sabe).
+   * Nunca lanza. Si este programa ya va como administrador, solo cuenta el escritorio seguro.
+   */
+  blocked() {
+    if (this.closed || !this.api) return null
+    try {
+      const f = (this.priv ||= loadPrivApi(this.koffiMod || require('koffi')))
+      const hwnd = f.GetForegroundWindow()
+      if (!hwnd) { this.noFront = (this.noFront || 0) + 1; return this.noFront >= 2 ? 'secure' : null } // un instante sin ventana es normal al cambiar
+      this.noFront = 0
+      if (this.selfElevated === undefined) { const me = tokenElevated(f, f.GetCurrentProcess()); this.selfElevated = me === true }
+      if (this.selfElevated) return null
+      const pid = [0]
+      f.GetWindowThreadProcessId(hwnd, pid)
+      if (!pid[0]) return null
+      const h = f.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid[0])
+      if (!h) return 'elevated' // ni siquiera deja mirarlo: es de otro nivel (administrador o del sistema)
+      try {
+        const e = tokenElevated(f, h)
+        return e === true || e === 'denied' ? 'elevated' : null
+      } finally { try { f.CloseHandle(h) } catch {} }
+    } catch { return null }
+  }
 
   /** Posición actual del puntero (píxeles físicos). */
   async cursor() { this._ok(); return this.api.getPos() }

@@ -6,8 +6,10 @@ import { toast, openShareDialog } from './ui/overlays.js'
 import { store } from './util.js'
 import { codecOrder, hasHardwareH264 } from './codecs.js'
 import { ADAPT, MODES, modeOf, VOICE, audioInit, audioStep, audioKbps, audioLabel, screenAudioLadder, jitterInit, jitterStep, ladder as buildLadder, startRung, videoInit, videoStep, remapRung } from './qualitylogic.js'
+import { rungOffset, camQuality } from './perflogic.js'
 
 const links = new Map() // id remoto -> Link
+bus.on('perf', () => { for (const l of links.values()) l.tune() }) // cambia el nivel de calidad según los recursos del equipo: se reaplica ya
 // Relé de voz por un tercero cuando la conexión directa entre dos amigos falla (NAT estricto):
 const relayOffers = new Map() // x -> Set(ids que pueden retransmitir)   (lado que pide)
 const relaying = new Map() // 'a|x' -> { a, x, items: [{ to, sender }] }     (lado que retransmite)
@@ -56,7 +58,7 @@ async function updateQuality() {
 }
 
 /** Puentes para las funciones que viajan por las conexiones de la llamada (utilidades, música): voice.js solo reparte. */
-export const utilBus = { handler: null }
+export const utilBus = { handler: null, onLink: null }
 export const musicBus = { handler: null, onLink: null, onPlayer: null }
 /** Manda un mensaje a todos los que están en la llamada. */
 export function sendToCall(msg) { for (const l of links.values()) l.send(msg) }
@@ -651,9 +653,11 @@ class Link {
       if (!sender.track) continue
       const audio = sender.track.kind === 'audio'
       const cam = sender === this.camSender
-      const rung = !audio && !cam ? this.rungs?.[Math.min(this.vq?.i ?? 0, (this.rungs?.length || 1) - 1)] : null
-      const scale = audio ? 1 : cam ? camScale : dbg().scale || rung?.scale || 1
-      const fps = cam ? 30 : dbg().fps || rung?.fps || Math.min(30, screenPreset.cap.fps)
+      // Calidad automática según los recursos del equipo (perf.js): si va justo, la pantalla sale unos peldaños por debajo y la cámara más pequeña
+      const rung = !audio && !cam ? this.effRung() : null
+      const cq = camQuality(state.perfTier ?? 3)
+      const scale = audio ? 1 : cam ? camScale * cq.scale : dbg().scale || rung?.scale || 1
+      const fps = cam ? cq.fps : dbg().fps || rung?.fps || Math.min(30, screenPreset.cap.fps)
       let maxBitrate
       if (audio) maxBitrate = dbg().audioBitrate || (sender === this.screenAudioSender && this.saq ? audioKbps(this.saq) : audioKbps(this.aq)) * 1000
       else if (cam) maxBitrate = Math.round(1_200_000 / scale)
@@ -669,6 +673,12 @@ class Link {
         sender.setParameters(p).catch(() => {})
       } catch {}
     }
+  }
+
+  /** El peldaño con el que se manda la pantalla: el que decide el enlace, unos peldaños más abajo si el equipo va justo (perflogic.js). */
+  effRung() {
+    if (!this.rungs?.length) return null
+    return this.rungs[Math.min((this.vq?.i ?? 0) + rungOffset(state.perfTier ?? 3), this.rungs.length - 1)]
   }
 
   /** Prepara la calidad de la pantalla para este espectador: escalera según la captura, peldaño de salida y audio estéreo. */
@@ -726,7 +736,7 @@ class Link {
     this.qinfo = {
       audioKbps: audioKbps(this.aq),
       screenAudioKbps: this.saq ? audioKbps(this.saq) : null,
-      rung: this.rungs && this.vq ? this.rungs[Math.min(this.vq.i, this.rungs.length - 1)] : null,
+      rung: this.rungs && this.vq ? this.effRung() : null,
       jb: this.jb.target, jbs: this.jbs.target
     }
     this.tune()
@@ -905,6 +915,7 @@ class Link {
 function openLink(id, tunnelNow = false) {
   const link = new Link(id, tunnelNow)
   links.set(id, link)
+  utilBus.onLink?.(id) // y quien tiene algo dibujado en la pizarra, se lo cuenta
   musicBus.onLink?.(id) // quien ya tiene música en marcha se la cuenta al que llega (con el enlace ya registrado, para poder escribirle)
   return link
 }

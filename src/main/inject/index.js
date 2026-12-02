@@ -49,6 +49,8 @@ class SessionInjector {
   /** `'stream'`: las coordenadas son las del monitor cedido por el portal; si no, las de la pantalla del sistema. */
   get coordSpace() { return this.impl ? this.impl.coordSpace || 'screen' : this.wayland ? 'stream' : 'screen' }
   geometry() { return this.impl?.geometry?.() ?? null }
+  /** Solo Windows lo sabe: ¿el sistema va a descartar la entrada (ventana de administrador, pantalla de UAC)? */
+  blocked() { return this.impl?.blocked?.() ?? null }
   async init() {
     this.close()
     const impl = create(this.env, this.sink)

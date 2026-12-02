@@ -30,6 +30,7 @@ export const state = {
   gov: null, // votaciones de la sala activa (vista de core/gov.js): { governed, me, members, proposals, … }
   showMembers: store('showMembers') !== false,
   speaking: new Set(),
+  perfTier: 3, // nivel de calidad según los recursos del equipo (3 = completo; ver perflogic.js y perf.js)
   voice: null, // { ch, muted, deafened, sharing } mientras estás en una llamada
   watching: null, // id de quien estás viendo compartir pantalla
   streams: new Map(), // id -> MediaStream de pantalla

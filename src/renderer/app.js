@@ -6,6 +6,7 @@ import { mountChat, showChannel, onEvents as onEventsChat, touchRead } from './u
 import { mountMembers } from './ui/members.js'
 import { mountRail } from './ui/rail.js'
 import { startAfk } from './afk.js'
+import { startPerf } from './perf.js'
 import { mountTools } from './ui/tools.js'
 import { mountMusic } from './ui/music.js'
 import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
@@ -109,6 +110,7 @@ async function boot() {
 
   window.humble.onMessage(onMessage)
   startAfk()
+  startPerf()
   mountTools()
   mountMusic()
   onView()

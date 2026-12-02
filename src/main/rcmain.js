@@ -23,7 +23,7 @@ const PROBE_TTL = 60_000
  * @param {(msg:string) => void} [d.log]
  */
 function createRemoteControl(d) {
-  const { BrowserWindow, dialog, globalShortcut, screen, ipcMain, Notification } = d.electron
+  const { BrowserWindow, dialog, globalShortcut, screen, ipcMain, Notification, clipboard } = d.electron
   const env = d.env || process.env
   const log = d.log || (() => {})
   const sink = env.HUMBLECHAT_RC_TEST === 'record' ? (d.sink || (globalThis.__hcRc = [])) : null // solo pruebas: el inyector solo apunta
@@ -142,7 +142,14 @@ function createRemoteControl(d) {
   }
 
   // ───────────── Diálogo nativo ─────────────
+  // Portapapeles de texto: si la persona lo activó en Ajustes, el diálogo de cada sesión ofrece también copiar y pegar texto entre los dos.
+  const clipSetting = () => { try { return d.getSetting?.('rcClipboard') === true } catch { return false } }
+  // (en las versiones recientes de Electron el portapapeles es ASÍNCRONO: devuelve promesas; los dobles de las pruebas, no. Todo se espera.)
+  const clipApi = clipboard && typeof clipboard.readText === 'function' && typeof clipboard.writeText === 'function'
+    ? { read: async () => String((await clipboard.readText()) ?? ''), write: async (t) => { await clipboard.writeText(String(t)) } } : null
+
   async function confirm(info, signal) {
+    const offerClip = !!clipApi && clipSetting()
     const win = d.getWin()
     const parent = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() ? win : undefined
     try { if (Notification.isSupported()) new Notification({ title: 'Control remoto', body: `${info.name} pide manejar tu pantalla` }).show() } catch {}
@@ -150,6 +157,7 @@ function createRemoteControl(d) {
     const r = await dialog.showMessageBox(parent, {
       type: 'warning', noLink: true, title: 'Control remoto de tu pantalla', signal,
       buttons: ['Permitir esta vez', 'Rechazar', 'Rechazar y bloquear a esta persona'], defaultId: 1, cancelId: 1,
+      ...(offerClip ? { checkboxLabel: 'Permitir también copiar y pegar texto entre los dos (solo texto, solo durante esta sesión)', checkboxChecked: true } : {}),
       message: `${info.name} quiere manejar tu pantalla`,
       detail: `Sala: ${info.room}\nCódigo de la persona: ${info.short}\n\n` +
         'Si aceptas, podrá mover el ratón y usar el teclado en TODA tu pantalla compartida, igual que si estuviera sentada a tu mesa: ' +
@@ -158,12 +166,14 @@ function createRemoteControl(d) {
         (wayland
           ? `• Tu escritorio te enseñará ADEMÁS su propio permiso (el de pantalla y control) y un indicador mientras dure. Puedes cortarlo cuando quieras con el botón «Detener» del aviso rojo, con el indicador de pantalla compartida de tu escritorio o con ${SHORTCUT_TEXT} si tu escritorio permite atajos globales; y, si hiciera falta, desconectando la red.\n`
           : `• Mientras dure verás un aviso rojo arriba, y puedes cortarlo cuando quieras con el botón «Detener» o con ${SHORTCUT_TEXT}.\n`) +
+        (offerClip ? '• Con la casilla de abajo marcada, también podrá leer y escribir el TEXTO de tu portapapeles (por ejemplo, una contraseña que acabes de copiar). Te avisaremos cada vez que lo haga. Desmárcala si no lo quieres.\n' : '') +
         '• Se corta solo a los 30 minutos o si se pierde la conexión.\n' +
         '• El permiso es solo para ahora: la próxima vez te lo volverá a preguntar.\n\n' +
         'Acepta solo si es alguien de tu confianza y lo estás esperando. Si dudas, rechaza.'
     })
     try { win?.flashFrame(false) } catch {}
-    return r.response === 0 ? 'allow' : r.response === 2 ? 'block' : 'deny'
+    const answer = r.response === 0 ? 'allow' : r.response === 2 ? 'block' : 'deny'
+    return offerClip ? { answer, clip: answer === 'allow' && r.checkboxChecked === true } : answer
   }
 
   // ───────────── Anfitrión y controlador ─────────────
@@ -171,12 +181,14 @@ function createRemoteControl(d) {
   // Reloj monótono: cambiar la hora del sistema no puede alargar un permiso ni saltarse los plazos
   const mono = () => Number(process.hrtime.bigint() / 1_000_000n)
   const host = new RcHost({
-    now: mono, injector, confirm, banner, shortcut, display, capability: cap, log: (m) => log('rc: ' + m),
+    now: mono, injector, confirm, banner, shortcut, display, capability: cap, log: (m) => log('rc: ' + m), clipboard: clipApi,
+    onClip: (c) => d.send('rc', { role: 'host', clipEvent: c.dir, chars: c.chars }),
     limits: env.HUMBLECHAT_RC_LIMITS ? safeJson(env.HUMBLECHAT_RC_LIMITS) : undefined, // solo para ACORTAR plazos en pruebas
     onState: (s) => d.send('rc', { role: 'host', ...s })
   })
   const client = new RcClient({
     now: mono, limits: env.HUMBLECHAT_RC_LIMITS ? safeJson(env.HUMBLECHAT_RC_LIMITS) : undefined,
+    onClipText: (text) => { Promise.resolve().then(() => clipApi?.write(text)).catch(() => {}) }, // lo que PEDIMOS al anfitrión: se deja en NUESTRO portapapeles
     emit: (s) => d.send('rc', { role: 'client', ...s })
   })
   const timer = setInterval(() => { host.tick(); client.tick() }, 500)
@@ -273,6 +285,9 @@ function createRemoteControl(d) {
     })
     handle('rc:input', (_e, evs) => client.input(evs))
     handle('rc:stop', () => { client.stop('stop') })
+    // Portapapeles de texto (solo si el anfitrión lo permitió en el diálogo de esta sesión): el texto nunca pasa por la interfaz
+    handle('rc:clipPush', async () => { try { return !!clipApi && client.clipPush(await clipApi.read()) } catch (e) { log('rc: no se pudo enviar el portapapeles: ' + (e?.message || e)); return false } })
+    handle('rc:clipPull', () => !!clipApi && client.clipPull())
     handle('rc:hostStop', () => { host.stop('host') })
     ipcMain.on('rc:banner-stop', (e) => { if (bannerWin && !bannerWin.isDestroyed() && e.sender === bannerWin.webContents) host.stop('host') })
   }

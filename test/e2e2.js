@@ -463,6 +463,60 @@ async function utilidades() {
     const [oa, ob] = [await resultado(a, 'order'), await resultado(b, 'order')]
     if (oa !== ob || !['Ana>Beto', 'Beto>Ana'].includes(oa)) throw new Error('orden: ' + oa + ' / ' + ob)
     ok('orden aleatorio: igual para los dos')
+    await cerrar(a); await cerrar(b)
+
+    // Pizarra compartida: dibujan los dos, deshacer es solo lo propio, quien llega tarde la ve, y borrar todo es para todos
+    const tablero = (p) => p.page.locator('.modal.board')
+    const trazos = async (p) => (await p.page.locator('.board-info').textContent()).trim()
+    const dibujar = async (p, de, a2) => {
+      const bb = await p.page.locator('.board-canvas').boundingBox()
+      await p.page.mouse.move(bb.x + bb.width * de[0], bb.y + bb.height * de[1])
+      await p.page.mouse.down()
+      for (let i = 1; i <= 8; i++) await p.page.mouse.move(bb.x + bb.width * (de[0] + ((a2[0] - de[0]) * i) / 8), bb.y + bb.height * (de[1] + ((a2[1] - de[1]) * i) / 8))
+      await p.page.mouse.up()
+    }
+    const pintado = (p, fx, fy) => p.page.evaluate(([x, y]) => { const c = document.querySelector('.board-canvas'); const d = c.getContext('2d').getImageData(Math.round(c.width * x), Math.round(c.height * y), 1, 1).data; return d[0] + d[1] + d[2] }, [fx, fy])
+    await abrir(a, 'Pizarra')
+    await tablero(a).waitFor({ timeout: 5000 })
+    if (!/vac[ií]a/.test(await trazos(a))) throw new Error('la pizarra debería empezar vacía')
+    await dibujar(a, [0.2, 0.3], [0.5, 0.3])
+    await tablero(b).waitFor({ timeout: 10000 }) // a quien está en la llamada se le abre sola al dibujar otro
+    await waitFor(async () => /^1 trazo/.test(await trazos(b)), 10000, 'Beto ve el trazo de Ana')
+    const fondo = await pintado(b, 0.9, 0.9)
+    if ((await pintado(b, 0.35, 0.3)) === fondo) throw new Error('el trazo de Ana debería verse pintado en la pizarra de Beto')
+    ok('pizarra: lo que dibuja Ana se abre sola y aparece pintado en la pizarra de Beto')
+    await dibujar(b, [0.2, 0.6], [0.5, 0.6])
+    await waitFor(async () => /^2 trazos/.test(await trazos(a)) && /^2 trazos/.test(await trazos(b)), 10000, 'los dos ven los dos trazos')
+    ok('pizarra: dibujan los dos a la vez y los dos ven los dos trazos')
+    await a.page.locator('[data-board="undo"]').click()
+    await waitFor(async () => /^1 trazo/.test(await trazos(a)) && /^1 trazo/.test(await trazos(b)), 10000, 'deshacer quita el de Ana en los dos')
+    if ((await pintado(b, 0.35, 0.3)) !== fondo) throw new Error('al deshacer, el trazo de Ana debe desaparecer también de la pizarra de Beto')
+    await a.page.locator('[data-board="undo"]').click() // Ana ya no tiene trazos: el de Beto no se toca
+    await sleep(500)
+    if (!/^1 trazo/.test(await trazos(b))) throw new Error('deshacer solo quita lo propio: el trazo de Beto debe seguir')
+    ok('pizarra: deshacer quita solo tu último trazo (el de Beto sigue ahí)')
+    // Si alguien cierra la pizarra, no se le vuelve a abrir sola; pero se queda guardada
+    await b.page.locator('.board-bar .btn.brand').click()
+    await dibujar(a, [0.2, 0.8], [0.6, 0.8])
+    await waitFor(async () => /^2 trazos/.test(await trazos(a)), 5000, 'Ana tiene dos')
+    await sleep(1200)
+    if (await tablero(b).count()) throw new Error('la pizarra no debe volver a abrirse sola a quien la cerró')
+    await abrir(b, 'Pizarra')
+    await waitFor(async () => /^2 trazos/.test(await trazos(b)), 5000, 'al reabrirla se ve todo')
+    ok('pizarra: quien la cierra no se ve molestado, y al reabrirla está todo lo dibujado')
+    // Quien llega a la llamada con la pizarra ya empezada la recibe
+    const c = await launch(net, 'Carla'); apps.push(c)
+    await waitFor(async () => (await count(c, '.member:not(.offline)')) === 3, 25000, 'Carla ve a los demás')
+    await c.page.locator('.vch .ch', { hasText: 'General' }).click()
+    await tablero(c).waitFor({ timeout: 20000 })
+    await waitFor(async () => /^2 trazos/.test(await trazos(c)), 15000, 'Carla recibe lo ya dibujado')
+    ok('pizarra: quien entra tarde a la llamada recibe lo que ya estaba dibujado')
+    // Borrar todo pide confirmación y es para todos
+    await a.page.locator('[data-board="clear"]').click()
+    if (!/^2 trazos/.test(await trazos(a))) throw new Error('con un solo clic no debe borrar')
+    await a.page.locator('[data-board="clear"]').click()
+    for (const p of [a, b, c]) await waitFor(async () => /vac[ií]a/.test(await trazos(p)), 10000, 'se borra en todos')
+    ok('pizarra: «Borrar todo» pide confirmación (dos clics) y vacía la pizarra de todos')
   } catch (e) {
     await capturarFallo('e2e2-utilidades')
     throw e
@@ -1229,6 +1283,43 @@ async function calidad() {
     await waitFor(async () => (p = await peldano()), 20000, 'peldaño de la Óptima')
     if (p.modo !== 'Óptima') throw new Error('modo Óptima: ' + JSON.stringify(p))
     ok(`modo Óptima: arranca en ${p.h}p a ${p.fps} fps y se ajusta sola`)
+
+    // Calidad automática según los recursos del equipo: si va justo, baja sola; al apagarla en Ajustes, vuelve a todo
+    const perfDbg = (load) => ana.page.evaluate((f) => localStorage.setItem('hc.dbg', JSON.stringify({ adaptMs: 400, adaptFast: true, perf: { tickMs: 300, downAfterMs: 600, downEveryMs: 600, upAfterMs: 1500, upEveryMs: 1500, ...(f ? { fake: f } : {}) } })), load)
+    const nivel = async () => { const m = /Rendimiento\s+calidad (\S+) \(nivel (\d) de 3\)/.exec(await diag(ana)); return m ? Number(m[2]) : (/Rendimiento\s+calidad automática desactivada/.test(await diag(ana)) ? 'off' : -1) }
+    const lite = () => ana.page.evaluate(() => document.documentElement.classList.contains('perf-lite'))
+    const menor = (a, b) => a.h < b.h || (a.h === b.h && a.fps < b.fps)
+    await perfDbg({ cpu: 0.3, memFree: 0.5, lagMs: 0 })
+    await sleep(1500)
+    p = await peldano()
+    if ((await nivel()) !== 3 || await lite()) throw new Error('con el equipo holgado la calidad debe ser completa')
+    ok('con el equipo holgado, la calidad automática se queda en el nivel 3 (completa) y la interfaz conserva sus animaciones')
+    const antes = p
+    await perfDbg({ cpu: 0.97, memFree: 0.5, lagMs: 0 })
+    await waitFor(async () => { const n = await nivel(); return n !== 'off' && n <= 1 }, 60000, 'baja de nivel con el procesador ahogado')
+    let bajo = null
+    await waitFor(async () => { const q = await peldano(); if (q && menor(q, antes)) { bajo = q; return true } return false }, 30000, 'la pantalla sale por un peldaño inferior')
+    if (!(await lite())) throw new Error('con el equipo justo se quitan las animaciones de la interfaz (clase perf-lite)')
+    ok(`con el procesador al 97 %, la calidad baja sola (la pantalla pasa de ${antes.h}p${antes.fps} a un peldaño inferior) y se quitan los adornos de la interfaz`)
+    // Apagarla en Ajustes devuelve todo a su sitio sin que nadie tenga que esperar
+    await ana.page.locator('.up-btns .icon-btn').last().click()
+    await ana.page.locator('.st-item', { hasText: 'Aplicación' }).click()
+    await ana.page.locator('.sw-row', { hasText: 'Ajustar la calidad según' }).locator('.switch').click()
+    await ana.page.keyboard.press('Escape')
+    await ana.page.waitForSelector('.layer.settings', { state: 'detached', timeout: 10000 })
+    await waitFor(async () => (await nivel()) === 'off', 15000, 'el diagnóstico dice que está desactivada')
+    await waitFor(async () => !(await lite()), 15000, 'vuelven las animaciones')
+    let despues = null
+    await waitFor(async () => { despues = await peldano(); return despues && menor(bajo, despues) }, 30000, `la pantalla sube de peldaño (antes ${antes.h}p${antes.fps}, rebajada ${bajo.h}p${bajo.fps}, ahora ${despues && despues.h}p${despues && despues.fps})`)
+    ok('desactivada en Ajustes, todo vuelve al nivel completo al instante aunque el equipo siga ahogado')
+    await ana.page.locator('.up-btns .icon-btn').last().click()
+    await ana.page.locator('.st-item', { hasText: 'Aplicación' }).click()
+    await ana.page.locator('.sw-row', { hasText: 'Ajustar la calidad según' }).locator('.switch').click()
+    await ana.page.keyboard.press('Escape')
+    await ana.page.waitForSelector('.layer.settings', { state: 'detached', timeout: 10000 })
+    await perfDbg({ cpu: 0.2, memFree: 0.5, lagMs: 0 })
+    await waitFor(async () => (await nivel()) === 3, 60000, 'al volver a ir holgado, la calidad vuelve a subir')
+    ok('al volver a ir holgado el equipo, la calidad sube de nuevo hasta el nivel 3')
   } catch (e) {
     await capturarFallo('e2e2-calidad')
     throw e
@@ -1360,7 +1451,7 @@ async function control() {
     }
   })
   const dialogs = (p) => p.app.evaluate(() => globalThis.__dlg.map((d) => d.opts))
-  const answer = (p, i, response) => p.app.evaluate((_e, a) => globalThis.__dlg[a.i].resolve({ response: a.response }), { i, response })
+  const answer = (p, i, response, checked) => p.app.evaluate((_e, a) => globalThis.__dlg[a.i].resolve({ response: a.response, ...(a.checked === undefined ? {} : { checkboxChecked: a.checked }) }), { i, response, checked })
   const recorded = (p) => p.app.evaluate(() => globalThis.__hcRc || [])
   const banners = (p) => p.app.windows().filter((w) => /rcbanner\.html/.test(w.url()))
   const shortcutOn = (p) => p.app.evaluate(({ globalShortcut }, k) => globalShortcut.isRegistered(k), SHORTCUT)
@@ -1410,8 +1501,10 @@ async function control() {
     await ana.page.locator('.theater-video').hover()
     await ana.page.locator('.rc-ask').click()
     await waitFor(async () => (await dialogs(beto)).length === 2, 15000, 'segundo diálogo')
+    if ((await dialogs(beto))[1].checkboxLabel) throw new Error('sin activar el ajuste, el diálogo no debe ofrecer el portapapeles')
     await answer(beto, 1, 0)
     await waitFor(async () => (await count(ana, '.rc-release')) === 1, 15000, 'Ana controla')
+    if (await count(ana, '.rc-clip')) throw new Error('sin portapapeles concedido no debe haber botones de portapapeles')
     await waitFor(async () => banners(beto).length === 1, 10000, 'aviso en Beto')
     if (!(await shortcutOn(beto))) throw new Error('el atajo de emergencia debe estar activo durante el control')
     await waitFor(async () => (await count(beto, '.rc-host')) === 1, 10000, 'franja en la interfaz de Beto')
@@ -1457,12 +1550,33 @@ async function control() {
 
     // ── El permiso era de UNA vez: pedir de nuevo vuelve a preguntar ──
     await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
+    await beto.page.evaluate(() => window.humble.setSettings({ rcClipboard: true })) // Ajustes → Aplicación → control remoto: copiar y pegar texto
     await ana.page.locator('.theater-video').hover()
     await ana.page.locator('.rc-ask').click()
     await waitFor(async () => (await dialogs(beto)).length === 3, 15000, 'tercer diálogo')
-    await answer(beto, 2, 0)
+    await answer(beto, 2, 0, true)
     await waitFor(async () => banners(beto).length === 1, 15000, 'segunda sesión')
     ok('el permiso no se recuerda: cada sesión pregunta de nuevo')
+
+    // ── Portapapeles de texto: opcional (desactivado por defecto), con casilla en el diálogo de cada sesión ──
+    const dc = (await dialogs(beto))[2]
+    if (!/copiar y pegar texto/.test(dc.checkboxLabel || '') || dc.checkboxChecked !== true || dc.defaultId !== 1) throw new Error('con el ajuste activo el diálogo ofrece la casilla (marcada) y sigue rechazando por defecto: ' + JSON.stringify(dc))
+    await waitFor(async () => (await count(ana, '.rc-clip')) === 2, 15000, 'Ana ve los botones de portapapeles')
+    // OJO: bajo Xvfb las dos aplicaciones comparten UN portapapeles de verdad (el de X11), así que se comprueba por lo que RECIBE cada una
+    // tras vaciarlo desde fuera de la sesión, y no por «el portapapeles ya tiene el texto» (eso lo cumpliría aunque no llegase nada).
+    const leer = (p) => p.app.evaluate(({ clipboard }) => clipboard.readText())
+    const escribir = (p, t) => p.app.evaluate(({ clipboard }, x) => clipboard.writeText(x), t)
+    await escribir(ana, 'de Ana para Beto')
+    await ana.page.locator('.rc-clip', { hasText: 'Enviar mi portapapeles' }).click()
+    await waitFor(async () => (await toasts(ana)).some((t) => /Texto enviado/.test(t)), 10000, 'Ana ve que se envió')
+    await waitFor(async () => (await toasts(beto)).some((t) => /ha pegado texto en tu portapapeles \(16 caracteres\)/.test(t)), 10000, 'Beto es avisado de que le han pegado 16 caracteres')
+    await escribir(beto, 'de Beto para Ana')
+    await sleep(1800)
+    await ana.page.locator('.rc-clip', { hasText: 'Traer el suyo' }).click()
+    await waitFor(async () => (await toasts(ana)).some((t) => /Portapapeles de .* copiado \(16 caracteres\)/.test(t)), 10000, 'Ana recibe el texto de Beto')
+    await waitFor(async () => (await toasts(beto)).some((t) => /ha copiado el texto de tu portapapeles/.test(t)), 10000, 'Beto es avisado de que lo han leído')
+    if ((await leer(ana)) !== 'de Beto para Ana') throw new Error('el texto traído debe quedar en el portapapeles de Ana: ' + await leer(ana))
+    ok('portapapeles: con el ajuste activo y la casilla marcada, Ana envía y trae texto; Beto es avisado de cada uso')
 
     // ── Parada de emergencia del anfitrión: botón «Detener» del aviso ──
     await banners(beto)[0].locator('#stop').click()
@@ -1473,10 +1587,12 @@ async function control() {
     // ── Dejar de compartir también corta ──
     // (el anfitrión atiende como mucho 3 peticiones por persona y minuto: se espera a que pase la ventana)
     await sleep(62000)
+    await beto.page.evaluate(() => window.humble.setSettings({ rcClipboard: false })) // y de paso: apagado el ajuste, el diálogo ya no lo ofrece
     await waitFor(async () => (await count(ana, '.rc-ask')) === 1, 10000, 'el botón vuelve')
     await ana.page.locator('.theater-video').hover()
     await ana.page.locator('.rc-ask').click()
     await waitFor(async () => (await dialogs(beto)).length === 4, 15000, 'cuarto diálogo')
+    if ((await dialogs(beto))[3].checkboxLabel) throw new Error('al desactivar el ajuste, el diálogo ya no ofrece el portapapeles')
     await answer(beto, 3, 0)
     await waitFor(async () => banners(beto).length === 1 && (await shortcutOn(beto)), 15000, 'tercera sesión')
     // Dejar de compartir también corta (el atajo global real se prueba con X11 de verdad en controlReal)
@@ -1510,8 +1626,8 @@ async function control() {
 
     // ── Los canales: solo la ventana principal puede usarlos; la interfaz no tiene forma de CONCEDER ──
     const api = await beto.page.evaluate(() => Object.keys(window.humble).filter((n) => /^rc/i.test(n)).sort())
-    if (api.join(',') !== 'rcHostStop,rcInput,rcRequest,rcShare,rcStop') throw new Error('la interfaz no debe tener ningún canal para conceder el control: ' + api)
-    ok('la interfaz solo puede pedir, parar o informar de lo que comparte: no existe ningún canal para conceder')
+    if (api.join(',') !== 'rcClipPull,rcClipPush,rcHostStop,rcInput,rcRequest,rcShare,rcStop') throw new Error('la interfaz no debe tener ningún canal para conceder el control: ' + api)
+    ok('la interfaz solo puede pedir, parar, pasar texto (si se concedió en el diálogo) o informar de lo que comparte: no existe ningún canal para conceder')
   } catch (e) {
     await capturarFallo('e2e2-control')
     throw e

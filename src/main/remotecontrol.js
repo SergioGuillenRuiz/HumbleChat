@@ -43,7 +43,10 @@ function within(p, ms) {
  * @typedef {object} HostDeps
  * @property {() => number} now
  * @property {{init():Promise<void>, moveTo(x:number,y:number):void, button(b:number,down:boolean):void, wheel(dx:number,dy:number):void, key(k:{evdev:number,sc:number,ext:number},down:boolean):void, close():void}} injector
- * @property {(info:{name:string,short:string,room:string,peerId:string}, signal:AbortSignal) => Promise<'allow'|'deny'|'block'>} confirm
+ * @property {(info:{name:string,short:string,room:string,peerId:string}, signal:AbortSignal) => Promise<'allow'|'deny'|'block'|{answer:'allow'|'deny'|'block', clip?:boolean}>} confirm
+ *   (con `clipboard` en las dependencias, el diálogo puede ofrecer además el portapapeles de texto: `{answer:'allow', clip:true}`)
+ * @property {{read():string|Promise<string>, write(text:string):void|Promise<void>}} [clipboard] portapapeles de ESTE equipo; solo se usa si la persona lo permitió en el diálogo de esa sesión
+ * @property {(info:{dir:'in'|'out', chars:number}) => void} [onClip] para avisar a la persona de cada vez que se toca su portapapeles
  * @property {{show(info:{name:string,short:string}):Promise<void>, hide():void, alive():boolean}} banner
  * @property {{register(fn:()=>void):boolean, unregister():void}} shortcut
  * @property {{open():Promise<({map(x:number,y:number):({x:number,y:number}|null), excluded(x:number,y:number):boolean, stale():boolean}|null)>|({map:Function, excluded:Function, stale:Function}|null)}} display
@@ -96,7 +99,7 @@ class RcHost {
       const m = P.cleanMsg(raw)
       if (!m) return this._bad(peerId, ctx)
       if (m.k === 'req') return await this._onReq(peerId, m, ctx)
-      if (m.k === 'in' || m.k === 'hb' || m.k === 'end') return this._onSession(peerId, m, ctx)
+      if (m.k === 'in' || m.k === 'hb' || m.k === 'end' || m.k === 'cs' || m.k === 'cg') return this._onSession(peerId, m, ctx)
       // 'ok' y 'no' son para el controlador: aquí no pintan nada
     } catch (e) { this.log('error: ' + (e?.message || e)); this._abort('error') }
   }
@@ -141,9 +144,12 @@ class RcHost {
     this.dialogs.push(now)
     this.emitState({ name: safe(() => ctx.name, '') })
     let answer = 'deny'
+    let clip = false
     try {
-      answer = await this.d.confirm({ name: P.safeLabel(ctx.name), short: String(ctx.short || '').slice(0, 12), room: P.safeLabel(ctx.room, 40), peerId, clash: safe(() => ctx.clash === true, false) }, ac.signal)
-    } catch { answer = 'deny' }
+      const r0 = await this.d.confirm({ name: P.safeLabel(ctx.name), short: String(ctx.short || '').slice(0, 12), room: P.safeLabel(ctx.room, 40), peerId, clash: safe(() => ctx.clash === true, false), ...(this.d.clipboard ? { clipOffered: true } : {}) }, ac.signal)
+      answer = typeof r0 === 'string' ? r0 : r0?.answer
+      clip = typeof r0 === 'object' && r0?.clip === true && !!this.d.clipboard
+    } catch { answer = 'deny'; clip = false }
     if (this.gen !== gen || this.state !== 'asking') return // alguien lo canceló mientras tanto y ya contestó
     this.ask = null
 
@@ -161,11 +167,11 @@ class RcHost {
     // Entre el clic y ahora pudo cambiar cualquier cosa: se vuelve a comprobar todo
     const why = !this.sharing ? 'notsharing' : !safe(() => ctx.connected() && ctx.inCall(), false) ? 'nocall' : safe(() => this.d.capability()?.ok === true, false) ? null : 'unsupported'
     if (why) { this.state = 'idle'; this.gen++; this.emitState({ why }); return no(why) }
-    return this._start(peerId, m.rid, ctx)
+    return this._start(peerId, m.rid, ctx, clip)
   }
 
   // ───────────── Arranque ─────────────
-  async _start(peerId, rid, ctx) {
+  async _start(peerId, rid, ctx, clip = false) {
     const gen = ++this.gen
     this.state = 'starting'
     this.starting = { cancel: null, peerId, ctxId: ctx.id }
@@ -200,13 +206,15 @@ class RcHost {
       peerId, ctxId: ctx.id, ctx, sid: P.newSid(), disp, name: info.name,
       seq: -1, start: now, lastSeen: now, lastHb: now,
       down: new Map(), btn: new Map(), // código/botón -> instante en que se pulsó
-      bucket: new P.Bucket(this.L.EV_RATE, this.L.EV_BURST, now), drops: 0, bad: 0
+      bucket: new P.Bucket(this.L.EV_RATE, this.L.EV_BURST, now), drops: 0, bad: 0,
+      clip: clip === true && !!this.d.clipboard, clipLast: -Infinity, clipOps: 0, // portapapeles: solo si se permitió en el diálogo
+      blocked: false, blockedAt: 0 // ¿Windows no deja manejar la ventana de delante?
     }
     this.state = 'active'
     this.stats.accepted++
     this.log('sesión empezada con ' + peerId.slice(0, 8))
     this.emitState({ name: info.name })
-    if (safe(() => ctx.send({ k: 'ok', rid, sid: this.s.sid }), false) !== true) this._endActive('lost', false)
+    if (safe(() => ctx.send(this.s.clip ? { k: 'ok', rid, sid: this.s.sid, clip: true } : { k: 'ok', rid, sid: this.s.sid }), false) !== true) this._endActive('lost', false)
   }
 
   // ───────────── Sesión ─────────────
@@ -224,7 +232,30 @@ class RcHost {
     s.lastSeen = this.d.now()
     if (m.k === 'end') return this._endActive('stop', false)
     if (m.k === 'in') return this._input(s, m)
+    if (m.k === 'cs' || m.k === 'cg') return this._clip(s, m) // devuelve una promesa: quien llama la espera
     // 'hb': basta con haber actualizado lastSeen
+  }
+
+  /** Portapapeles de texto: solo con permiso de ESTA sesión, de uno en uno y con tope. Cada vez se avisa a la persona. */
+  async _clip(s, m) {
+    const now = this.d.now()
+    if (!s.clip) return this._bad(s.peerId, s.ctx) // un controlador legítimo no pide lo que no se le ofreció
+    if (now - s.clipLast < this.L.CLIP_MIN_MS || s.clipOps >= this.L.CLIP_MAX_OPS) return // demasiado seguido: se descarta
+    s.clipLast = now
+    s.clipOps++
+    const cb = this.d.clipboard
+    if (m.k === 'cs') {
+      try { await cb.write(m.text) } catch (e) { this.log('portapapeles: no se pudo escribir: ' + (e?.message || e)); return }
+      safe(() => this.d.onClip?.({ dir: 'in', chars: m.text.length }))
+      return
+    }
+    let text = ''
+    try { text = String((await cb.read()) ?? '') } catch (e) { this.log('portapapeles: no se pudo leer: ' + (e?.message || e)); return }
+    if (this.s !== s || this.state !== 'active') return // mientras se leía, la sesión acabó: no se manda nada
+    if (text.length > P.MAX_CLIP_CHARS) text = text.slice(0, P.MAX_CLIP_CHARS)
+    if (typeof text.toWellFormed === 'function') text = text.toWellFormed()
+    if (!text) return // nada que mandar (o no es texto)
+    if (safe(() => s.ctx.send({ k: 'cr', sid: s.sid, text }), false) === true) safe(() => this.d.onClip?.({ dir: 'out', chars: text.length }))
   }
 
   _input(s, m) {
@@ -301,6 +332,16 @@ class RcHost {
     if (safe(() => s.disp.stale(), true)) return this._endActive('error')
     if (!safe(() => s.ctx.connected(), false)) return this._endActive('lost', false)
     if (!safe(() => s.ctx.inCall(), false)) return this._endActive('call') // los dos tienen que seguir en la llamada
+    // Windows no deja inyectar en una ventana de administrador ni en la pantalla de permisos (UAC): se avisa a los dos, sin cortar
+    if (typeof this.d.injector.blocked === 'function' && now - s.blockedAt >= 1000) {
+      s.blockedAt = now
+      const b = !!safe(() => this.d.injector.blocked(), false)
+      if (b !== s.blocked) {
+        s.blocked = b
+        safe(() => s.ctx.send({ k: 'note', sid: s.sid, code: b ? 'blocked' : 'clear' }))
+        this.emitState({ name: s.name, note: b ? 'blocked' : 'clear' })
+      }
+    }
     // teclas y botones que llevan demasiado pulsados se sueltan
     for (const [c, at] of s.down) if (now - at > this.L.HOLD_MS) { s.down.delete(c); safe(() => this.d.injector.key(P.KEYS[c], false)) }
     for (const [b, at] of s.btn) if (now - at > this.L.HOLD_MS) { s.btn.delete(b); safe(() => this.d.injector.button(b, false)) }

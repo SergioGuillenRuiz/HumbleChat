@@ -1,5 +1,6 @@
 // Ventanas flotantes: avisos, visor de imágenes, selector de pantalla, confirmaciones,
 // menú de volumen por usuario y Ajustes.
+import { perfLabel } from '../perflogic.js'
 import { h, $, store, avatar } from '../util.js'
 import { icon } from '../icons.js'
 import { state, bus, member, channel } from '../state.js'
@@ -299,6 +300,8 @@ async function buildReport(voice) {
     ...(state.nat ? [line('Tipo de red (NAT)', { cone: 'cono (bueno)', symmetric: 'simétrico (problemático)', unknown: 'desconocido', blocked: 'UDP bloqueado' }[state.nat.type]), '                       ' + state.nat.text] : []),
     ...(d.status.mismatch ? [line('¡Atención!', 'un amigo tiene OTRA VERSIÓN de la app y no puede conectarse')] : []),
     line('Amigos conectados', d.peers.length + (d.peers.length ? '  (' + d.peers.map((p) => `${p.name} ${p.link}, ${p.app ? 'versión ' + p.app : 'versión anterior a la 0.2.2'}`).join('; ') + ')' : '')),
+    line('Rendimiento', state.settings.perfAuto === false ? 'calidad automática desactivada'
+      : `calidad ${perfLabel(state.perfTier ?? 3)} (nivel ${state.perfTier ?? 3} de 3)${state.perfInfo?.cpu != null ? ` · procesador ${Math.round(state.perfInfo.cpu * 100)} %` : ''}${state.perfInfo?.memFree != null ? ` · memoria libre ${Math.round(state.perfInfo.memFree * 100)} %` : ''}`),
     ...(d.rc ? [line('Control remoto', d.rc.ok ? `disponible (${d.rc.kind})` : `no disponible (${d.rc.kind}): ${d.rc.reason}`)] : []),
     line('Comprobar versión', d.update ? (d.update.ok ? `última publicada ${d.update.latest} (hace ${Math.round((Date.now() - d.update.at) / 60000)} min)` : 'SIN RESPUESTA de GitHub: no se puede saber si hay una versión nueva') : 'aún sin comprobar'),
     ''
@@ -711,6 +714,9 @@ export function openSettings(voice, startTab = 'account') {
       sw('Seguir en la bandeja al cerrar la ventana', 'La aplicación (y tu llamada) sigue abierta; se sale desde el icono de la bandeja. Solo si tu escritorio tiene bandeja.', 'tray'),
       sw('Iniciar con el sistema', 'Se abre sola al encender el ordenador, en segundo plano.', 'autostart'),
       sw('Vistas previas de enlaces', 'Al enviar un enlace, se añade su título y descripción para todos. Solo tu equipo visita la página, una vez.', 'linkPreviews'),
+      sw('Ajustar la calidad según lo holgado que vaya tu equipo', 'Si tu ordenador va justo, la aplicación baja sola la calidad del vídeo que envías y quita efectos visuales; cuando vuelve a ir holgado, la sube. No tienes que hacer nada.', 'perfAuto'),
+      h('h3.sub', 'Control remoto de pantalla'),
+      sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard'),
       h('div.sw-row', h('div', h('div.sw-label', 'Versión ' + state.version), h('div.muted', 'Las actualizaciones son obligatorias: HumbleChat solo funciona con la última versión. Solo se consultan las publicaciones públicas del proyecto.')),
         h('button.btn.secondary.small', { onclick: () => { window.humble.updateCheck(); toast('Buscando actualizaciones…') } }, 'Buscar ahora')))
   }

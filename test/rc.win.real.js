@@ -40,3 +40,11 @@ test('botones, rueda y teclas se aceptan sin error (Windows no rechaza la entrad
 test('cada sesión inicia y cierra su propio inyector sin dejar nada a medias', async () => {
   for (let i = 0; i < 3; i++) { const inj = new Win32Injector(); await inj.init(); inj.close(); assert.throws(() => inj.moveTo(1, 1)) }
 })
+
+test('blocked() con las llamadas reales a user32, kernel32 y advapi32: se ejecuta sin lanzar y devuelve null, «elevated» o «secure»', async () => {
+  const inj = new Win32Injector()
+  await inj.init()
+  try {
+    for (let i = 0; i < 3; i++) assert.ok([null, 'elevated', 'secure'].includes(inj.blocked()))
+  } finally { inj.close() }
+})

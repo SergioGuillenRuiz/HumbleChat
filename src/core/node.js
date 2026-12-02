@@ -27,6 +27,7 @@ const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
 const G = require('./gov')
+const { MAX_CLIP_BYTES: RC_CLIP_BYTES } = require('./rcproto')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAILBOX = new Map() // identidad -> (etiqueta de sala -> petición): una identidad tiene UN buzón en la DHT; si pide entrar en dos salas a la vez, van las dos
@@ -806,7 +807,7 @@ class ChatNode extends EventEmitter {
         if (JSON.stringify(m.data ?? null).length < 64 * 1024) this.emit('signal', peer.id, m.data)
         return
       case 'rc': // control remoto de pantalla (src/core/rcproto.js): solo por la conexión directa y con la identidad de la conexión
-        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= 2048) this.emit('rc', peer.id, m.d)
+        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= (m.d.k === 'cs' || m.d.k === 'cr' ? RC_CLIP_BYTES : 2048)) this.emit('rc', peer.id, m.d)
         return
       case 'typ':
         if (typeof m.ch === 'string' && CHAN_ID.test(m.ch)) this.emit('typing', peer.id, m.ch)

@@ -49,37 +49,38 @@ function fakeElectron() {
     globalShortcut: { register: (a, fn) => { log.shortcuts.set(a, fn); return true }, isRegistered: (a) => log.shortcuts.has(a), unregister: (a) => { log.shortcuts.delete(a) }, unregisterAll() {} },
     screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, rotation: 0 }], dipToScreenPoint: (p) => ({ x: p.x, y: p.y }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
     ipcMain: { on() {}, handle() {} },
-    Notification: class { static isSupported() { return false } }
+    Notification: class { static isSupported() { return false } },
+    clipboard: { text: '', readText() { return Promise.resolve(this.text) }, writeText(t) { this.text = t; return Promise.resolve() } } // asíncrono, como el de Electron reciente
   }
   return { electron, log }
 }
 
 /** La parte de «aplicación» de un nodo: lo que main.js hace al crear el nodo de una sala. */
-function app(node, name, limits) {
+function app(node, name, limits, settings = {}) {
   const { electron, log } = fakeElectron()
   const sink = []
   const ui = []
   const room = { id: 'sala-' + name, name: 'Sala de ' + name }
   const rc = createRemoteControl({
     electron, send: (t, d) => ui.push([t, d]), getWin: () => null, getNode: () => node, getRoom: () => room,
-    screenInfo: () => ({ displayId: '1' }), sink, log: () => {},
+    screenInfo: () => ({ displayId: '1' }), sink, log: () => {}, getSetting: (k) => settings[k],
     env: { HUMBLECHAT_RC_TEST: 'record', ...(limits ? { HUMBLECHAT_RC_LIMITS: JSON.stringify(limits) } : {}) }
   })
   node.on('rc', (from, d) => rc.onNodeMessage(node, room, from, d))
   node.on('peer-left', (id) => rc.peerGone(room, id))
   const h = {}
   rc.register((n, fn) => { h[n] = (...a) => fn({}, ...a) })
-  return { node, rc, log, sink, ui, h, room, last: (role) => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === role)?.[1] }
+  return { node, rc, log, sink, ui, h, room, clipboard: electron.clipboard, last: (role) => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === role)?.[1] }
 }
 
 /** Dos amigos conectados, los dos en la misma llamada, y el anfitrión compartiendo una pantalla entera. */
-async function duo(limits) {
+async function duo(limits, hostSettings) {
   const K = key()
   const [a, b] = [await spawn(K), await spawn(K)]
   await until(() => a.peers.has(b.id) && b.peers.has(a.id), 20000, 'conexión')
   a.setName('Ana'); b.setName('Beto')
   await until(() => b.store.names.get(a.id)?.name === 'Ana' && a.store.names.get(b.id)?.name === 'Beto', 8000, 'nombres')
-  const A = app(a, 'ana'); const B = app(b, 'beto', limits)
+  const A = app(a, 'ana'); const B = app(b, 'beto', limits, hostSettings)
   a.setVoice({ ch: 'voz-general', mute: false, deaf: false, share: false, cam: false })
   b.setVoice({ ch: 'voz-general', mute: false, deaf: false, share: true, cam: false })
   await until(() => a.peers.get(b.id)?.voice?.ch === 'voz-general' && b.peers.get(a.id)?.voice?.ch === 'voz-general', 8000, 'los dos en la llamada')
@@ -253,4 +254,50 @@ test('la geometría: lo normalizado llega a la pantalla compartida y el aviso qu
   await until(() => injected(B).length === 1, 5000)
   assert.deepEqual(injected(B)[0], ['move', Math.round(0.1 * 1919), Math.round(0.5 * 1079)])
   void P
+})
+
+// ───────────── Portapapeles de texto por la red real ─────────────
+test('portapapeles por la red: el ajuste lo ofrece en el diálogo, la casilla lo concede y el texto va y viene sin pasar por la interfaz', async () => {
+  const { A, B } = await duo(undefined, { rcClipboard: true })
+  A.clipboard.text = 'texto del controlador'
+  B.clipboard.text = 'texto del anfitrión'
+  assert.equal(await A.h['rc:request'](B.node.id), true)
+  await until(() => B.log.dialogs.length === 1, 5000, 'diálogo')
+  const o = B.log.dialogs[0].opts
+  assert.match(o.checkboxLabel, /copiar y pegar texto/); assert.equal(o.checkboxChecked, true); assert.equal(o.defaultId, 1, 'sigue rechazando por defecto')
+  assert.match(o.detail, /portapapeles/)
+  B.log.dialogs[0].resolve({ response: 0, checkboxChecked: true })
+  await until(() => A.last('client')?.state === 'active' && A.last('client').clip === true, 8000, 'sesión con portapapeles')
+  assert.equal(await A.h['rc:clipPush'](), true)
+  await until(() => B.clipboard.text === 'texto del controlador', 5000, 'llega al anfitrión')
+  await until(() => B.ui.some((u) => u[1].clipEvent === 'in'), 3000, 'se avisa al anfitrión')
+  B.clipboard.text = 'otro texto del anfitrión'
+  await sleep(1600)
+  assert.equal(await A.h['rc:clipPull'](), true)
+  await until(() => A.clipboard.text === 'otro texto del anfitrión', 5000, 'llega al controlador')
+  assert.ok(A.ui.some((u) => u[1].clipGot === 24))
+  assert.ok(B.ui.some((u) => u[1].clipEvent === 'out'), 'se avisa al anfitrión de que lo han leído')
+})
+
+test('portapapeles por la red: con el ajuste desactivado el diálogo no lo ofrece y el controlador no puede usarlo', async () => {
+  const { A, B } = await duo()
+  A.clipboard.text = 'no debe llegar'
+  B.clipboard.text = 'privado'
+  await grant(A, B)
+  assert.equal(B.log.dialogs[0].opts.checkboxLabel, undefined)
+  assert.equal(A.last('client').clip, false)
+  assert.equal(await A.h['rc:clipPush'](), false); assert.equal(await A.h['rc:clipPull'](), false)
+  await sleep(200)
+  assert.equal(B.clipboard.text, 'privado')
+})
+
+test('portapapeles por la red: casilla desmarcada en el diálogo = sin portapapeles aunque el ajuste esté activo', async () => {
+  const { A, B } = await duo(undefined, { rcClipboard: true })
+  assert.equal(await A.h['rc:request'](B.node.id), true)
+  await until(() => B.log.dialogs.length === 1, 5000)
+  B.log.dialogs[0].resolve({ response: 0, checkboxChecked: false })
+  await until(() => A.last('client')?.state === 'active', 8000)
+  assert.equal(A.last('client').clip, false)
+  A.clipboard.text = 'x'
+  assert.equal(await A.h['rc:clipPush'](), false)
 })

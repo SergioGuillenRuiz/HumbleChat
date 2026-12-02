@@ -7,6 +7,7 @@ const { ChatNode } = require('../core/node')
 const { findGroupKey, generateKey, formatCode, parseCode, fingerprint } = require('../core/groupkey')
 const { checkNat, EXPLAIN } = require('../core/natcheck')
 const { createSettings } = require('./settings')
+const perfSampler = require('./perfsample').createSampler()
 const { startUpdates } = require('./updates')
 const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
@@ -417,7 +418,7 @@ function setupIpc() {
   // Control remoto de pantalla (rcmain.js). Sus canales solo los atiende la ventana principal, nunca otra página.
   rc = createRemoteControl({
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
-    screenInfo: (id) => screenMeta.get(id), log: (m) => console.log('[humblechat]', m)
+    screenInfo: (id) => screenMeta.get(id), getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
   })
   rc.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
@@ -686,6 +687,7 @@ function setupIpc() {
     if ('tray' in patch) await applyTray()
     return all
   })
+  handle('perf:sample', () => perfSampler.sample())
   handle('badge', (_e, n) => setBadge(Number(n) || 0))
   handle('ptt:configure', (_e, cfg) => ptt.configure(cfg || {}))
   handle('ptt:record', () => ptt.record())

@@ -11,6 +11,8 @@ const crypto = require('crypto')
 
 const MAX_BYTES = 2048 // un mensaje de control cabe de sobra: más grande = no es de los nuestros
 const MAX_EVS = 16 // eventos por mensaje (el controlador agrupa los movimientos)
+const MAX_CLIP_CHARS = 8000 // texto del portapapeles que se puede pasar de golpe
+const MAX_CLIP_BYTES = 49152 // el peor caso de 8000 caracteres escritos como \uXXXX, con margen
 const SID_RE = /^[0-9a-f]{32}$/
 const RID_RE = /^[0-9a-f]{16}$/
 
@@ -32,11 +34,16 @@ const LIMITS = Object.freeze({
   EV_BURST: 240,
   ABUSE_DROPS: 2000, // eventos descartados por ritmo antes de cortar la sesión
   ABUSE_BAD: 20, // mensajes inválidos del controlador antes de cortar
-  MAX_DOWN_KEYS: 8 // teclas pulsadas a la vez (los botones son solo tres)
+  MAX_DOWN_KEYS: 8, // teclas pulsadas a la vez (los botones son solo tres)
+  CLIP_MIN_MS: 1500, // entre dos operaciones de portapapeles (enviar o traer) de una misma sesión
+  CLIP_MAX_OPS: 40, // operaciones de portapapeles por sesión
+  CLIP_PULL_MS: 5000 // plazo para que llegue el portapapeles que se pidió (si llega fuera de plazo, se descarta)
 })
 
 /** Motivos que se pueden dar al controlador cuando no se concede. */
 const NO_WHY = new Set(['denied', 'unsupported', 'busy', 'notsharing', 'nocall', 'rate', 'error', 'timeout', 'blocked'])
+/** Avisos del anfitrión al controlador sin cortar la sesión: Windows no deja manejar la ventana de delante / ya se puede otra vez. */
+const NOTE_CODES = new Set(['blocked', 'clear'])
 /** Motivos de fin de una sesión. */
 const END_WHY = new Set(['stop', 'host', 'lost', 'max', 'abuse', 'share', 'call', 'error', 'banner', 'quit'])
 
@@ -112,17 +119,27 @@ function cleanEvent(e) {
   }
 }
 
+/** Texto de portapapeles válido: cadena bien formada, no vacía y de hasta MAX_CLIP_CHARS caracteres. */
+const isClipText = (t) => typeof t === 'string' && t.length >= 1 && t.length <= MAX_CLIP_CHARS && (typeof t.isWellFormed !== 'function' || t.isWellFormed())
+
 /** Un mensaje de control completo → copia limpia `{k, …}` o null. Nunca lanza. */
 function cleanMsg(d) {
   try {
     if (!isObj(d) || typeof d.k !== 'string') return null
-    if (JSON.stringify(d).length > MAX_BYTES) return null
+    if (JSON.stringify(d).length > (d.k === 'cs' || d.k === 'cr' ? MAX_CLIP_BYTES : MAX_BYTES)) return null
     switch (d.k) {
       case 'req': return only(d, 'k', 'rid') && RID_RE.test(d.rid) ? { k: 'req', rid: d.rid } : null
-      case 'ok': return only(d, 'k', 'rid', 'sid') && RID_RE.test(d.rid) && SID_RE.test(d.sid) ? { k: 'ok', rid: d.rid, sid: d.sid } : null
+      case 'ok':
+        if (only(d, 'k', 'rid', 'sid', 'clip')) return d.clip === true && RID_RE.test(d.rid) && SID_RE.test(d.sid) ? { k: 'ok', rid: d.rid, sid: d.sid, clip: true } : null
+        return only(d, 'k', 'rid', 'sid') && RID_RE.test(d.rid) && SID_RE.test(d.sid) ? { k: 'ok', rid: d.rid, sid: d.sid } : null
       case 'no': return only(d, 'k', 'rid', 'why') && RID_RE.test(d.rid) && NO_WHY.has(d.why) ? { k: 'no', rid: d.rid, why: d.why } : null
       case 'hb': return only(d, 'k', 'sid') && SID_RE.test(d.sid) ? { k: 'hb', sid: d.sid } : null
       case 'end': return only(d, 'k', 'sid', 'why') && SID_RE.test(d.sid) && END_WHY.has(d.why) ? { k: 'end', sid: d.sid, why: d.why } : null
+      case 'note': return only(d, 'k', 'sid', 'code') && SID_RE.test(d.sid) && NOTE_CODES.has(d.code) ? { k: 'note', sid: d.sid, code: d.code } : null
+      // Portapapeles (solo si el anfitrión lo permitió en el diálogo de ESA sesión): cs = «pon esto en tu portapapeles», cg = «dame el tuyo», cr = respuesta
+      case 'cs': return only(d, 'k', 'sid', 'text') && SID_RE.test(d.sid) && isClipText(d.text) ? { k: 'cs', sid: d.sid, text: d.text } : null
+      case 'cr': return only(d, 'k', 'sid', 'text') && SID_RE.test(d.sid) && isClipText(d.text) ? { k: 'cr', sid: d.sid, text: d.text } : null
+      case 'cg': return only(d, 'k', 'sid') && SID_RE.test(d.sid) ? { k: 'cg', sid: d.sid } : null
       case 'in': {
         if (!only(d, 'k', 'sid', 'seq', 'evs') || !SID_RE.test(d.sid) || !int(d.seq, 0, 2 ** 31) || !Array.isArray(d.evs) || d.evs.length < 1 || d.evs.length > MAX_EVS) return null
         const evs = []
@@ -167,6 +184,6 @@ function safeLabel(s, max = 32) {
 }
 
 module.exports = {
-  MAX_BYTES, MAX_EVS, LIMITS, NO_WHY, END_WHY, KEYS, KEY_LIST, MODIFIERS, isKey, forbiddenChord,
+  MAX_BYTES, MAX_EVS, MAX_CLIP_CHARS, MAX_CLIP_BYTES, LIMITS, NO_WHY, END_WHY, NOTE_CODES, KEYS, KEY_LIST, MODIFIERS, isKey, forbiddenChord,
   cleanEvent, cleanMsg, newSid, newRid, sidEquals, Bucket, safeLabel, SID_RE, RID_RE
 }

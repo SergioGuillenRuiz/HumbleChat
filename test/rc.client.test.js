@@ -188,3 +188,63 @@ test('de punta a punta: si se corta el cable, ambos lados paran solos', async ()
   for (let i = 0; i < 8; i++) { w.t += 1000; w.client.tick(); w.host.tick() }
   assert.equal(w.host.state, 'idle'); assert.equal(w.client.state, 'idle'); assert.equal(w.held.size, 0)
 })
+
+// ───────────── Portapapeles y avisos del anfitrión (lado del controlador) ─────────────
+function activeRig(clip) {
+  const r = clientRig()
+  r.got = []
+  r.c = new RcClient({ now: () => r.t, emit: (s) => r.states.push(s), onClipText: (t, h) => r.got.push([t, h]) })
+  r.c.request(H, r.ctx)
+  r.rid = r.last('req').rid
+  r.sid = 'c'.repeat(32)
+  r.c.onMessage(H, clip ? { k: 'ok', rid: r.rid, sid: r.sid, clip: true } : { k: 'ok', rid: r.rid, sid: r.sid }, r.ctx)
+  return r
+}
+
+test('portapapeles: solo si el anfitrión lo concedió; enviar y traer con ritmo y tope', () => {
+  const no = activeRig(false)
+  assert.equal(no.c.clipPush('hola'), false); assert.equal(no.c.clipPull(), false)
+  assert.equal(no.sent.filter((m) => m.k === 'cs' || m.k === 'cg').length, 0)
+  const r = activeRig(true)
+  assert.equal(r.states.at(-1).clip, true)
+  assert.equal(r.c.clipPush('hola'), true)
+  assert.deepEqual(r.last('cs'), { k: 'cs', sid: r.sid, text: 'hola' })
+  assert.ok(P.cleanMsg(r.last('cs')))
+  assert.equal(r.c.clipPull(), false, 'sin esperar el tiempo mínimo no se manda')
+  r.t += P.LIMITS.CLIP_MIN_MS
+  assert.equal(r.c.clipPull(), true); assert.ok(P.cleanMsg(r.last('cg')))
+  for (const bad of ['', 'a'.repeat(P.MAX_CLIP_CHARS + 1), 5, null, 'a\ud800']) { r.t += 2000; assert.equal(r.c.clipPush(bad), false) }
+  let n = 0
+  for (let i = 0; i < 60; i++) { r.t += 2000; r.c.onMessage(H, { k: 'hb', sid: r.sid }, r.ctx); if (r.c.clipPush('x' + i)) n++ }
+  assert.equal(n, P.LIMITS.CLIP_MAX_OPS - 2, 'tope de operaciones por sesión')
+})
+
+test('portapapeles: solo se acepta lo que se pidió, a tiempo, con el sid de la sesión y de ese anfitrión', () => {
+  const r = activeRig(true)
+  r.c.onMessage(H, { k: 'cr', sid: r.sid, text: 'sin pedirlo' }, r.ctx)
+  assert.deepEqual(r.got, [], 'el anfitrión no puede escribir en nuestro portapapeles por su cuenta')
+  r.c.clipPull()
+  r.c.onMessage('c'.repeat(64), { k: 'cr', sid: r.sid, text: 'otro' }, r.ctx)
+  r.c.onMessage(H, { k: 'cr', sid: 'e'.repeat(32), text: 'sid ajeno' }, r.ctx)
+  assert.deepEqual(r.got, [])
+  r.c.onMessage(H, { k: 'cr', sid: r.sid, text: 'lo pedido' }, r.ctx)
+  assert.deepEqual(r.got, [['lo pedido', H]])
+  assert.equal(r.states.at(-1).clipGot, 9)
+  r.c.onMessage(H, { k: 'cr', sid: r.sid, text: 'repetido' }, r.ctx)
+  assert.equal(r.got.length, 1, 'cada petición admite una sola respuesta')
+  r.t += P.LIMITS.CLIP_MIN_MS; r.c.clipPull(); r.t += P.LIMITS.CLIP_PULL_MS + 1
+  r.c.onMessage(H, { k: 'cr', sid: r.sid, text: 'tarde' }, r.ctx)
+  assert.equal(r.got.length, 1, 'fuera de plazo se descarta')
+})
+
+test('avisos del anfitrión («bloqueado» y «libre») llegan a la interfaz sin cambiar el estado ni la sesión', () => {
+  const r = activeRig(false)
+  r.c.onMessage(H, { k: 'note', sid: r.sid, code: 'blocked' }, r.ctx)
+  assert.equal(r.c.state, 'active'); assert.equal(r.states.at(-1).note, 'blocked')
+  r.c.onMessage(H, { k: 'note', sid: r.sid, code: 'clear' }, r.ctx)
+  assert.equal(r.states.at(-1).note, 'clear')
+  const n = r.states.length
+  r.c.onMessage(H, { k: 'note', sid: 'e'.repeat(32), code: 'blocked' }, r.ctx) // sid ajeno
+  r.c.onMessage('c'.repeat(64), { k: 'note', sid: r.sid, code: 'blocked' }, r.ctx) // otra persona
+  assert.equal(r.states.length, n)
+})
