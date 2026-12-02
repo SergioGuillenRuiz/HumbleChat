@@ -33,6 +33,7 @@ async function boot() {
   state.firstRun = firstRun
   state.settings = init.settings
   state.overlaySupported = init.overlaySupported === true
+  state.rcClipHost = init.rcClipHost !== false
   state.version = init.version
   Object.assign(state, {
     me: init.me, server: init.server, channels: init.channels, status: init.status, platform: init.platform,

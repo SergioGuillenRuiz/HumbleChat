@@ -822,7 +822,7 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .board-tools .wd.on { border-color: var(--brand); }
 .board-sep { width: 1px; height: 22px; background: var(--bg-side); margin: 0 6px; }
 .board-wrap { padding: 10px 14px 0; }
-.board-canvas { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: calc(100vh - 190px); object-fit: contain; background: #1e1f22; border-radius: 6px; touch-action: none; cursor: crosshair; margin: 0 auto; }
+.board-canvas { display: block; width: min(100%, calc((100vh - 190px) * 16 / 9)); aspect-ratio: 16 / 9; max-height: calc(100vh - 190px); object-fit: contain; background: #1e1f22; border-radius: 6px; touch-action: none; cursor: crosshair; margin: 0 auto; }
 .board-foot { padding: 8px 14px 12px; font-size: 13px; }
 
 /* Superposición de «quién habla»: opciones en Ajustes */
@@ -831,3 +831,4 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .ov-opt { padding: 7px 12px; border-radius: 8px; background: var(--bg-side); color: var(--text-muted); border: 2px solid transparent; font-size: 14px; cursor: pointer; }
 .ov-opt:hover { color: var(--text-head); }
 .ov-opt.on { background: rgba(88,101,242,.18); border-color: var(--brand); color: var(--text-head); }
+.board-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

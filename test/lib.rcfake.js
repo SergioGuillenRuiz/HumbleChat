@@ -22,7 +22,8 @@ function fakeElectron(opts = {}) {
     },
     screen: { getAllDisplays: () => displays, dipToScreenPoint: (p) => ({ x: p.x, y: p.y }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) },
     ipcMain: { on() {}, handle() {} },
-    Notification: class { static isSupported() { return false } }
+    Notification: class { static isSupported() { return false } },
+    clipboard: { text: '', readText() { return Promise.resolve(this.text) }, writeText(t) { this.text = t; return Promise.resolve() } }
   }
   return { electron, log }
 }

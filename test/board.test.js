@@ -181,3 +181,17 @@ test('borrar todo solo avanza (un borrado antiguo que llega tarde no «des-borra
   assert.equal(keys(b), 'b6')
   assert.equal(b.apply(ME, cleanOp(stroke(9)), (t += 500)), false, 'uno deshecho antes de llegar no aparece')
 })
+
+test('toBoard: el ratón se mide dentro de la parte pintada, también cuando la caja no es 16:9 (barras a los lados o arriba y abajo)', async () => {
+  const { toBoard, BOARD } = await B()
+  const r16 = { left: 100, top: 50, width: 800, height: 450 }
+  assert.deepEqual(toBoard(r16, 100, 50), [0, 0]); assert.deepEqual(toBoard(r16, 900, 500), [BOARD.w, BOARD.h]); assert.deepEqual(toBoard(r16, 500, 275), [800, 450])
+  // caja más ancha: la pizarra mide 800x450 centrada, con 100 px de barra a cada lado
+  const ancha = { left: 0, top: 0, width: 1000, height: 450 }
+  assert.deepEqual(toBoard(ancha, 100, 0), [0, 0]); assert.deepEqual(toBoard(ancha, 900, 450), [BOARD.w, BOARD.h]); assert.deepEqual(toBoard(ancha, 500, 225), [800, 450])
+  assert.deepEqual(toBoard(ancha, 20, 225), [0, 450], 'en la barra se agarra al borde')
+  // caja más alta: barras arriba y abajo
+  const alta = { left: 0, top: 0, width: 800, height: 650 }
+  assert.deepEqual(toBoard(alta, 0, 100), [0, 0]); assert.deepEqual(toBoard(alta, 800, 550), [BOARD.w, BOARD.h]); assert.deepEqual(toBoard(alta, 400, 325), [800, 450])
+  assert.deepEqual(toBoard({ left: 0, top: 0, width: 0, height: 0 }, 5, 5), [0, 0], 'una caja vacía no rompe nada')
+})

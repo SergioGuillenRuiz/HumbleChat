@@ -442,6 +442,7 @@ function setupIpc() {
       iceServers: network.iceServers,
       platform: process.env.HUMBLECHAT_FAKE_PLATFORM || process.platform, // solo pruebas: ver la barra de título de Windows
       pickerNeeded: !IS_WAYLAND, // en Wayland ya pregunta el portal del sistema
+      rcClipHost: !IS_WAYLAND, // el portapapeles del control remoto como anfitrión (en Wayland una ventana sin foco no puede escribir en él)
       overlaySupported: OVERLAY_OK, // superposición de «quién habla»: Windows y X11
       settings: settings.all(),
       version: app.getVersion(),
