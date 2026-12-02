@@ -194,12 +194,11 @@ test('el aviso del escritorio con «Detener»: se enseña al empezar, su botón 
   } finally { noti.stop() }
 })
 
-test('portapapeles: en Wayland no se ofrece como anfitrión (una ventana sin foco no puede escribir en el portapapeles; medido en un GNOME real), aunque el ajuste esté activo', async () => {
-  await fresh({})
-  const a = app()
-  assert.equal(a.rc.hostClipOk, false)
-  const x = fakeElectron()
-  const b = createRemoteControl({ electron: x.electron, send: () => {}, getWin: () => null, getNode: () => fakeNode(PEER), getRoom: () => ({ id: 'r', name: 'R' }), screenInfo: () => null, sink: [], env: { HUMBLECHAT_RC_TEST: 'record' }, wayland: false, log: () => {}, getSetting: () => true })
-  assert.equal(b.hostClipOk, true, 'en X11 y Windows sí')
-  b.shutdown(); a.rc.shutdown()
+test('portapapeles: en Wayland no se ofrece como anfitrión (una ventana sin foco no puede escribir en el portapapeles; medido en un GNOME real), aunque el ajuste esté activo', () => {
+  // (sin portal ni dbus: solo el parámetro `wayland`, que en pruebas se fija a mano para que valga en cualquier sistema)
+  const mk = (wayland) => createRemoteControl({ electron: fakeElectron().electron, send: () => {}, getWin: () => null, getNode: () => fakeNode(PEER), getRoom: () => ({ id: 'r', name: 'R' }), screenInfo: () => null, sink: [], env: { HUMBLECHAT_RC_TEST: 'record' }, wayland, log: () => {}, getSetting: () => true })
+  const w = mk(true); const x = mk(false)
+  assert.equal(w.hostClipOk, false)
+  assert.equal(x.hostClipOk, true, 'en X11 y Windows sí')
+  w.shutdown(); x.shutdown()
 })
