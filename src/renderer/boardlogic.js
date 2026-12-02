@@ -199,3 +199,17 @@ export class Board {
   /** Vuelve a empezar (al salir de la llamada). */
   reset() { this.strokes.clear(); this.cleared.clear(); this.undone.clear(); this.rate.clear(); this.mySeq = 0 }
 }
+
+/**
+ * Un punto de la pantalla → coordenadas de la pizarra. El lienzo se dibuja ENCAJADO (`object-fit: contain`) en su caja: si la caja no es
+ * 16:9 (ventana baja), la pizarra queda centrada con barras y el ratón hay que medirlo dentro de la parte pintada, no de la caja.
+ * @param {{left:number,top:number,width:number,height:number}} rect caja del lienzo en pantalla
+ */
+export function toBoard(rect, clientX, clientY) {
+  const k = Math.min(rect.width / BOARD.w, rect.height / BOARD.h)
+  if (!(k > 0)) return [0, 0]
+  const w = BOARD.w * k; const h = BOARD.h * k
+  const x = ((clientX - rect.left - (rect.width - w) / 2) / w) * BOARD.w
+  const y = ((clientY - rect.top - (rect.height - h) / 2) / h) * BOARD.h
+  return [Math.max(0, Math.min(BOARD.w, Math.round(x))), Math.max(0, Math.min(BOARD.h, Math.round(y)))]
+}

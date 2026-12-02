@@ -147,9 +147,12 @@ function createRemoteControl(d) {
   // (en las versiones recientes de Electron el portapapeles es ASÍNCRONO: devuelve promesas; los dobles de las pruebas, no. Todo se espera.)
   const clipApi = clipboard && typeof clipboard.readText === 'function' && typeof clipboard.writeText === 'function'
     ? { read: async () => String((await clipboard.readText()) ?? ''), write: async (t) => { await clipboard.writeText(String(t)) } } : null
+  // En Wayland (medido en un GNOME real) una ventana SIN foco no puede escribir en el portapapeles del sistema, y mientras te controlan no tienes
+  // HumbleChat delante: como anfitrión no se ofrece. Como controlador sí vale (el portapapeles se toca justo al pulsar el botón, con la ventana delante).
+  const hostClip = wayland ? null : clipApi
 
   async function confirm(info, signal) {
-    const offerClip = !!clipApi && clipSetting()
+    const offerClip = !!hostClip && clipSetting()
     const win = d.getWin()
     const parent = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() ? win : undefined
     try { if (Notification.isSupported()) new Notification({ title: 'Control remoto', body: `${info.name} pide manejar tu pantalla` }).show() } catch {}
@@ -181,7 +184,7 @@ function createRemoteControl(d) {
   // Reloj monótono: cambiar la hora del sistema no puede alargar un permiso ni saltarse los plazos
   const mono = () => Number(process.hrtime.bigint() / 1_000_000n)
   const host = new RcHost({
-    now: mono, injector, confirm, banner, shortcut, display, capability: cap, log: (m) => log('rc: ' + m), clipboard: clipApi,
+    now: mono, injector, confirm, banner, shortcut, display, capability: cap, log: (m) => log('rc: ' + m), clipboard: hostClip,
     onClip: (c) => d.send('rc', { role: 'host', clipEvent: c.dir, chars: c.chars }),
     limits: env.HUMBLECHAT_RC_LIMITS ? safeJson(env.HUMBLECHAT_RC_LIMITS) : undefined, // solo para ACORTAR plazos en pruebas
     onState: (s) => d.send('rc', { role: 'host', ...s })
@@ -299,7 +302,7 @@ function createRemoteControl(d) {
     try { banner.hide(); shortcut.unregister(); injector.close() } catch {}
   }
 
-  return { host, client, register, onNodeMessage, peerGone, setShare, diagnose, stopAll, shutdown: () => { clearInterval(timer); stopAll('quit') }, SHORTCUT, SHORTCUT_TEXT }
+  return { hostClipOk: !!hostClip, host, client, register, onNodeMessage, peerGone, setShare, diagnose, stopAll, shutdown: () => { clearInterval(timer); stopAll('quit') }, SHORTCUT, SHORTCUT_TEXT }
 }
 
 /** Nombre sin mayúsculas, tildes, espacios ni signos: dos nombres que se ven iguales dan la misma clave. */

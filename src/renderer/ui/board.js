@@ -5,7 +5,7 @@ import { state, bus } from '../state.js'
 import { sendToCall, sendToPeer } from '../voice.js'
 import { layer, toast } from './overlays.js'
 import { icon } from '../icons.js'
-import { Board, BOARD, cleanOp } from '../boardlogic.js'
+import { Board, BOARD, cleanOp, toBoard } from '../boardlogic.js'
 
 const COLORS = ['#f2f3f5', '#ed4245', '#faa61a', '#fee75c', '#3ba55d', '#5865f2', '#eb459e', '#80848e']
 const COLOR_NAMES = ['blanco', 'rojo', 'naranja', 'amarillo', 'verde', 'azul', 'rosa', 'gris']
@@ -76,10 +76,7 @@ export function openBoard() {
 
   // ── Dibujo ──
   let cur = null // trazo en curso: { pts, last }
-  const at = (e) => {
-    const r = canvas.getBoundingClientRect()
-    return [Math.max(0, Math.min(BOARD.w, Math.round(((e.clientX - r.left) / r.width) * BOARD.w))), Math.max(0, Math.min(BOARD.h, Math.round(((e.clientY - r.top) / r.height) * BOARD.h)))]
-  }
+  const at = (e) => toBoard(canvas.getBoundingClientRect(), e.clientX, e.clientY)
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || cur) return
     canvas.setPointerCapture(e.pointerId)
@@ -103,7 +100,7 @@ export function openBoard() {
     cur = null
     const op = board.strokeOp(tool.color, tool.width, pts)
     if (board.apply(state.me.id, op)) send(op)
-    else toast('La pizarra está llena: borra algo para seguir dibujando.', 'warn')
+    else toast(board.count >= BOARD.maxStrokes ? 'La pizarra está llena: borra algo para seguir dibujando.' : 'Vas demasiado deprisa: espera un momento.', 'warn')
     redraw()
   }
   canvas.addEventListener('pointerup', end)

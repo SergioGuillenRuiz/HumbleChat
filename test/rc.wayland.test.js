@@ -28,11 +28,11 @@ function app({ electron: eo, limits } = {}) {
   const node = fakeNode(PEER)
   const room = { id: 'sala-1', name: 'Sala de Beto' }
   const env = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DBUS_SESSION_BUS_ADDRESS: address, ...(limits ? { HUMBLECHAT_RC_LIMITS: JSON.stringify(limits) } : {}) }
-  const rc = createRemoteControl({ electron, send: (t, x) => ui.push([t, x]), getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => null, env, log: () => {} })
+  const rc = createRemoteControl({ electron, send: (t, x) => ui.push([t, x]), getWin: () => null, getNode: () => node, getRoom: () => room, screenInfo: () => null, env, log: () => {}, getSetting: () => true })
   const h = {}
   rc.register((n, fn) => { h[n] = (...a) => fn({}, ...a) })
   const req = (rid = 'b'.repeat(16)) => rc.onNodeMessage(node, room, PEER, { k: 'req', rid })
-  return { rc, node, log, ui, h, req, last: () => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === 'host')?.[1], reply: (k) => [...node.sent].reverse().find((m) => m.k === k) }
+  return { rc, clipboard: electron.clipboard, node, log, ui, h, req, last: () => [...ui].reverse().find((u) => u[0] === 'rc' && u[1].role === 'host')?.[1], reply: (k) => [...node.sent].reverse().find((m) => m.k === k) }
 }
 
 test('solo se cede una pantalla ENTERA (por el TAMAÑO de lo compartido, no por lo que diga Chromium) y un único monitor', real, async () => {
@@ -192,4 +192,14 @@ test('el aviso del escritorio con «Detener»: se enseña al empezar, su botón 
     await until(() => noti.closes.length === 1, 4000, 'se retira la notificación')
     assert.equal(noti.closes[0], noti.nextId)
   } finally { noti.stop() }
+})
+
+test('portapapeles: en Wayland no se ofrece como anfitrión (una ventana sin foco no puede escribir en el portapapeles; medido en un GNOME real), aunque el ajuste esté activo', async () => {
+  await fresh({})
+  const a = app()
+  assert.equal(a.rc.hostClipOk, false)
+  const x = fakeElectron()
+  const b = createRemoteControl({ electron: x.electron, send: () => {}, getWin: () => null, getNode: () => fakeNode(PEER), getRoom: () => ({ id: 'r', name: 'R' }), screenInfo: () => null, sink: [], env: { HUMBLECHAT_RC_TEST: 'record' }, wayland: false, log: () => {}, getSetting: () => true })
+  assert.equal(b.hostClipOk, true, 'en X11 y Windows sí')
+  b.shutdown(); a.rc.shutdown()
 })

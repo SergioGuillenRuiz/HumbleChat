@@ -741,7 +741,9 @@ export function openSettings(voice, startTab = 'account') {
       sw('Vistas previas de enlaces', 'Al enviar un enlace, se añade su título y descripción para todos. Solo tu equipo visita la página, una vez.', 'linkPreviews'),
       sw('Ajustar la calidad según lo holgado que vaya tu equipo', 'Si tu ordenador va justo, la aplicación baja sola la calidad del vídeo que envías y quita efectos visuales; cuando vuelve a ir holgado, la sube. No tienes que hacer nada.', 'perfAuto'),
       h('h3.sub', 'Control remoto de pantalla'),
-      sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard'),
+      state.rcClipHost
+        ? sw('Ofrecer copiar y pegar texto', 'Cuando alguien te pida manejar tu pantalla, el aviso de permiso incluirá una casilla para dejarle pasar también texto del portapapeles (la puedes desmarcar en cada sesión). Desactivado, nunca se comparte.', 'rcClipboard')
+        : h('div.sw-row', h('div', h('div.sw-label', 'Ofrecer copiar y pegar texto'), h('div.muted', 'No disponible en Wayland: el escritorio solo deja escribir en el portapapeles a la ventana que tiene el foco, y mientras te controlan no tienes HumbleChat delante. Tú sí puedes usarlo como controlador si el otro equipo es Windows o Linux con X11.'))),
       h('div.sw-row', h('div', h('div.sw-label', 'Versión ' + state.version), h('div.muted', 'Las actualizaciones son obligatorias: HumbleChat solo funciona con la última versión. Solo se consultan las publicaciones públicas del proyecto.')),
         h('button.btn.secondary.small', { onclick: () => { window.humble.updateCheck(); toast('Buscando actualizaciones…') } }, 'Buscar ahora')))
   }
