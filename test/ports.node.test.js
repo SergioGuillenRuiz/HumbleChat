@@ -325,6 +325,23 @@ test('«Toda la sala» incluye a todos los miembros conectados', async () => {
   await waitFor(() => B.ports.offers.size === 1 && C.ports.offers.size === 1, 10000, 'las dos ofertas')
 })
 
+test('las ofertas se repiten: quien no pudo recibirlas a la primera (p. ej. recién admitido, o con las ofertas desactivadas) las recibe sin reconectar', async () => {
+  const svc = await listenTcp(echo)
+  A.ports.limits = P.tighten(P.LIMITS, { OFFER_REPEAT_MS: 600 })
+  B.ports.acceptOffers = false // la primera oferta se descarta
+  await A.ports.create({ port: svc.port, allow: [B.id], name: 'Repetida' })
+  await sleep(1500)
+  assert.equal(B.ports.offers.size, 0)
+  B.ports.acceptOffers = true
+  await waitFor(() => B.ports.offers.size === 1, 15000, 'la oferta llega en una repetición')
+  const antes = B.ev.filter((e) => e.kind === 'offer').length
+  await sleep(2500) // y las repeticiones siguientes no hacen ruido: ni avisos nuevos ni ofertas duplicadas
+  assert.equal(B.ports.offers.size, 1)
+  assert.equal(B.ev.filter((e) => e.kind === 'offer').length, antes)
+  assert.equal(B.ports.states.get(B.peers.get(A.id))?.bad ?? 0, 0, 'repetir no cuenta como mensaje inválido en quien las recibe')
+  assert.equal(A.ports.states.get(A.peers.get(B.id))?.bad ?? 0, 0, 'repetir no cuenta como mensaje inválido')
+})
+
 test('quien se une después recibe la oferta al conectar', async () => {
   const svc = await listenTcp(echo)
   await A.ports.create({ port: svc.port, allow: [C.id], name: 'Para C' })

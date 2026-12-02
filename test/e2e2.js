@@ -1998,6 +1998,7 @@ async function recuperacion() {
 
     // ── Un equipo nuevo, sin sala, pide recuperar ──
     const nuevo = await launch(net, 'Nuevo', { noKey: true, ready: '.setup', env: { HUMBLECHAT_VAULT_KEY: crypto.randomBytes(32).toString('hex') } }); apps.push(nuevo)
+    const identidadAntes = fs.readFileSync(path.join(nuevo.profile, 'data', 'identity.json')) // la que trae el equipo de pruebas: no debe cambiar hasta confirmar
     await nuevo.page.click('#recover')
     await waitFor(async () => /^([A-Z2-9]{5}-){11}[A-Z2-9]{3}$/.test(((await nuevo.page.textContent('#reccode')) || '').trim()), 60000, 'el equipo nuevo enseña su código')
     const codigo = (await nuevo.page.textContent('#reccode')).trim()
@@ -2045,7 +2046,7 @@ async function recuperacion() {
     await nuevo.page.waitForSelector('#recyes', { state: 'visible', timeout: 90000 })
     const quien = await nuevo.page.textContent('#recwho')
     if (!/«Ana»/.test(quien) || !/1 sala/.test(quien)) throw new Error('debe decir de quién es la cuenta y cuántas salas trae: ' + quien)
-    if (fs.existsSync(path.join(nuevo.profile, 'data', 'identity.json'))) throw new Error('antes de confirmar no debe haberse escrito ninguna identidad en el equipo nuevo')
+    if (!fs.readFileSync(path.join(nuevo.profile, 'data', 'identity.json')).equals(identidadAntes)) throw new Error('antes de confirmar no debe haberse tocado la identidad del equipo nuevo')
     ok('antes de poner la cuenta en el equipo nuevo se pregunta «¿es la tuya?» con el nombre y las salas, y todavía no se ha escrito nada')
     await nuevo.page.click('#recyes')
     await nuevo.page.waitForSelector('.sb-header', { timeout: 90000 })

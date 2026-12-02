@@ -47,6 +47,7 @@ class Ports {
     this.clientChans = new Map() // `${anfitrión}:${c}` -> canal (soy cliente)
     this.states = new WeakMap() // Peer -> estado de control (ventana, ritmos, abusos)
     this.noticeAt = new Map() // `${peer}:${share}` -> cuándo se avisó la última vez de una conexión suya
+    this.lastRepeat = mono()
     this.creating = false // solo un diálogo de confirmación a la vez
     this.createBucket = new P.Bucket(P.LIMITS.CREATE_RATE, P.LIMITS.CREATE_BURST, mono()) // no se puede llenar la pantalla de diálogos
     this.seq = 1 + Math.floor(Math.random() * 1_000_000)
@@ -722,6 +723,10 @@ class Ports {
       }
     }
     for (const [k, at] of this.noticeAt) if (t - at > 10 * 60_000) this.noticeAt.delete(k)
+    if (t - this.lastRepeat >= this.limits.OFFER_REPEAT_MS) { // se repiten las ofertas: quien no pudo recibirlas a la primera (aún no sabía que es miembro, o tenía las ofertas desactivadas) las recibe ahora
+      this.lastRepeat = t
+      for (const share of this.shares.values()) for (const peer of this.node.peers.values()) if (this._allowed(share, peer)) this._offerTo(peer, share)
+    }
     if (touched) this._changed()
   }
 

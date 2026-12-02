@@ -41,6 +41,7 @@ const LIMITS = Object.freeze({
   UDP_MAX_BACKLOG: 256 * 1024, // si la conexión lleva más de esto sin salir, los datagramas se descartan (como UDP)
   CONN_NOTICE_MS: 10_000, // aviso al anfitrión de una conexión: como mucho uno cada tanto por persona y puerto
   OFFER_GRACE_MS: 90_000, // si el anfitrión se desconecta, su oferta espera esto antes de borrarse
+  OFFER_REPEAT_MS: 15_000, // el anfitrión repite sus ofertas a quienes puedan usarlas (quien acaba de ser admitido puede no haber sabido aún que lo es cuando llegó la primera)
   BAD_MSGS: 40, // mensajes inválidos de una persona antes de ignorarla del todo
   CREATE_BURST: 5, // intentos de compartir seguidos (cada uno abre un diálogo del sistema)…
   CREATE_RATE: 1 / 12 // …y después, uno cada 12 s: no se puede llenar la pantalla de diálogos
@@ -144,7 +145,7 @@ class Bucket {
 function tighten(limits, over) {
   const out = { ...limits }
   if (!isObj(over)) return Object.freeze(out)
-  for (const k of ['CONNECT_MS', 'OK_MS', 'UDP_IDLE_MS', 'OFFER_GRACE_MS', 'CONN_NOTICE_MS']) {
+  for (const k of ['CONNECT_MS', 'OK_MS', 'UDP_IDLE_MS', 'OFFER_GRACE_MS', 'CONN_NOTICE_MS', 'OFFER_REPEAT_MS']) {
     if (Number.isFinite(over[k]) && over[k] > 0 && over[k] < limits[k]) out[k] = over[k]
   }
   return Object.freeze(out)
