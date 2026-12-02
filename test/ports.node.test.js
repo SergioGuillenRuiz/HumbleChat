@@ -461,6 +461,18 @@ test('si el puerto que se quiere usar está ocupado, se usa otro y se avisa (`mo
   const s = await connectLocal(r.port); s.write('a'); assert.equal((await readAll(s, 1)).toString(), 'a')
 })
 
+test('el anfitrión no puede hacer que se abra en tu equipo el puerto de un servicio delicado (Redis, Docker…): se usa uno al azar', async () => {
+  const svc = await listenTcp(echo)
+  const [share] = await A.ports.create({ port: svc.port, allow: [B.id], name: 'x' })
+  await waitFor(() => B.ports.offers.size === 1, 10000, 'oferta')
+  for (const delicado of [6379, 2375, 5432]) {
+    const r = await B.ports.use(A.id, share.id, { port: delicado })
+    assert.notEqual(r.port, delicado, 'puerto delicado ' + delicado)
+    assert.ok(r.port >= 1024)
+    B.ports.stopUse(A.id, share.id)
+  }
+})
+
 test('un puerto por debajo de 1024 no se pide (haría falta administrador): se elige otro', async () => {
   const svc = await listenTcp(echo)
   const [share] = await A.ports.create({ port: svc.port, allow: [B.id], name: 'x' })

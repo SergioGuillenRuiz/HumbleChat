@@ -16,7 +16,18 @@
     <button id="join" class="btn brand big">Entrar</button>
     <div class="setup-sep"></div>
     <p class="muted">¿Eres el primero del grupo? <a id="create" class="link">Crear una sala nueva</a></p>
-    <p class="muted">¿Ya tenías una cuenta? <a id="restore" class="link">Restaurar una copia de seguridad</a></p>
+    <p class="muted">¿Ya tenías una cuenta? <a id="restore" class="link">Restaurar una copia de seguridad</a> · <a id="recover" class="link">Recuperarla con ayuda de amigos</a></p>
+    <div id="recovering" class="setup-created hidden">
+      <p class="muted">Dile a tus amigos (por otro medio, como una llamada) que abran Pchat → Ajustes → Mi cuenta → «Recuperación con amigos» → «Ayudar a recuperar…» y que escriban este código. Hace falta que ayuden varios de los que guardan una parte de tu cuenta. Este equipo solo escucha mientras tengas esta pantalla abierta (30 minutos como máximo).</p>
+      <code id="reccode" class="inline"></code>
+      <div class="row"><button id="reccopy" class="btn secondary">Copiar código</button><button id="reccancel" class="btn link">Cancelar</button></div>
+      <p id="recprogress" class="muted"></p>
+      <div id="recconfirm" class="hidden">
+        <p id="recwho"></p>
+        <div class="row"><button id="recyes" class="btn green">Sí, es mi cuenta</button><button id="recno" class="btn secondary">No, descartarla</button></div>
+      </div>
+      <div id="recerror" class="setup-error"></div>
+    </div>
     <div id="restoring" class="setup-created hidden">
       <p class="muted">Escribe la frase de tu copia y elige su archivo (.humblebackup). Volverás a ser la misma persona en tus salas.</p>
       <input id="phrase" class="text" placeholder="Frase de la copia" spellcheck="false" autocomplete="off">

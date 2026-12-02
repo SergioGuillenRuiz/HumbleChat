@@ -18,7 +18,7 @@ const LIMITS = Object.freeze({
   CONN_PER_MIN: 20, // conexiones nuevas por minuto
   CONN_MS: 20_000, // cada conexión tiene este tiempo para entregar su mensaje
   MAX_BYTES: 400_000, // bytes que se leen de una conexión (una parte con su copia cabe de sobra)
-  MAX_PKGS: 32 // partes que se guardan en total (las demás se descartan)
+  MAX_PKGS: 64 // partes que se guardan en total (las demás se descartan)
 })
 
 class RecoverySession extends EventEmitter {

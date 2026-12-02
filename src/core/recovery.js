@@ -28,8 +28,8 @@ const LIMITS = Object.freeze({
   MIN_N: 3, MAX_N: 7, // amigos que guardan una parte
   MAX_BLOB_B64: 175_000, // copia cifrada (~128 KB): una cuenta con decenas de salas cabe de sobra
   MAX_MSG: 262_144, // un mensaje de custodia
-  MAX_TRIES: 400, // combinaciones que se prueban al abrir (acota el trabajo si alguien manda variantes a propósito)
-  MAX_VARIANTS: 3, // versiones distintas de una misma parte (mismo número) que se consideran
+  MAX_TRIES: 20000, // combinaciones que se prueban al abrir (acota el trabajo si alguien manda variantes a propósito; cada una sin pasar el filtro rápido cuesta microsegundos)
+  MAX_VARIANTS: 6, // versiones distintas de una misma parte (mismo número) que se consideran
   MAX_BLOBS: 4 // copias distintas que se consideran
 })
 
@@ -62,6 +62,8 @@ function cleanMsg(d) {
       case 'put': { if (!only(d, 'k', 'pkg')) return null; const pkg = cleanPackage(d.pkg); return pkg ? { k: 'put', pkg } : null } // el dueño te pide guardar una parte
       case 'upd': return only(d, 'k', 'set', 'blob', 'at') && SET_RE.test(d.set) && isBlob(d.blob) && int(d.at, 0, 2 ** 53) ? { k: 'upd', set: d.set, blob: d.blob, at: d.at } : null // copia nueva
       case 'del': return only(d, 'k', 'set') && SET_RE.test(d.set) ? { k: 'del', set: d.set } : null // ya no la guardes
+      case 'uack': return only(d, 'k', 'set', 'at') && SET_RE.test(d.set) && int(d.at, 0, 2 ** 53) ? { k: 'uack', set: d.set, at: d.at } : null // el amigo ya guarda la copia de esta versión
+      case 'dack': return only(d, 'k', 'set') && SET_RE.test(d.set) ? { k: 'dack', set: d.set } : null // el amigo ya no guarda nada de este reparto
       case 'ack': return only(d, 'k', 'set', 'ok') && SET_RE.test(d.set) && typeof d.ok === 'boolean' ? { k: 'ack', set: d.set, ok: d.ok } : null // el amigo acepta o rechaza
       default: return null
     }
@@ -191,12 +193,16 @@ function openPackages(received, { limits = LIMITS } = {}) {
           // filtro rápido: alguna de las partes lleva la comprobación que sale de ESTA clave (si no, es otra clave: no se gasta la derivación)
           const good = variant.find((p) => crypto.timingSafeEqual(checkOf(K, set, p.owner), Buffer.from(p.check, 'hex')))
           if (!good) continue
+          // De todas las copias que esta clave abre se usa la MÁS NUEVA según la fecha de DENTRO (autenticada por el cifrado): la fecha que
+          // declara cada amigo por fuera no la comprueba nadie, y un amigo podría servir una copia vieja con una fecha inflada.
+          let best = null
           for (const b of blobs) {
             let data
             try { data = backup.readBackup(Buffer.from(b, 'base64'), phraseOf(K)) } catch { continue }
             if (idOfSeed(data.identity.seed) !== good.owner) continue // la identidad de dentro tiene que ser la del dueño que dicen las partes
-            return { ok: true, K: K.toString('hex'), set, owner: good.owner, data, from: variant.map((p) => p.i) }
+            if (!best || data.at > best.at) best = data
           }
+          if (best) return { ok: true, K: K.toString('hex'), set, owner: good.owner, data: best, from: variant.map((p) => p.i) }
         }
       }
     }

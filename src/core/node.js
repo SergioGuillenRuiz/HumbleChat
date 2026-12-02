@@ -30,6 +30,7 @@ const { sign } = require('./sign')
 const { Relay } = require('./relay')
 const G = require('./gov')
 const { MAX_CLIP_BYTES: RC_CLIP_BYTES } = require('./rcproto')
+const { LIMITS: REC_LIMITS } = require('./recovery')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAILBOX = new Map() // identidad -> (etiqueta de sala -> petición): una identidad tiene UN buzón en la DHT; si pide entrar en dos salas a la vez, van las dos
@@ -582,6 +583,18 @@ class ChatNode extends EventEmitter {
     return true
   }
 
+  /**
+   * Mensaje de la recuperación de cuenta con amigos (recovery.js). Como `rcSend`: SOLO por una conexión directa con un miembro, nunca por el
+   * relé de un tercero (quien recibe se fía de la clave de la conexión para saber de quién es la parte que le piden guardar).
+   */
+  rcvSend(to, d) {
+    if (this._pending()) return false
+    const p = this.peers.get(to)
+    if (!p || p.closed || !p.ready || p.limited) return false
+    p.send({ t: 'rcv', d })
+    return true
+  }
+
   /** Envía un datagrama del túnel UDP a un amigo con conexión directa. */
   sendDatagram(to, data) {
     return !!this.peers.get(to)?.sendDatagram(data)
@@ -807,6 +820,9 @@ class ChatNode extends EventEmitter {
       case 'gsync': return this._onGovSync(peer, m)
       case 'xo': case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
       case 'lat': return this.lat.onMessage(peer, m) // latencias (lat.js): solo números, por la conexión directa
+      case 'rcv': // recuperación de cuenta con amigos (recovery.js): solo por la conexión directa y con la identidad de la conexión
+        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= REC_LIMITS.MAX_MSG) this.emit('rcv', peer.id, m.d)
+        return
       case 'pt': return this.ports.onMessage(peer, m.d) // puertos compartidos (portproto.js): solo por la conexión directa y con la identidad de la conexión
       case 'resync': return peer.send({ t: 'sync', vec: this.store.vector() }) // me admitieron: pide de nuevo todo lo que te faltaba
       case 'ev': return this._ingest(peer, [m.e])
@@ -849,6 +865,7 @@ class ChatNode extends EventEmitter {
     this._emitMembers()
     this.emit('status', this.status())
     this.ports.peerJoined(peer) // lo que se haya compartido con él
+    this.emit('peer-joined', peer.id)
   }
 
   /** Lo admitieron mientras estaba conectado: la misma conexión pasa a ser de un amigo, sin cortar ni volver a conectar. */

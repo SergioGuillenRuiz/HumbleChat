@@ -322,6 +322,7 @@ class Ports {
     if ([...this.offers.values()].filter((x) => x.use).length >= this.limits.MAX_USES) throw new Error(`Ya usas ${this.limits.MAX_USES} puertos a la vez: deja de usar alguno.`)
     let want = Number.isInteger(o.port) && o.port >= 1024 && o.port <= 65535 ? o.port : 0 // por debajo de 1024 hacen falta permisos: se elige otro
     if (want && [...this.shares.values()].some((s) => s.port === want && s.proto === offer.proto)) want = 0 // el que tú mismo compartes
+    if (want && P.sensitiveReason(want)) want = 0 // el anfitrión no elige que se abra en tu equipo el puerto de un servicio delicado (Docker, bases de datos…): se usa uno al azar
     const use = { port: 0, moved: false, conns: new Set(), flows: new Map(), bytesIn: 0, bytesOut: 0, server: null, sock: null }
     const bind = (port) => (offer.proto === 'tcp' ? this._listenTcp(offer, use, port) : this._listenUdp(offer, use, port))
     try { await bind(want) } catch (e) {

@@ -48,8 +48,10 @@ test('los mensajes de custodia: solo put, upd, del y ack, con formato exacto', (
   assert.deepEqual(R.cleanMsg({ k: 'upd', set, blob, at: 5 }), { k: 'upd', set, blob, at: 5 })
   assert.deepEqual(R.cleanMsg({ k: 'del', set }), { k: 'del', set })
   assert.deepEqual(R.cleanMsg({ k: 'ack', set, ok: true }), { k: 'ack', set, ok: true })
+  assert.deepEqual(R.cleanMsg({ k: 'uack', set, at: 7 }), { k: 'uack', set, at: 7 })
+  assert.deepEqual(R.cleanMsg({ k: 'dack', set }), { k: 'dack', set })
   for (const b of [null, 5, [], {}, { k: 'zzz' }, { k: 'put' }, { k: 'put', pkg: { ...packages[0], extra: 1 } }, { k: 'put', pkg: packages[0], x: 1 }, { k: 'upd', set, blob, at: -3 }, { k: 'upd', set: 'zz', blob, at: 1 },
-    { k: 'del', set: 5 }, { k: 'del', set, x: 1 }, { k: 'ack', set, ok: 'si' }, { k: 'ack', set }, { k: 'ack', set, ok: 1 }]) assert.equal(R.cleanMsg(b), null, JSON.stringify(b)?.slice(0, 80))
+    { k: 'del', set: 5 }, { k: 'del', set, x: 1 }, { k: 'ack', set, ok: 'si' }, { k: 'ack', set }, { k: 'ack', set, ok: 1 }, { k: 'uack', set }, { k: 'uack', set, at: -1 }, { k: 'dack' }, { k: 'dack', set, x: 1 }]) assert.equal(R.cleanMsg(b), null, JSON.stringify(b)?.slice(0, 80))
   const trap = { k: 'del' }; Object.defineProperty(trap, 'set', { enumerable: true, get() { throw new Error('x') } })
   assert.equal(R.cleanMsg(trap), null)
   assert.equal(R.cleanMsg({ k: 'upd', set, blob: 'A'.repeat(R.LIMITS.MAX_BLOB_B64 + 1), at: 1 }), null)
@@ -205,6 +207,33 @@ test('de varias copias que abre la clave verdadera se usa la más nueva (una cus
   assert.equal(r.ok, true)
   assert.equal(r.data.rooms[0].name, 'Nueva')
   assert.equal(R.openPackages([set.packages[0], set.packages[1]]).data.rooms[0].name, 'Vieja')
+})
+
+test('una copia VIEJA con una fecha declarada inflada no gana: manda la fecha de DENTRO de la copia (autenticada por el cifrado)', () => {
+  const K = crypto.randomBytes(32)
+  const dir = tmp()
+  const seed = crypto.randomBytes(32).toString('hex')
+  vault.writeJson(path.join(dir, 'identity.json'), { seed, name: 'Ana' }, 'identity')
+  const phrase = R.phraseOf(K)
+  const vieja = backup.createBackup({ identityDir: dir, rooms: [{ key: 'a'.repeat(64), name: 'Vieja', epoch: 0 }], vault, phrase, withAvatar: false })
+  const t0 = Date.now()
+  while (Date.now() === t0) { /* la fecha de dentro es el reloj del equipo: se espera a que cambie el milisegundo */ }
+  const nueva = backup.createBackup({ identityDir: dir, rooms: [{ key: 'b'.repeat(64), name: 'Nueva', epoch: 1 }], vault, phrase, withAvatar: false })
+  const id = R.idOfSeed(seed)
+  const set = R.makePackages({ owner: id, t: 2, n: 3, blob: nueva, K, now: 1000 })
+  // un amigo malicioso sirve la copia VIEJA diciendo que es de dentro de mil años
+  const mala = { ...set.packages[0], blob: vieja.toString('base64'), at: 2 ** 52 }
+  const r = R.openPackages([mala, set.packages[1], set.packages[2]])
+  assert.equal(r.ok, true)
+  assert.equal(r.data.rooms[0].name, 'Nueva')
+})
+
+test('el tope de combinaciones acota el trabajo (y con el tope normal sigue encontrando la buena entre muchas variantes)', () => {
+  const a = cuenta({ t: 4, n: 7 })
+  const mix = []
+  for (const p of a.packages) { for (let v = 0; v < 2; v++) mix.push({ ...p, share: crypto.randomBytes(32).toString('hex') }); mix.push(p) } // las falsas llegan ANTES que la buena
+  assert.equal(R.openPackages(mix).ok, true, 'con tres versiones de cada parte, la buena aparece')
+  assert.equal(R.openPackages(mix, { limits: { ...R.LIMITS, MAX_TRIES: 3 } }).ok, false, 'con un tope diminuto se rinde en vez de seguir probando')
 })
 
 test('un atacante que manda muchísimas variantes no hace trabajar sin límite al equipo nuevo', () => {

@@ -91,7 +91,7 @@ export function openPorts() {
 
 function draw(body) {
   const typing = document.activeElement && body.contains(document.activeElement) && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)
-  if (typing && document.activeElement.dataset.keep !== 'redraw') return // no se pisa lo que se está escribiendo
+  if (typing) return // no se pisa lo que se está escribiendo (un redibujado le quitaría el foco al campo)
   fill(body,
     h('h2', 'Jugar juntos'),
     h('p.muted', 'Comparte un servidor de juego (o cualquier servicio) de tu equipo con tus amigos sin abrir puertos en el router ni montar una VPN. Va por la conexión cifrada de Pchat entre vosotros: nadie ve la dirección de nadie, y solo entran los que tú elijas.'),
