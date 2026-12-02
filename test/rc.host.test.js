@@ -17,6 +17,7 @@ function rig(opts = {}) {
   const rec = (...a) => r.calls.push(a)
   const guard = (what) => { if (r.host.state !== 'active') r.violations.push(`${what} con estado ${r.host.state}`) }
   r.violations = []
+  r.clips = []
   r.rect = opts.rect || { x0: 0.4, x1: 0.6, y0: 0, y1: 0.05 } // el aviso, arriba en el centro
   r.fail = opts.fail || {}
   r.ctx = (over = {}) => ({
@@ -30,7 +31,8 @@ function rig(opts = {}) {
     button: (b, down) => { if (down) guard('button'); rec('btn', b, down); if (down) r.held.add('b' + b); else r.held.delete('b' + b) },
     wheel: (dx, dy) => { guard('wheel'); rec('wheel', dx, dy) },
     key: (k, down) => { if (down) guard('key'); rec('key', k.evdev, down); if (down) r.held.add('k' + k.evdev); else r.held.delete('k' + k.evdev) },
-    close: () => { rec('close'); r.injOpen = false }
+    close: () => { rec('close'); r.injOpen = false },
+    blocked: () => r.blockedNow || null
   }
   r.confirm = (info, signal) => new Promise((resolve) => {
     r.dialogs.push({ info, signal, resolve })
@@ -56,7 +58,8 @@ function rig(opts = {}) {
   r.host = new RcHost({
     now: () => r.t, injector: r.injector, confirm: r.confirm, banner: r.banner, shortcut: r.shortcut, display: r.display,
     capability: () => (r.unsupported ? { ok: false, reason: 'wayland' } : { ok: true }),
-    onState: (s) => r.states.push(s), limits: opts.limits
+    onState: (s) => r.states.push(s), limits: opts.limits,
+    ...(opts.clipboard ? { clipboard: opts.clipboard, onClip: (c) => r.clips.push(c) } : {})
   })
   r.host.setSharing(opts.sharing !== false)
   r.peer = (id = A, ctx) => ({
@@ -67,12 +70,12 @@ function rig(opts = {}) {
   r.last = (k) => [...r.sent].reverse().find((m) => m.k === k)
   r.injected = () => r.calls.filter((c) => ['move', 'btn', 'wheel', 'key'].includes(c[0]) && !(c[0] === 'btn' && c[2] === false) && !(c[0] === 'key' && c[2] === false))
   /** Pide y acepta: devuelve el sid de la sesión. */
-  r.grant = async (id = A, ctx) => {
+  r.grant = async (id = A, ctx, answer = 'allow') => {
     const ctx2 = ctx || r.ctx()
     const rid = P.newRid()
     const p = r.host.onMessage(id, { k: 'req', rid }, ctx2)
     await flush()
-    r.dialogs.at(-1).resolve('allow')
+    r.dialogs.at(-1).resolve(answer)
     await p
     const ok = r.last('ok')
     assert.ok(ok, 'se concede')
@@ -772,4 +775,137 @@ test('cancelar mientras se espera al diálogo del sistema cierra el inyector al 
   assert.ok(r.calls.some((c) => c[0] === 'close'), 'cerrado en el acto')
   release(); await p
   assert.equal(r.host.state, 'idle'); assert.equal(r.bannerUp, 0); assert.equal(r.shortcutUp, 0)
+})
+
+// ───────────── Portapapeles de texto (opcional, por sesión) ─────────────
+const mkClip = (text = 'copiado en el anfitrión') => { const c = { text, writes: [], reads: 0 }; c.read = () => { c.reads++; return c.text }; c.write = (t) => { c.writes.push(t); c.text = t }; return c }
+const CLIP_YES = { answer: 'allow', clip: true }
+
+test('portapapeles: sin marcar la casilla del diálogo no se concede, y pedirlo cuenta como mensaje inválido (no toca nada)', async () => {
+  const clip = mkClip()
+  const r = rig({ clipboard: clip })
+  await r.grant(A) // el diálogo contesta solo «allow»: sin portapapeles
+  assert.equal(r.last('ok').clip, undefined, 'el «ok» no anuncia portapapeles')
+  assert.equal(r.dialogs[0].info.clipOffered, true, 'al diálogo se le dice que puede ofrecerlo')
+  r.advance(2000)
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'hola' }, r.ctx())
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  assert.deepEqual(clip.writes, []); assert.equal(clip.reads, 0); assert.equal(r.last('cr'), undefined); assert.deepEqual(r.clips, [])
+  assert.equal(r.host.s.bad, 2, 'cuenta como abuso')
+})
+
+test('portapapeles: sin portapapeles en el sistema, el diálogo no lo ofrece y una respuesta «clip» se ignora', async () => {
+  const r = rig() // sin clipboard
+  await r.grant(A, undefined, CLIP_YES)
+  assert.equal(r.dialogs[0].info.clipOffered, undefined)
+  assert.equal(r.last('ok').clip, undefined)
+})
+
+test('portapapeles: con la casilla marcada, enviar escribe en el portapapeles del anfitrión y traer devuelve su texto; cada vez se avisa', async () => {
+  const clip = mkClip('secreto del anfitrión')
+  const r = rig({ clipboard: clip })
+  await r.grant(A, undefined, CLIP_YES)
+  assert.equal(r.last('ok').clip, true)
+  assert.ok(P.cleanMsg(r.last('ok')), 'el «ok» con clip es válido')
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'pegado por el controlador' }, r.ctx())
+  assert.deepEqual(clip.writes, ['pegado por el controlador'])
+  assert.deepEqual(r.clips, [{ dir: 'in', chars: 25 }])
+  r.advance(2000)
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  assert.deepEqual(r.last('cr'), { k: 'cr', sid: r.sid, text: 'pegado por el controlador' })
+  assert.deepEqual(r.clips.at(-1), { dir: 'out', chars: 25 })
+  assert.ok(P.cleanMsg(r.last('cr')))
+})
+
+test('portapapeles: solo el controlador de la sesión, con su sid, y no entre sesiones', async () => {
+  const clip = mkClip()
+  const r = rig({ clipboard: clip })
+  await r.grant(A, undefined, CLIP_YES)
+  const sid = r.sid
+  await r.host.onMessage(B, { k: 'cs', sid, text: 'intruso' }, r.ctx()) // otra persona
+  await r.host.onMessage(A, { k: 'cs', sid, text: 'otra sala' }, r.ctx({ id: 'sala2' }))
+  await r.host.onMessage(A, { k: 'cs', sid: 'f'.repeat(32), text: 'sid ajeno' }, r.ctx())
+  assert.deepEqual(clip.writes, [])
+  r.host.stop('host')
+  r.advance(2000)
+  await r.host.onMessage(A, { k: 'cs', sid, text: 'tras acabar' }, r.ctx())
+  assert.deepEqual(clip.writes, [], 'tras acabar la sesión no se acepta nada')
+  await r.grant(A, undefined, { answer: 'allow', clip: false }) // la siguiente sesión, sin portapapeles: el permiso no se arrastra
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'sin permiso' }, r.ctx())
+  assert.deepEqual(clip.writes, [])
+})
+
+test('portapapeles: ritmo y tope por sesión, y traer corta el texto largo', async () => {
+  const clip = mkClip('x'.repeat(P.MAX_CLIP_CHARS + 500))
+  const r = rig({ clipboard: clip })
+  await r.grant(A, undefined, CLIP_YES)
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  assert.equal(r.last('cr').text.length, P.MAX_CLIP_CHARS, 'se corta al tope')
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'seguido' }, r.ctx()) // sin esperar: se descarta
+  assert.deepEqual(clip.writes, [])
+  for (let i = 0; i < P.LIMITS.CLIP_MAX_OPS + 5; i++) { r.advance(1600); r.host.s.lastSeen = r.t; await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'n' + i }, r.ctx()) }
+  assert.equal(clip.writes.length, P.LIMITS.CLIP_MAX_OPS - 1, 'las operaciones por sesión tienen tope (la primera fue el «traer»)')
+})
+
+test('portapapeles: un portapapeles vacío o que falla no manda nada ni rompe la sesión', async () => {
+  const clip = mkClip('')
+  const r = rig({ clipboard: clip })
+  await r.grant(A, undefined, CLIP_YES)
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  assert.equal(r.last('cr'), undefined)
+  r.advance(2000); r.host.s.lastSeen = r.t
+  clip.read = () => { throw new Error('sin acceso') }; clip.write = () => { throw new Error('sin acceso') }
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  r.advance(2000); r.host.s.lastSeen = r.t
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'x' }, r.ctx())
+  assert.equal(r.host.state, 'active'); assert.deepEqual(r.clips, [])
+})
+
+// ───────────── Windows no deja manejar la ventana de delante (administrador / UAC) ─────────────
+test('bloqueo de Windows: se avisa a los dos una sola vez al empezar y otra al terminar, sin cortar la sesión', async () => {
+  const r = rig()
+  await r.grant()
+  r.advance(1000)
+  assert.equal(r.last('note'), undefined, 'sin bloqueo no se avisa de nada')
+  r.blockedNow = 'elevated'
+  r.advance(1000); r.host.s.lastSeen = r.t
+  assert.deepEqual(r.last('note'), { k: 'note', sid: r.sid, code: 'blocked' })
+  assert.ok(P.cleanMsg(r.last('note')))
+  assert.equal(r.states.filter((x) => x.note === 'blocked').length, 1)
+  const n = r.sent.filter((m) => m.k === 'note').length
+  r.advance(1000); r.host.s.lastSeen = r.t; r.advance(1000); r.host.s.lastSeen = r.t
+  assert.equal(r.sent.filter((m) => m.k === 'note').length, n, 'no se repite mientras siga igual')
+  assert.equal(r.host.state, 'active', 'la sesión sigue')
+  r.blockedNow = null
+  r.advance(1000); r.host.s.lastSeen = r.t
+  assert.deepEqual(r.last('note'), { k: 'note', sid: r.sid, code: 'clear' })
+  assert.equal(r.states.at(-1).note, 'clear')
+})
+
+test('bloqueo de Windows: un inyector sin esa función (X11, Wayland) o que falla no avisa ni rompe nada', async () => {
+  const r = rig()
+  delete r.injector.blocked
+  await r.grant()
+  r.advance(3000); r.host.s.lastSeen = r.t
+  assert.equal(r.last('note'), undefined)
+  r.injector.blocked = () => { throw new Error('boom') }
+  r.advance(3000); r.host.s.lastSeen = r.t
+  assert.equal(r.host.state, 'active'); assert.equal(r.last('note'), undefined)
+})
+
+test('portapapeles asíncrono (como el de Electron reciente): enviar y traer esperan al sistema, y si la sesión acaba mientras se lee no se manda nada', async () => {
+  const clip = { text: 'asíncrono', writes: [], read: () => new Promise((r) => setTimeout(() => r(clip.text), 30)), write: (t) => new Promise((r) => setTimeout(() => { clip.writes.push(t); r() }, 30)) }
+  const r = rig({ clipboard: clip })
+  await r.grant(A, undefined, CLIP_YES)
+  await r.host.onMessage(A, { k: 'cs', sid: r.sid, text: 'hola' }, r.ctx())
+  assert.deepEqual(clip.writes, ['hola']); assert.deepEqual(r.clips, [{ dir: 'in', chars: 4 }])
+  r.advance(2000)
+  await r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  assert.equal(r.last('cr').text, 'asíncrono')
+  r.advance(2000); r.host.s.lastSeen = r.t
+  r.sent.length = 0
+  const pending = r.host.onMessage(A, { k: 'cg', sid: r.sid }, r.ctx())
+  r.host.stop('host') // la sesión acaba mientras se lee el portapapeles
+  await pending
+  assert.equal(r.last('cr'), undefined, 'una sesión terminada no recibe el texto')
 })

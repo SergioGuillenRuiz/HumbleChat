@@ -7,6 +7,10 @@ const { ChatNode } = require('../core/node')
 const { findGroupKey, generateKey, formatCode, parseCode, fingerprint } = require('../core/groupkey')
 const { checkNat, EXPLAIN } = require('../core/natcheck')
 const { createSettings } = require('./settings')
+const perfSampler = require('./perfsample').createSampler()
+const overlayGeom = require('./overlaygeom')
+const OVERLAY_OK = overlayGeom.supported() && !process.env.HUMBLECHAT_FAKE_NO_OVERLAY // (la variable solo la usan las pruebas: simula Wayland sin arrancar Wayland)
+const { createOverlay } = require('./overlay')
 const { startUpdates } = require('./updates')
 const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
@@ -68,6 +72,7 @@ let win = null
 let node = null
 let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada)
 let rc = null // control remoto de pantalla (ver rcmain.js)
+let overlay = null // superposición de «quién habla» sobre otras ventanas (ver overlay.js)
 const screenMeta = new Map() // id de fuente de pantalla -> { displayId } (para saber qué monitor se comparte)
 const RELEASES_URL = (() => { // página de descargas del proyecto, para el aviso de invitar a un amigo
   const m = /github\.com[/:]([^/]+\/[^/.]+)/.exec(require('../../package.json').repository?.url || '')
@@ -341,7 +346,8 @@ function createWindow(page = 'index') {
   }
   wc.on('did-start-loading', () => { rendererReady = false; music?.close(); rc?.stopAll('call') }) // al recargar la interfaz se acaba la llamada, y con ella la música y el control remoto
   wc.on('render-process-gone', () => rc?.stopAll('call'))
-  win.on('closed', () => music?.close()) // sin esto, la ventana oculta del reproductor impediría que la aplicación se cierre
+  for (const evt of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) win.on(evt, () => overlay?.refresh()) // la superposición solo se ve con HumbleChat detrás
+  win.on('closed', () => { overlay?.close(); music?.close() }) // sin esto, la ventana oculta del reproductor impediría que la aplicación se cierre
   win.loadURL(`humble://app/${page}.html?platform=${process.platform}`)
 }
 
@@ -417,8 +423,9 @@ function setupIpc() {
   // Control remoto de pantalla (rcmain.js). Sus canales solo los atiende la ventana principal, nunca otra página.
   rc = createRemoteControl({
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
-    screenInfo: (id) => screenMeta.get(id), log: (m) => console.log('[humblechat]', m)
+    screenInfo: (id) => screenMeta.get(id), getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
   })
+  overlay = createOverlay({ electron: require('electron'), getMainWin: () => win, getSettings: () => settings.all(), supported: OVERLAY_OK, alwaysShow: !!process.env.HUMBLECHAT_OVERLAY_TEST })
   rc.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
     return fn(e, ...args)
@@ -435,6 +442,7 @@ function setupIpc() {
       iceServers: network.iceServers,
       platform: process.env.HUMBLECHAT_FAKE_PLATFORM || process.platform, // solo pruebas: ver la barra de título de Windows
       pickerNeeded: !IS_WAYLAND, // en Wayland ya pregunta el portal del sistema
+      overlaySupported: OVERLAY_OK, // superposición de «quién habla»: Windows y X11
       settings: settings.all(),
       version: app.getVersion(),
       releasesUrl: RELEASES_URL,
@@ -684,8 +692,11 @@ function setupIpc() {
     const all = settings.set(patch)
     if ('autostart' in patch) applyAutostart(all.autostart)
     if ('tray' in patch) await applyTray()
+    if (Object.keys(patch || {}).some((k) => k.startsWith('overlay'))) overlay?.refresh()
     return all
   })
+  handle('perf:sample', () => perfSampler.sample())
+  handle('overlay:update', (_e, u) => { overlay?.update(u); return true }) // la interfaz manda quién habla; la ventana de la superposición solo lo pinta
   handle('badge', (_e, n) => setBadge(Number(n) || 0))
   handle('ptt:configure', (_e, cfg) => ptt.configure(cfg || {}))
   handle('ptt:record', () => ptt.record())
@@ -746,6 +757,7 @@ app.on('second-instance', showWindow)
 app.on('activate', showWindow)
 
 app.on('before-quit', (e) => {
+  overlay?.close()
   rc?.shutdown() // si alguien estaba manejando la pantalla, se suelta todo antes de salir
   if (quitting || !hub?.all().length) return
   e.preventDefault()

@@ -9,7 +9,7 @@ import { toast } from './overlays.js'
 import { contentRect, toUnit, wheelSteps, mouseButton, isExitChord, EventQueue, Held, whyText } from '../rclogic.js'
 
 export const rc = {
-  client: { state: 'idle', host: null },
+  client: { state: 'idle', host: null, clip: false },
   host: { state: 'idle', name: '' }
 }
 const SHORTCUT = 'Ctrl+Alt+Mayús+Esc'
@@ -24,13 +24,28 @@ const nameOf = (id) => (id ? member(id).name : 'La persona')
 /** Estados que manda el proceso principal (rcmain.js → mensaje «rc»). */
 export function onRc(msg) {
   if (msg.role === 'client') {
+    if (msg.note) { // el anfitrión avisa de que Windows no deja manejar la ventana de delante (o ya sí); la sesión sigue
+      toast(msg.note === 'blocked'
+        ? `Windows no deja manejar la ventana que hay delante en el equipo de ${nameOf(msg.host)} (es de administrador o es la pantalla de permisos). Tiene que manejarla ella.`
+        : 'Ya se puede volver a manejar: la ventana de delante deja pasar la entrada.', msg.note === 'blocked' ? 'warn' : 'ok', msg.note === 'blocked' ? 9000 : 4000)
+      return
+    }
+    if (msg.clipGot) { toast(`Portapapeles de ${nameOf(msg.host)} copiado (${msg.clipGot} caracteres): ya puedes pegarlo aquí.`, 'ok', 5000); return }
     const was = rc.client.state
-    rc.client = { state: msg.state, host: msg.host || rc.client.host }
+    rc.client = { state: msg.state, host: msg.host || rc.client.host, clip: msg.state === 'active' ? (msg.clip ?? rc.client.clip) === true : false }
     if (msg.state === 'active') startCapture()
     else stopCapture()
     if (msg.state === 'idle' && msg.why && was !== 'idle') toast(whyText(msg.why, nameOf(msg.host)), msg.why === 'stop' ? 'info' : 'warn', 6000)
     else if (msg.state === 'active') toast(`Controlas la pantalla de ${nameOf(msg.host)}. Para soltarlo: ${SHORTCUT}.`, 'ok', 7000)
   } else if (msg.role === 'host') {
+    if (msg.clipEvent) { // la otra persona ha tocado tu portapapeles: se te dice siempre
+      toast(msg.clipEvent === 'in' ? `${rc.host.name || 'Alguien'} ha pegado texto en tu portapapeles (${msg.chars} caracteres).` : `${rc.host.name || 'Alguien'} ha copiado el texto de tu portapapeles.`, 'warn', 6000)
+      return
+    }
+    if (msg.note) { // Windows no deja que la otra persona maneje la ventana de delante
+      toast(msg.note === 'blocked' ? `Windows no deja que ${rc.host.name || 'la otra persona'} maneje la ventana que tienes delante (es de administrador o es la pantalla de permisos): tendrás que manejarla tú.` : 'La ventana de delante vuelve a poder manejarse.', msg.note === 'blocked' ? 'warn' : 'info', 8000)
+      return
+    }
     const was = rc.host.state
     rc.host = { state: msg.state, name: msg.name || rc.host.name }
     if (msg.state === 'active') toast(`${rc.host.name || 'Alguien'} controla ahora tu pantalla. Para cortarlo: ${SHORTCUT}.`, 'warn', 8000)
@@ -47,12 +62,27 @@ export async function requestControl(hostId) {
   } catch { toast('No se pudo enviar la petición.', 'warn') }
 }
 export const releaseControl = () => window.humble.rcStop().catch(() => {})
+// Portapapeles de texto: el texto no pasa por esta página (lo lee y lo escribe el proceso principal); aquí solo se pulsa y se avisa
+async function sendClip() {
+  const ok = await window.humble.rcClipPush().catch(() => false)
+  toast(ok ? 'Texto enviado. Pégalo allí con Ctrl+V.' : 'No se pudo enviar: copia antes un texto y espera un momento entre envíos.', ok ? 'ok' : 'warn')
+}
+async function getClip() {
+  const ok = await window.humble.rcClipPull().catch(() => false)
+  toast(ok ? 'Pidiendo su portapapeles…' : 'No se puede pedir ahora: espera un momento entre peticiones.', ok ? 'info' : 'warn', 3000)
+}
 export const stopHosting = () => window.humble.rcHostStop().catch(() => {})
 
 /** Botón del control remoto para la barra de la pantalla que se mira. */
 export function controlButton(hostId) {
   const c = rc.client
-  if (c.state === 'active' && c.host === hostId) return h('button.lb-btn.rc-release', { onclick: releaseControl, tip: `Soltar el control (${SHORTCUT})` }, 'Soltar control')
+  if (c.state === 'active' && c.host === hostId) {
+    const release = h('button.lb-btn.rc-release', { onclick: releaseControl, tip: `Soltar el control (${SHORTCUT})` }, 'Soltar control')
+    if (!c.clip) return release
+    return h('div.rc-ctl', release,
+      h('button.lb-btn.rc-clip', { onclick: sendClip, tip: 'Envía el texto que has copiado aquí al portapapeles de la otra persona; luego pégalo allí con Ctrl+V' }, 'Enviar mi portapapeles'),
+      h('button.lb-btn.rc-clip', { onclick: getClip, tip: 'Trae el texto que ha copiado la otra persona a tu portapapeles' }, 'Traer el suyo'))
+  }
   if (c.state === 'asking' && c.host === hostId) return h('button.lb-btn', { onclick: releaseControl }, 'Esperando permiso… (cancelar)')
   if (c.state !== 'idle' || hostId === state.me.id || !state.rcAvail.get(hostId)) return null
   return h('button.lb-btn.rc-ask', { onclick: () => requestControl(hostId), tip: 'Pide a esta persona que te deje manejar su pantalla. Ella tendrá que aceptarlo' }, 'Pedir control')

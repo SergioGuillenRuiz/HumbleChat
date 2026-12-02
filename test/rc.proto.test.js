@@ -214,3 +214,27 @@ test('fuzz: 20 000 mensajes al azar, ninguno lanza y solo pasan los que cumplen 
   }
   assert.ok(accepted < 2000, 'casi nada de lo aleatorio es válido (' + accepted + ')')
 })
+
+test('«ok» con portapapeles, avisos de bloqueo y mensajes de portapapeles: válidos solo con su forma exacta', () => {
+  assert.deepEqual(P.cleanMsg({ k: 'ok', rid: RID, sid: SID, clip: true }), { k: 'ok', rid: RID, sid: SID, clip: true })
+  for (const bad of [false, 1, 'true', null]) assert.equal(P.cleanMsg({ k: 'ok', rid: RID, sid: SID, clip: bad }), null)
+  assert.equal(P.cleanMsg({ k: 'ok', rid: RID, sid: SID, clip: true, x: 1 }), null)
+  assert.deepEqual(P.cleanMsg({ k: 'note', sid: SID, code: 'blocked' }), { k: 'note', sid: SID, code: 'blocked' })
+  assert.deepEqual(P.cleanMsg({ k: 'note', sid: SID, code: 'clear' }), { k: 'note', sid: SID, code: 'clear' })
+  for (const bad of [{ code: 'otro' }, { code: 1 }, { code: 'blocked', x: 1 }, { sid: 'zz', code: 'blocked' }]) assert.equal(P.cleanMsg({ k: 'note', sid: SID, ...bad }), null)
+  assert.deepEqual(P.cleanMsg({ k: 'cs', sid: SID, text: 'hola\nqué tal' }), { k: 'cs', sid: SID, text: 'hola\nqué tal' })
+  assert.deepEqual(P.cleanMsg({ k: 'cr', sid: SID, text: 'x' }), { k: 'cr', sid: SID, text: 'x' })
+  assert.deepEqual(P.cleanMsg({ k: 'cg', sid: SID }), { k: 'cg', sid: SID })
+  assert.equal(P.cleanMsg({ k: 'cg', sid: SID, text: 'x' }), null)
+  for (const k of ['cs', 'cr']) {
+    assert.ok(P.cleanMsg({ k, sid: SID, text: 'a'.repeat(P.MAX_CLIP_CHARS) }), 'en el tope entra')
+    assert.equal(P.cleanMsg({ k, sid: SID, text: 'a'.repeat(P.MAX_CLIP_CHARS + 1) }), null, 'pasado el tope no')
+    for (const bad of ['', 5, null, ['a'], { a: 1 }, 'a\ud800b']) assert.equal(P.cleanMsg({ k, sid: SID, text: bad }), null)
+    assert.equal(P.cleanMsg({ k, sid: SID, text: 'hola', extra: 1 }), null)
+    assert.equal(P.cleanMsg({ k, sid: 'zz', text: 'hola' }), null)
+    // el peor caso (todo caracteres de control escritos como \\uXXXX) sigue cabiendo en el tope del mensaje
+    assert.ok(P.cleanMsg({ k, sid: SID, text: '\u0001'.repeat(P.MAX_CLIP_CHARS) }))
+  }
+  // los mensajes que no son de portapapeles siguen limitados a 2 KiB
+  assert.equal(P.cleanMsg({ k: 'in', sid: SID, seq: 1, evs: [{ e: 'm', x: 0.5, y: 0.5 }], pad: 'x'.repeat(3000) }), null)
+})

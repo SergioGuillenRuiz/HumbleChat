@@ -5,11 +5,16 @@ import { state } from '../state.js'
 import { utilBus, sendToCall } from '../voice.js'
 import { layer, toast, openContextMenu } from './overlays.js'
 import * as T from '../toolslogic.js'
+import { openBoard, onBoardMessage, onBoardLink, mountBoard } from './board.js'
 
 const PALETTE = ['#5865f2', '#3ba55d', '#faa61a', '#eb459e', '#ed4245', '#1abc9c', '#9b59b6', '#e67e22']
 const nameOf = (id) => state.byId.get(id)?.name || 'Alguien'
 
-export function mountTools() { utilBus.handler = (fromId, m) => { const r = T.validateResult(m); if (r) showResult(r, nameOf(fromId)) } }
+export function mountTools() {
+  utilBus.handler = (fromId, m) => { if (onBoardMessage(fromId, m)) return; const r = T.validateResult(m); if (r) showResult(r, nameOf(fromId)) }
+  utilBus.onLink = onBoardLink // quien entra tarde recibe lo que ya hay en la pizarra
+  mountBoard()
+}
 
 /** Los de este canal de voz que están en línea y dentro de la llamada. */
 const participants = (ch) => state.members.filter((m) => m.online && m.voice?.ch === ch).map((m) => m.name)
@@ -18,12 +23,13 @@ const participants = (ch) => state.members.filter((m) => m.online && m.voice?.ch
 export function openToolsMenu(anchor, ch) {
   const r = anchor.getBoundingClientRect()
   const x = Math.min(r.left, window.innerWidth - 240)
-  openContextMenu(x, Math.max(8, r.top - 6 - 5 * 36), [
+  openContextMenu(x, Math.max(8, r.top - 6 - 6 * 36), [
     { label: 'Ruleta', icon: 'wheel', onclick: () => openChooser({ ch, kind: 'wheel' }) },
     { label: 'Equipos aleatorios', icon: 'people', onclick: () => openChooser({ ch, kind: 'teams' }) },
     { label: 'Cara o cruz', icon: 'coin', onclick: () => run(T.flipCoin()) },
     { label: 'Dado', icon: 'dice', onclick: () => openDice() },
-    { label: 'Orden aleatorio', icon: 'shuffle', onclick: () => openChooser({ ch, kind: 'order' }) }
+    { label: 'Orden aleatorio', icon: 'shuffle', onclick: () => openChooser({ ch, kind: 'order' }) },
+    { label: 'Pizarra', icon: 'pencil', onclick: () => openBoard() }
   ])
 }
 

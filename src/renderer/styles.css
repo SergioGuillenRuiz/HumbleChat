@@ -793,7 +793,8 @@ textarea:disabled { cursor: not-allowed; opacity: .75; }
 /* Mientras se controla, la barra se reduce a un botón arriba en el centro: justo donde el anfitrión tiene su aviso (que el ratón no puede
    pisar), así no tapa nada que se pueda manejar (barras de título, menús y barras de tareas de arriba). */
 .theater-video.rc-on .theater-bar { opacity: 1; left: 50%; right: auto; transform: translateX(-50%); width: auto; padding: 6px 10px; border-radius: 0 0 12px 12px; background: rgba(179, 38, 30, .92); }
-.theater-video.rc-on .theater-bar > span, .theater-video.rc-on .theater-bar .lb-btn:not(.rc-release) { display: none; }
+.theater-video.rc-on .theater-bar > span, .theater-video.rc-on .theater-bar .lb-btn:not(.rc-release):not(.rc-clip) { display: none; }
+.rc-ctl { display: flex; align-items: center; gap: 8px; }
 .theater-video.rc-on video { cursor: crosshair; }
 .rc-release { background: #e5484d !important; color: #fff !important; }
 .rc-host { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: #b3261e; color: #fff; }
@@ -802,3 +803,31 @@ textarea:disabled { cursor: not-allowed; opacity: .75; }
 .rc-dot { width: 10px; height: 10px; border-radius: 50%; background: #fff; flex: none; animation: rcpulse 1.2s ease-in-out infinite; }
 @keyframes rcpulse { 50% { opacity: .25 } }
 @media (prefers-reduced-motion: reduce) { .rc-dot { animation: none } }
+
+/* Calidad automática (perf.js): si el equipo va justo se quitan transiciones y animaciones decorativas. Se respetan las que dicen algo
+   (la espera, la moneda, el aviso del control remoto) y los anillos de «habla», que son sombras. */
+html.perf-lite *, html.perf-lite *::before, html.perf-lite *::after { transition: none !important; }
+html.perf-lite *:not(.spinner):not(.coin):not(.rc-dot), html.perf-lite *:not(.spinner):not(.coin):not(.rc-dot)::before, html.perf-lite *:not(.spinner):not(.coin):not(.rc-dot)::after { animation-duration: .01s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; }
+html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
+
+/* Pizarra compartida de la llamada */
+.modal.board { width: min(1100px, calc(100vw - 32px)); max-width: none; }
+.board-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--bg-side); }
+.board-tools { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; flex-wrap: wrap; }
+.board-actions { display: flex; align-items: center; gap: 8px; }
+.board-tools .sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
+.board-tools .sw.on { border-color: var(--text-head); }
+.board-tools .wd { width: 30px; height: 26px; border-radius: 6px; background: var(--bg-side); border: 2px solid transparent; display: grid; place-items: center; padding: 0; cursor: pointer; }
+.board-tools .wd i { display: block; border-radius: 50%; background: var(--text-head); }
+.board-tools .wd.on { border-color: var(--brand); }
+.board-sep { width: 1px; height: 22px; background: var(--bg-side); margin: 0 6px; }
+.board-wrap { padding: 10px 14px 0; }
+.board-canvas { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: calc(100vh - 190px); object-fit: contain; background: #1e1f22; border-radius: 6px; touch-action: none; cursor: crosshair; margin: 0 auto; }
+.board-foot { padding: 8px 14px 12px; font-size: 13px; }
+
+/* Superposición de «quién habla»: opciones en Ajustes */
+.ov-grid { display: grid; gap: 4px; margin: 4px 0 8px; }
+.ov-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.ov-opt { padding: 7px 12px; border-radius: 8px; background: var(--bg-side); color: var(--text-muted); border: 2px solid transparent; font-size: 14px; cursor: pointer; }
+.ov-opt:hover { color: var(--text-head); }
+.ov-opt.on { background: rgba(88,101,242,.18); border-color: var(--brand); color: var(--text-head); }

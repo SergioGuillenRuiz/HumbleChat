@@ -64,7 +64,7 @@ test('toda la lista de teclas se traduce a su código de exploración y a su mar
 // ───────────── El inyector con un koffi de mentira ─────────────
 function fake(over = {}) {
   const log = []
-  const state = { x: 100, y: 200, sendRet: 1, setRet: 1, getRet: 1, vs: [0, 0, 1920, 1080], sticky: false }
+  const state = { x: 100, y: 200, sendRet: 1, setRet: 1, getRet: 1, vs: [0, 0, 1920, 1080], sticky: false, fg: { w: 1 }, fgPid: 4242, openFail: false, tokDenied: false, fgElev: false, selfElev: false, tiRet: 1 }
   Object.assign(state, over)
   const koffi = {
     struct: () => ({}),
@@ -74,7 +74,14 @@ function fake(over = {}) {
         SendInput: (n, buf, cb) => { log.push(['send', n, cb, Buffer.from(buf)]); return state.sendRet },
         SetCursorPos: (x, y) => { log.push(['set', x, y]); if (!state.sticky) { state.x = x; state.y = y } return state.setRet },
         GetCursorPos: (pt) => { pt.x = state.x; pt.y = state.y; return state.getRet },
-        GetSystemMetrics: (i) => state.vs[i - 76]
+        GetSystemMetrics: (i) => state.vs[i - 76],
+        GetForegroundWindow: () => state.fg,
+        GetWindowThreadProcessId: (h, pid) => { pid[0] = state.fgPid; return 1 },
+        OpenProcess: () => (state.openFail ? null : { other: true }),
+        CloseHandle: () => { log.push(['close']); return 1 },
+        GetCurrentProcess: () => ({ self: true }),
+        OpenProcessToken: (proc, acc, tok) => { if (!proc.self && state.tokDenied) return 0; tok[0] = { self: !!proc.self }; return 1 },
+        GetTokenInformation: (tok, cls, info) => { info[0] = (tok.self ? state.selfElev : state.fgElev) ? 1 : 0; return state.tiRet }
       }[name]
     } } }
   }
@@ -166,4 +173,42 @@ test('cerrar: después nada se inyecta y se puede repetir; y se puede volver a i
     await assert.rejects(() => a.init(), (e) => /user32|dll|load/i.test(e.message) || e instanceof Error) // en Linux no hay user32: falla limpio
     await assert.rejects(() => b.init(), (e) => e instanceof Error)
   }
+})
+
+// ───────────── Ventana de administrador / pantalla de UAC ─────────────
+test('blocked(): una ventana normal deja pasar; una de administrador, no (y se cierran los manejadores)', async () => {
+  const f = fake(); const inj = mk(f); await inj.init()
+  assert.equal(inj.blocked(), null, 'ventana normal')
+  f.state.fgElev = true
+  assert.equal(inj.blocked(), 'elevated')
+  assert.ok(f.log.filter((l) => l[0] === 'close').length >= 2, 'cierra el manejador del proceso y el de su token')
+  f.state.fgElev = false; f.state.tokDenied = true // ni siquiera deja mirar su token: es de otro nivel
+  assert.equal(inj.blocked(), 'elevated')
+  f.state.tokDenied = false; f.state.openFail = true // ni abrir el proceso
+  assert.equal(inj.blocked(), 'elevated')
+  f.state.openFail = false
+  assert.equal(inj.blocked(), null)
+})
+
+test('blocked(): si este programa ya va como administrador, solo cuenta el escritorio seguro', async () => {
+  const f = fake({ selfElev: true, fgElev: true }); const inj = mk(f); await inj.init()
+  assert.equal(inj.blocked(), null)
+  f.state.fg = null
+  assert.equal(inj.blocked(), null, 'un instante sin ventana no es nada')
+  assert.equal(inj.blocked(), 'secure', 'pero si sigue sin haberla, es la pantalla de permisos o el bloqueo')
+  f.state.fg = { w: 2 }
+  assert.equal(inj.blocked(), null)
+  f.state.fg = null
+  assert.equal(inj.blocked(), null, 'el contador de «sin ventana» se reinicia al volver una')
+})
+
+test('blocked(): nunca lanza (una función del sistema que falla = no se sabe) y tras cerrar siempre es null', async () => {
+  const f = fake(); const inj = mk(f); await inj.init()
+  f.koffi.load = () => { throw new Error('sin advapi32') }
+  const g = fake(); const inj2 = mk(g); await inj2.init()
+  g.state.tiRet = 0 // GetTokenInformation falla: no se sabe, no se avisa
+  g.state.fgElev = true
+  assert.equal(inj2.blocked(), null)
+  inj2.close()
+  assert.equal(inj2.blocked(), null)
 })
