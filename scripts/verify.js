@@ -20,6 +20,7 @@ const steps = [
 ]
 if (!quick) {
   if (linux) {
+    steps.push({ name: 'Control remoto: inyección real en X11', cmd: ['node', '--test', 'test/rc.x11.js'], gui: true })
     steps.push({ name: 'Interfaz completa, 3 instancias', cmd: ['npm', 'run', 'test:e2e'], gui: true })
     steps.push({ name: 'Contenido, audio y voz con relé y túnel', cmd: ['npm', 'run', 'test:e2e2'], gui: true })
   } else {
@@ -30,6 +31,9 @@ if (!quick) {
     steps.push({ name: 'Cifrado en reposo (llavero del sistema)', cmd: ['node', 'test/e2e2.js', 'cifrado'], gui: true })
     steps.push({ name: 'Envío directo de archivos grandes', cmd: ['node', 'test/e2e2.js', 'envio'], gui: true })
     steps.push({ name: 'Copia de seguridad de la cuenta', cmd: ['node', 'test/e2e2.js', 'copia'], gui: true })
+    steps.push({ name: 'Calidad adaptativa de voz y pantalla', cmd: ['node', 'test/e2e2.js', 'calidad'], gui: true })
+    steps.push({ name: 'Control remoto de pantalla (inyector grabador)', cmd: ['node', 'test/e2e2.js', 'control'], gui: true })
+    steps.push({ name: 'Control remoto: inyector real de Windows', cmd: ['node', '--test', 'test/rc.win.real.js'], gui: true })
     steps.push({ name: 'Exportar el historial', cmd: ['node', 'test/e2e2.js', 'exportar'], gui: true })
     steps.push({ name: 'Inactividad en llamada', cmd: ['node', 'test/e2e2.js', 'afk'], gui: true })
     steps.push({ name: 'Utilidades de la llamada', cmd: ['node', 'test/e2e2.js', 'utilidades'], gui: true })

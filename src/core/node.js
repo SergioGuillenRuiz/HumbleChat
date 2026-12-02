@@ -561,6 +561,18 @@ class ChatNode extends EventEmitter {
     return p ? true : this.relay.sendSignal(to, data) // sin conexión directa: por el amigo que nos une
   }
 
+  /**
+   * Mensaje del control remoto de pantalla. SOLO por una conexión directa con un miembro (nunca por el relé de un tercero: quien
+   * recibe se fía de la clave de la conexión, y por un intermediario no habría tal garantía).
+   */
+  rcSend(to, d) {
+    if (this._pending()) return false
+    const p = this.peers.get(to)
+    if (!p || p.closed || !p.ready || p.limited) return false
+    p.send({ t: 'rc', d })
+    return true
+  }
+
   /** Envía un datagrama del túnel UDP a un amigo con conexión directa. */
   sendDatagram(to, data) {
     return !!this.peers.get(to)?.sendDatagram(data)
@@ -792,6 +804,9 @@ class ChatNode extends EventEmitter {
         return this._emitMembers()
       case 'sig':
         if (JSON.stringify(m.data ?? null).length < 64 * 1024) this.emit('signal', peer.id, m.data)
+        return
+      case 'rc': // control remoto de pantalla (src/core/rcproto.js): solo por la conexión directa y con la identidad de la conexión
+        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= 2048) this.emit('rc', peer.id, m.d)
         return
       case 'typ':
         if (typeof m.ch === 'string' && CHAN_ID.test(m.ch)) this.emit('typing', peer.id, m.ch)

@@ -177,8 +177,8 @@ const ok = (msg) => { passed++; console.log('  ✔', msg) }
       kbps = m ? Number(m[1]) : 0
       return kbps > 0
     }, 20000, 'diagnóstico con bitrate de audio')
-    if (kbps < 45 || kbps > 90) throw new Error('bitrate de audio fuera de lo esperado (64 kbps): ' + kbps)
-    ok(`diagnóstico: Opus a ${kbps} kbps (objetivo 64)`)
+    if (kbps < 45 || kbps > 140) throw new Error('bitrate de audio fuera de lo esperado (adaptativo: empieza en 64 y sube hasta 128 si el enlace es excelente): ' + kbps)
+    ok(`diagnóstico: Opus a ${kbps} kbps (adaptativo, empieza en 64)`)
     const rep = await a.page.locator('pre.diag').textContent()
     if (/\d+\.\d+\.\d+\.\d+/.test(rep.replace(/HumbleChat \d+\.\d+\.\d+/, '').replace(/Electron \d+\.\d+\.\d+/, ''))) throw new Error('el informe no debe contener IPs')
     ok('el informe de diagnóstico no contiene IPs')
@@ -197,7 +197,8 @@ const ok = (msg) => { passed++; console.log('  ✔', msg) }
 
     console.log('Pantalla compartida')
     await openShare(a)
-    await a.page.locator('.seg-item', { hasText: 'Nitidez' }).click() // elegir calidad en el diálogo
+    if ((await a.page.locator('.seg-item').count()) !== 3) throw new Error('el diálogo debe ofrecer tres modos')
+    await a.page.locator('.seg-item', { hasText: 'Cine' }).click() // elegir el modo en el diálogo
     await a.page.locator('.src-card').first().click()
     await waitFor(async () => (await count(a, '.tile-live')) > 0, 15000, 'A en directo')
     await waitFor(async () => (await count(b, '.tile-watch')) > 0, 10000, 'B ve el botón de ver')
@@ -212,7 +213,7 @@ const ok = (msg) => { passed++; console.log('  ✔', msg) }
 
     // Volver a compartir en la misma llamada (antes degradaba a ~1 fps por reutilizar el transceptor).
     await openShare(a)
-    if ((await a.page.locator('.seg-item.active').textContent()).indexOf('Nitidez') < 0) throw new Error('la calidad elegida no se recuerda')
+    if ((await a.page.locator('.seg-item.active').textContent()).indexOf('Cine') < 0) throw new Error('el modo elegido no se recuerda')
     await a.page.locator('.src-card').first().click()
     await waitFor(async () => (await count(b, '.tile-watch')) > 0, 20000, 'B ve de nuevo el botón')
     await b.page.locator('.tile-watch').click()

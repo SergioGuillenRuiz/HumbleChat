@@ -12,6 +12,7 @@ import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
 import { mountXfer, onXfer } from './ui/xfer.js'
 import { mountVoiceView, render as renderVoiceView } from './ui/voiceview.js'
 import { voice, musicBus } from './voice.js'
+import { onRc } from './ui/control.js'
 import { toast, setVoiceApi, openSettings } from './ui/overlays.js'
 import { renderGate } from './ui/updategate.js'
 import { play } from './sounds.js'
@@ -216,6 +217,7 @@ function onMessage(msg) {
       return bus.emit('unread')
     }
     case 'signal': return voice.onSignal(msg.from, msg.data)
+    case 'rc': return onRc(msg) // control remoto de pantalla: estado como anfitrión o como controlador
     case 'music': return musicBus.onPlayer?.(msg.evt) // el reproductor de «Escuchar juntos» cuenta su estado
     case 'toggleMute': return state.voice && voice.toggleMute()
     case 'ptt': return voice.setPtt(msg.down)

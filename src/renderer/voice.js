@@ -5,6 +5,7 @@ import { play, setSoundOutput } from './sounds.js'
 import { toast, openShareDialog } from './ui/overlays.js'
 import { store } from './util.js'
 import { codecOrder, hasHardwareH264 } from './codecs.js'
+import { ADAPT, MODES, modeOf, VOICE, audioInit, audioStep, audioKbps, audioLabel, screenAudioLadder, jitterInit, jitterStep, ladder as buildLadder, startRung, videoInit, videoStep, remapRung } from './qualitylogic.js'
 
 const links = new Map() // id remoto -> Link
 // Relé de voz por un tercero cuando la conexión directa entre dos amigos falla (NAT estricto):
@@ -22,14 +23,12 @@ let meterTimer = null
 let mutedBeforeDeafen = false
 
 // ───────────── Calidad ─────────────
-const AUDIO_BITRATE = 64_000 // Opus de voz a 64 kbps (el de Chromium por defecto es 32)
-
-/** Calidades de pantalla compartida (como el diálogo de Discord): nitidez para texto, fluidez para juegos. */
-export const PRESETS = {
-  fluid: { id: 'fluid', label: 'Fluidez', detail: '1080p · 60 fps', width: 1920, height: 1080, fps: 60, bitrate: 6_000_000, hint: 'motion', codecs: ['video/VP8'] },
-  sharp: { id: 'sharp', label: 'Nitidez', detail: '1080p · 30 fps', width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, hint: 'detail', codecs: ['video/VP9', 'video/VP8'] }
-}
-let screenPreset = PRESETS.fluid
+// La calidad es ADAPTATIVA y por enlace (qualitylogic.js): la voz va de 16 a 128 kbps y la pantalla sube y baja de peldaño según la
+// conexión de cada persona y la CPU de quien comparte, para que nadie sufra cortes ni tirones. Los tres modos de pantalla son
+// Fluida (juegos), Óptima (la mejor imagen que aguante el equipo) y Cine (máxima calidad y audio estéreo).
+export const PRESETS = MODES
+let screenPreset = MODES.optimal
+const ADAPT_MS = () => dbg().adaptMs || 2000
 let hwH264 = false
 hasHardwareH264().then((v) => { hwH264 = v })
 const TUNNEL_AFTER_MS = 4000 // sin conexión directa de WebRTC pasado este tiempo, se ofrece el túnel por la red P2P
@@ -45,6 +44,7 @@ export async function diagnostics() {
 }
 
 let qualityTimer = null
+let adaptTimer = null
 async function updateQuality() {
   if (!state.voice) return
   const rtts = (await Promise.all([...links.values()].map((l) => l.rtt()))).filter((x) => x !== null)
@@ -180,6 +180,9 @@ async function join(ch) {
   play('self')
   clearInterval(qualityTimer)
   qualityTimer = setInterval(updateQuality, 3000)
+  if (dbg().adaptFast) Object.assign(ADAPT, { downCooldownMs: 300, upAfterMs: 900, upCooldownMs: 900, afterDownMs: 1500 }) // solo pruebas: esperas cortas
+  clearInterval(adaptTimer)
+  adaptTimer = setInterval(() => { for (const l of links.values()) l.adapt().catch(() => {}) }, ADAPT_MS()) // calidad adaptativa, enlace por enlace
   bus.emit('voice')
   sync()
   return true
@@ -196,6 +199,7 @@ async function leave(sound = true) {
   clearInterval(gateTimer)
   pttDown = false
   clearInterval(qualityTimer)
+  clearInterval(adaptTimer)
   for (const k of [...meters.keys()]) dropMeter(k)
   clearInterval(meterTimer)
   meterTimer = null
@@ -325,13 +329,36 @@ function preferCodecs(transceiver, order) {
 }
 
 /**
+ * Audio estéreo para el sonido que SOLO enviamos (el de la pantalla compartida: música, películas, juegos). Es el audio que la otra parte
+ * solo recibe (`a=recvonly` en su descripción); la voz va en los dos sentidos y sigue en mono. Opus lee `stereo=1` de la descripción remota.
+ */
+function stereoForScreenAudio(sdp) {
+  if (dbg().noStereo) return sdp
+  const lines = sdp.split('\r\n')
+  const starts = []
+  lines.forEach((l, i) => { if (l.startsWith('m=')) starts.push(i) })
+  starts.push(lines.length)
+  for (let s = 0; s < starts.length - 1; s++) {
+    const [a, b] = [starts[s], starts[s + 1]]
+    if (!lines[a].startsWith('m=audio')) continue
+    const sec = lines.slice(a, b)
+    if (!sec.includes('a=recvonly')) continue
+    const pt = sec.map((l) => /^a=rtpmap:(\d+) opus\/48000\/2/.exec(l)).find(Boolean)?.[1]
+    if (!pt) continue
+    for (let k = a; k < b; k++) if (lines[k].startsWith(`a=fmtp:${pt} `) && !/stereo=1/.test(lines[k])) lines[k] += ';stereo=1;sprop-stereo=1'
+  }
+  return lines.join('\r\n')
+}
+
+/**
  * Sube el bitrate de ARRANQUE del vídeo que enviamos (x-google-start-bitrate). Sin esto, el estimador de
  * ancho de banda empieza en ~300 kbps, el codificador baja la resolución y tarda en recuperarla
  * (los primeros segundos salen borrosos). Se aplica a la descripción REMOTA: el emisor lee ahí sus parámetros.
  */
 function tuneRemoteSdp(sdp) {
   if (dbg().noSdp) return sdp
-  const start = Math.round((dbg().bitrate || screenPreset.bitrate) / 1000 * 0.6)
+  sdp = stereoForScreenAudio(sdp)
+  const start = Math.round((dbg().bitrate || Math.min(screenPreset.maxBps, 6_000_000)) / 1000 * 0.6)
   const min = Math.round(start / 4)
   const ext = `x-google-start-bitrate=${start};x-google-min-bitrate=${min}`
   const out = []
@@ -354,6 +381,37 @@ function tuneRemoteSdp(sdp) {
   return out.join('\r\n')
 }
 
+/**
+ * Cómo va el enlace de un emisor (lo que dice el otro extremo en sus informes RTCP): pérdidas (0..1), retardo y variación en ms, ancho de
+ * banda disponible y, en vídeo, por qué limita el codificador y cuánto tarda por imagen. `fake` (solo pruebas) lo sustituye.
+ */
+async function senderMetrics(sender, fake = null) {
+  if (fake) return { ...fake }
+  const st = await sender.getStats()
+  const byId = new Map()
+  st.forEach((r) => byId.set(r.id, r))
+  let out = null
+  let ri = null
+  let pair = null
+  st.forEach((r) => {
+    if (r.type === 'outbound-rtp') out = r
+    else if (r.type === 'remote-inbound-rtp') ri = r
+    else if (r.type === 'transport' && r.selectedCandidatePairId) pair = byId.get(r.selectedCandidatePairId)
+  })
+  if (!pair) st.forEach((r) => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r })
+  const rtt = ri?.roundTripTime ?? pair?.currentRoundTripTime
+  return {
+    loss: ri?.fractionLost ?? null,
+    rtt: rtt != null ? rtt * 1000 : null,
+    jitter: ri?.jitter != null ? ri.jitter * 1000 : null,
+    avail: pair?.availableOutgoingBitrate ?? null,
+    limit: out?.qualityLimitationReason ?? null,
+    fpsOut: out?.framesPerSecond ?? null,
+    frames: out?.framesEncoded ?? null,
+    encTime: out?.totalEncodeTime ?? null
+  }
+}
+
 // ───────────── Un enlace WebRTC por amigo ─────────────
 class Link {
   constructor(id, tunnelNow = false) {
@@ -371,6 +429,18 @@ class Link {
     this.camSender = null
     this.screenAudioSender = null
     this.screenAudio = null // reproductor del audio del sistema de quien comparte pantalla
+    // Calidad adaptativa de ESTE enlace (qualitylogic.js): lo que mando a esta persona depende de cómo vaya SU conexión
+    this.aq = audioInit(VOICE, Date.now()) // voz
+    this.saq = null // audio de la pantalla (estéreo)
+    this.rungs = null // escalera de la pantalla según la captura
+    this.vq = null // peldaño actual de la pantalla
+    this.src = null // tamaño de la captura con el que se hizo la escalera
+    this.jb = jitterInit() // amortiguador de la voz que recibo
+    this.jbs = jitterInit() // y de la pantalla que veo
+    this.remoteMode = null // modo de pantalla de quien comparte (para el amortiguador de quien ve)
+    this.prevEnc = null
+    this.prevRx = new WeakMap()
+    this.qinfo = null
     this.remoteCam = null // id del flujo de cámara y de pantalla del otro (para distinguir los vídeos)
     this.remoteScr = null
     this.unknown = []
@@ -480,6 +550,9 @@ class Link {
     } else if (m.k === 's') { // qué flujo es cámara y cuál pantalla
       this.remoteCam = typeof m.cam === 'string' ? m.cam : null
       this.remoteScr = typeof m.scr === 'string' ? m.scr : null
+      this.remoteMode = typeof m.mode === 'string' && MODES[m.mode] ? m.mode : null // el modo de quien comparte decide el amortiguador de quien ve
+      const canRc = m.rc === true && !!this.remoteScr // quien comparte una pantalla entera que se puede manejar (control remoto: ui/control.js)
+      if (state.rcAvail.get(this.id) !== canRc) { state.rcAvail.set(this.id, canRc); bus.emit('streams') }
       if (!this.remoteCam && state.cams.delete(this.id)) bus.emit('streams')
       if (!this.remoteScr && this.id !== state.watching && state.streams.delete(this.id)) bus.emit('streams')
       const pending = this.unknown
@@ -553,7 +626,7 @@ class Link {
     bus.emit('streams')
   }
 
-  sendRoles() { this.send({ k: 's', cam: camStream?.id ?? null, scr: screen?.id ?? null }) }
+  sendRoles() { this.send({ k: 's', cam: camStream?.id ?? null, scr: screen?.id ?? null, mode: screen ? screenPreset.id : null, rc: !!(screen && shareRc) }) }
 
   syncCamera() {
     if (camStream && !this.camSender) {
@@ -572,27 +645,126 @@ class Link {
   /** Calidad de los emisores. Se reintenta tras negociar porque antes puede no haber "encodings". */
   tune() {
     if (this.closed) return
-    // En malla se codifica una vez POR espectador/amigo: con muchos se baja la resolución para cuidar CPU y subida.
-    const viewers = [...links.values()].filter((l) => l.screenSender).length
-    const screenScale = viewers >= 3 ? 1.5 : 1
+    // En malla se codifica una vez POR amigo. La voz y la pantalla de ESTE enlace usan su propio nivel de calidad (adapt()).
     const camScale = links.size >= 4 ? 1.5 : 1
     for (const sender of this.pc.getSenders()) {
       if (!sender.track) continue
       const audio = sender.track.kind === 'audio'
       const cam = sender === this.camSender
-      const scale = audio ? 1 : cam ? camScale : screenScale
-      const fps = cam ? 30 : dbg().fps || screenPreset.fps
-      const maxBitrate = audio ? dbg().audioBitrate || AUDIO_BITRATE : cam ? Math.round(1_200_000 / scale) : Math.round((dbg().bitrate || screenPreset.bitrate) / (scale > 1 ? 1.6 : 1))
+      const rung = !audio && !cam ? this.rungs?.[Math.min(this.vq?.i ?? 0, (this.rungs?.length || 1) - 1)] : null
+      const scale = audio ? 1 : cam ? camScale : dbg().scale || rung?.scale || 1
+      const fps = cam ? 30 : dbg().fps || rung?.fps || Math.min(30, screenPreset.cap.fps)
+      let maxBitrate
+      if (audio) maxBitrate = dbg().audioBitrate || (sender === this.screenAudioSender && this.saq ? audioKbps(this.saq) : audioKbps(this.aq)) * 1000
+      else if (cam) maxBitrate = Math.round(1_200_000 / scale)
+      else maxBitrate = Math.round(dbg().bitrate || rung?.bps || Math.min(screenPreset.maxBps, 4_000_000))
       try {
         const p = sender.getParameters()
         if (!p.encodings?.length) continue
         const e = p.encodings[0]
         if (e.maxBitrate === maxBitrate && (audio || (e.maxFramerate === fps && (e.scaleResolutionDownBy || 1) === scale))) continue
         e.maxBitrate = maxBitrate
-        e.priority = e.networkPriority = audio ? 'high' : 'medium'
+        e.priority = e.networkPriority = audio ? 'high' : cam ? 'low' : 'medium' // si falta ancho de banda, antes se resiente el vídeo que la voz
         if (!audio) { e.maxFramerate = fps; e.scaleResolutionDownBy = scale }
         sender.setParameters(p).catch(() => {})
       } catch {}
+    }
+  }
+
+  /** Prepara la calidad de la pantalla para este espectador: escalera según la captura, peldaño de salida y audio estéreo. */
+  initScreenQuality() {
+    const t = screen?.getVideoTracks()[0]
+    if (!t) return
+    const s = t.getSettings()
+    this.src = { w: s.width || 1920, h: s.height || 1080, fps: s.frameRate || screenPreset.cap.fps }
+    this.rungs = buildLadder(screenPreset, this.src)
+    const viewers = [...links.values()].filter((l) => l.screenSender).length
+    this.vq = videoInit(startRung(screenPreset, this.rungs, viewers), Date.now())
+    this.saq = audioInit(screenAudioLadder(screenPreset), Date.now())
+    this.jbs = jitterInit()
+    this.prevEnc = null
+  }
+
+  dropScreenQuality() { this.rungs = this.vq = this.saq = this.src = this.prevEnc = null }
+
+  /**
+   * Un paso de adaptación de ESTE enlace (cada ~2 s): mide cómo va (pérdidas, retardo, variación, CPU) y sube o baja la calidad de la voz y de
+   * la pantalla que le mando, y el amortiguador de lo que recibo. Una persona con mala conexión recibe menos calidad; el resto, la suya.
+   */
+  async adapt() {
+    if (this.closed || this.pc.connectionState !== 'connected') return
+    const now = Date.now()
+    const fake = dbg().fakeSample // solo pruebas: simula cómo va el enlace {loss, rtt, jitter, avail, limit, encMs, fps}
+    const senders = this.pc.getSenders()
+    const micSender = mic ? senders.find((s) => s.track && mic.getAudioTracks().includes(s.track)) : null
+    let voiceM = null
+    if (micSender) {
+      voiceM = await senderMetrics(micSender, fake)
+      this.aq = audioStep(this.aq, voiceM, now)
+    }
+    if (this.screenAudioSender && this.saq) this.saq = audioStep(this.saq, await senderMetrics(this.screenAudioSender, fake), now)
+    if (this.screenSender && this.vq && screen) {
+      const m = await senderMetrics(this.screenSender, fake)
+      const t = screen.getVideoTracks()[0]
+      const cs = t?.getSettings?.() || {}
+      if (this.src && cs.height && (Math.abs(cs.height - this.src.h) > 8 || Math.abs((cs.width || 0) - this.src.w) > 8)) { // la ventana cambió de tamaño
+        const old = this.rungs[Math.min(this.vq.i, this.rungs.length - 1)]
+        this.src = { w: cs.width, h: cs.height, fps: cs.frameRate || this.src.fps }
+        this.rungs = buildLadder(screenPreset, this.src)
+        this.vq = { ...this.vq, i: remapRung(old, this.rungs) }
+      }
+      // Tiempo de CPU por imagen codificada (entre dos muestras): si se acerca al tiempo entre imágenes, habrá tirones
+      let encMs = m.encMs ?? null
+      if (encMs == null && m.frames != null && m.encTime != null) {
+        const p = this.prevEnc
+        if (p && m.frames > p.frames) encMs = ((m.encTime - p.time) / (m.frames - p.frames)) * 1000
+        this.prevEnc = { frames: m.frames, time: m.encTime }
+      }
+      this.vq = videoStep(this.vq, this.rungs, { limit: m.limit, fps: m.fpsOut ?? m.fps, loss: m.loss ?? 0, rtt: m.rtt ?? 0, encMs, avail: m.avail ?? null }, now, screenPreset.retry)
+    }
+    await this.adaptReceivers(now, voiceM, fake)
+    this.qinfo = {
+      audioKbps: audioKbps(this.aq),
+      screenAudioKbps: this.saq ? audioKbps(this.saq) : null,
+      rung: this.rungs && this.vq ? this.rungs[Math.min(this.vq.i, this.rungs.length - 1)] : null,
+      jb: this.jb.target, jbs: this.jbs.target
+    }
+    this.tune()
+  }
+
+  /** Amortiguador de lo que recibo de este amigo (voz y pantalla): crece si el enlace tiembla y vuelve a bajar con calma. */
+  async adaptReceivers(now, _voiceM, fake) {
+    const mode = this.remoteMode ? MODES[this.remoteMode] : null
+    const scrVideo = state.streams.get(this.id)
+    for (const r of this.pc.getReceivers()) {
+      const t = r.track
+      if (!t || !('jitterBufferTarget' in r)) continue
+      const isScr = (scrVideo && scrVideo.getTracks().includes(t)) || !!this.screenAudio?.srcObject?.getTracks?.().includes(t)
+      if (t.kind === 'video' && !isScr) continue // la cámara se deja al navegador
+      const prev = isScr ? this.jbs : this.jb
+      let jit = fake?.jitter ?? null
+      let loss = fake?.loss ?? null
+      if (!fake) {
+        try {
+          const st = await r.getStats()
+          st.forEach((x) => {
+            if (x.type !== 'inbound-rtp') return
+            if (x.jitter != null) jit = x.jitter * 1000
+            const p = this.prevRx.get(r)
+            const got = x.packetsReceived ?? 0
+            const lost = x.packetsLost ?? 0
+            if (p && got + lost > p.got + p.lost) loss = Math.max(0, (lost - p.lost) / (got + lost - p.got - p.lost))
+            this.prevRx.set(r, { got, lost })
+          })
+        } catch { continue }
+      }
+      const next = jitterStep(prev, { jitter: jit ?? 0, loss: loss ?? 0 }, now, isScr ? mode?.jitterMs || 0 : 0)
+      if (isScr) this.jbs = next
+      else this.jb = next
+      if (next.target !== prev.target || r._jbSet === undefined) {
+        r._jbSet = next.target
+        try { r.jitterBufferTarget = next.target > 0 ? next.target : null } catch {}
+      }
     }
   }
 
@@ -604,6 +776,7 @@ class Link {
       this.screenSender = this.pc.addTrack(track, screen)
       const at = screen.getAudioTracks()[0]
       if (at) this.screenAudioSender = this.pc.addTrack(at, screen) // audio del sistema (opcional)
+      this.initScreenQuality()
       const tr = this.pc.getTransceivers().find((t) => t.sender === this.screenSender)
       if (tr) preferCodecs(tr, dbg().codec ? [dbg().codec] : codecOrder(screenPreset.codecs, hwH264))
       for (const l of links.values()) l.tune() // el número de espectadores cambia la calidad de todos
@@ -618,6 +791,7 @@ class Link {
       }
       this.screenSender = null
       this.screenAudioSender = null
+      this.dropScreenQuality()
       queueMicrotask(() => { for (const l of links.values()) l.tune() })
     }
   }
@@ -683,6 +857,7 @@ class Link {
       if (!best[key] || (row.kbps ?? -1) >= (best[key].kbps ?? -1)) best[key] = row
     })
     Object.assign(out, best)
+    out.q = this.qinfo ? { ...this.qinfo, audioLabel: audioLabel(this.qinfo.audioKbps), mode: this.screenSender ? screenPreset.label : null, rung: this.qinfo.rung?.label || null } : null
     this.prev = cur
     return out
   }
@@ -829,19 +1004,29 @@ function rebuild(id, notify) {
 }
 
 // ───────────── Pantalla compartida ─────────────
+let shareRc = false // ¿lo que comparto se puede ceder para que otro lo maneje? (la respuesta la da el proceso principal)
+
 async function startShare() {
   if (!state.voice || screen) return
   try {
     const choice = await openShareDialog({ needSource: state.pickerNeeded })
     if (!choice) return
-    screenPreset = PRESETS[choice.preset] || PRESETS.fluid
+    screenPreset = modeOf(choice.preset)
     if (choice.id) await window.humble.chooseScreen(choice.id, choice.audio)
     const p = screenPreset
     screen = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: p.width }, height: { ideal: p.height }, frameRate: { ideal: p.fps, max: p.fps } },
+      video: { width: { ideal: p.cap.w }, height: { ideal: p.cap.h }, frameRate: { ideal: p.cap.fps, max: p.cap.fps } },
       audio: choice.audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: true } : false
     })
     if (choice.audio && !screen.getAudioTracks().length) toast('No se pudo capturar el audio del sistema; se comparte solo la imagen.', 'warn')
+    shareRc = false
+    try { // ¿se puede ceder el control de esta pantalla? (solo enteras; en Wayland lo decide el tamaño de lo compartido)
+      const st = screen.getVideoTracks()[0]?.getSettings?.() || {}
+      // En Wayland (portal) getSettings() NO dice lo que mide lo compartido: con «crop-and-scale» devuelve lo PEDIDO (2560x1440 sobre un monitor de
+      // 1920x1080; medido en un GNOME real, y por eso no salía «Pedir control»). Solo el fotograma real lo dice.
+      const real = choice.id ? null : await frameSize(screen)
+      shareRc = !!(await window.humble.rcShare(true, choice.id || null, { w: real?.w || st.width, h: real?.h || st.height, cw: p.cap.w, ch: p.cap.h }))?.rc
+    } catch {}
   } catch (e) {
     screen = null
     console.warn('compartir pantalla:', e?.name, e?.message)
@@ -859,10 +1044,26 @@ async function startShare() {
   bus.emit('streams')
 }
 
+/** Tamaño real de los fotogramas de una captura (null si no llega ninguno en 3 s). */
+function frameSize(stream) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video')
+    v.muted = true
+    let t = 0
+    const end = () => { clearTimeout(t); const r = v.videoWidth ? { w: v.videoWidth, h: v.videoHeight } : null; v.srcObject = null; resolve(r) }
+    t = setTimeout(end, 3000)
+    v.onloadedmetadata = end
+    v.srcObject = stream
+    v.play().catch(() => {})
+  })
+}
+
 function stopShare(update = true) {
   if (!screen) return
   screen.getTracks().forEach((t) => t.stop())
   screen = null
+  shareRc = false
+  window.humble.rcShare(false).catch(() => {}) // deja de compartir: si alguien la estaba manejando, se corta
   state.streams.delete(state.me.id)
   if (state.watching === state.me.id) state.watching = null
   for (const l of links.values()) { l.syncScreen(); l.sendRoles() }

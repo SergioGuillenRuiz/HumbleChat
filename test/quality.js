@@ -95,7 +95,7 @@ async function video() {
   for (const p of [a, b]) await p.page.locator('.vch .ch', { hasText: 'General' }).click()
   await waitFor(async () => (await a.page.locator('.vuser').count()) === 2, 10000, 'sala')
   const only = process.env.CODECS ? process.env.CODECS.split(',') : ['video/VP8', 'video/VP9', 'video/H264', 'video/AV1']
-  const presets = process.env.PRESETS ? process.env.PRESETS.split(',') : ['fluid', 'sharp']
+  const presets = process.env.PRESETS ? process.env.PRESETS.split(',') : ['fluid', 'optimal', 'cinema']
   for (const preset of presets) for (const codec of only) {
     await a.page.evaluate((cfg) => { localStorage.setItem('hc.dbg', JSON.stringify({ codec: cfg.codec, ...cfg.dbg })); localStorage.setItem('hc.preset', JSON.stringify(cfg.preset)) }, { codec, preset, dbg: JSON.parse(process.env.DBG || '{}') })
     await startShare(a)
