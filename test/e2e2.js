@@ -2027,10 +2027,16 @@ async function recuperacion() {
     // (puede prepararse primero con los dos amigos que se asientan antes y ampliarse a tres: hasta que el reparto nuevo está completo, se conserva el anterior)
     await waitFor(async () => { const r = rec(ana); return r.owner && r.owner.n === 3 && r.owner.custodians.every((c) => c.st === 'ok') && !r.old }, 90000, 'reparto estable entre los 3 amigos')
     const auto0 = rec(ana).owner
+    const avisosAmigos = []
     for (const p of [beto, carla, dani]) {
-      await waitFor(async () => { const c = rec(p).custody.filter((x) => x.owner === idAna); return c.length === 1 && c[0].set === auto0.set }, 30000, p.name + ' solo guarda el reparto vigente')
+      await waitFor(async () => { avisosAmigos.push(...(await toasts(p))); const c = rec(p).custody.filter((x) => x.owner === idAna); return c.length === 1 && c[0].set === auto0.set }, 30000, p.name + ' solo guarda el reparto vigente')
       if ((await count(p, '[data-rec-offer]')) !== 0) throw new Error(p.name + ' no debería haber tenido que contestar nada')
     }
+    // «A ciegas»: quien guarda una parte no se entera (ni aviso, ni número a la vista) hasta que le toca ayudar
+    if (avisosAmigos.some((t) => /guardas|parte de la recuperación/i.test(t))) throw new Error('a los amigos no se les debe avisar de que guardan una parte: ' + JSON.stringify(avisosAmigos))
+    await ajustesCuenta(beto)
+    if (await beto.page.locator('[data-rec-mine]').isVisible()) throw new Error('Beto no debe ver a la vista cuántas partes guarda (solo dentro de «Avanzado»)')
+    await beto.page.keyboard.press('Escape')
     if (auto0.manual || auto0.t !== 2) throw new Error('el reparto automático debe ser de 3 amigos y bastan 2: ' + JSON.stringify({ n: auto0.n, t: auto0.t, manual: auto0.manual }))
     ok('sin pulsar nada: la cuenta de Ana se reparte sola entre sus 3 amigos conectados, que guardan su parte sin preguntar (bastan 2)')
     await ajustesCuenta(ana)

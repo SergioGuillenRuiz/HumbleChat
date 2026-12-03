@@ -82,9 +82,8 @@ function createRecoveryMain(d) {
 
   mgr.on('offer', (o) => d.send('recovery', { kind: 'offer', ...o }))
   mgr.on('helped', (o) => d.send('recovery', { kind: 'helped', ...o }))
-  mgr.on('removed', (o) => d.send('recovery', { kind: 'removed', ...o }))
   mgr.on('ready', (o) => d.send('recovery', { kind: 'ready', replaced: !!o?.replaced }))
-  mgr.on('kept', (o) => d.send('recovery', { kind: 'kept', ownerName: o.ownerName }))
+  // `kept` y `removed` NO llegan a la interfaz: quien guarda una parte no se entera hasta que le toca ayudar («a ciegas»: así no puede organizarse con otros ni sufrir presión)
   mgr.on('change', () => d.send('recovery', { kind: 'change' }))
 
   function start() {
@@ -202,8 +201,8 @@ function createRecoveryMain(d) {
     handle('recovery:decline', (_e, owner, s) => (hex(owner) && set(s) ? mgr.decline(owner, s) : false))
     handle('recovery:forget', (_e, owner, s) => (hex(owner) && set(s) ? mgr.forget(owner, s) : false))
     handle('recovery:help', async (_e, owner, s, code) => {
-      if (!hex(owner) || !set(s) || typeof code !== 'string') throw new Error('Datos no válidos.')
-      return mgr.help({ owner, set: s, code: code.slice(0, 200), myName: d.getActive()?.name || 'Alguien' })
+      if (!hex(owner) || (s != null && !set(s)) || typeof code !== 'string') throw new Error('Datos no válidos.')
+      return mgr.help({ owner, set: s ?? undefined, code: code.slice(0, 200), myName: d.getActive()?.name || 'Alguien' }) // sin `s`, la parte más nueva de esa persona
     })
     // el equipo nuevo (pantalla de bienvenida)
     handle('recovery:begin', () => begin())

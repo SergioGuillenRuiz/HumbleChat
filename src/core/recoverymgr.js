@@ -409,13 +409,16 @@ class Recovery extends EventEmitter {
    * Entregar tu parte a alguien que recupera su cuenta desde un equipo nuevo — LA operación delicada. Pasos, todos obligatorios:
    * (1) el código de recuperación debe ser válido; (2) una confirmación del sistema (que exige haber comprobado por otro medio que es esa
    * persona); (3) se avisa a la sala; (4) se conecta DIRECTAMENTE con el equipo nuevo (solo él puede contestar) y se la entrega.
-   * @param {{owner:string, set:string, code:string, myName:string}} o
+   * @param {{owner:string, set?:string, code:string, myName:string}} o
    */
   async help({ owner, set, code, myName = 'Alguien' }) {
     if (typeof this.confirmHelp !== 'function') throw new R.RecoveryError('config', 'No hay forma de pedirte confirmación: no se entrega nada.') // falla cerrado
     if (this.helping) throw new R.RecoveryError('config', 'Ya hay una ayuda en marcha: espera a que termine.')
-    const it = this.data.custody.find((x) => x.owner === owner && x.set === set)
-    if (!it) throw new R.RecoveryError('config', 'No guardas ninguna parte de esa cuenta.')
+    // «A ciegas»: quien ayuda dice A QUIÉN ayuda (no qué parte guarda: no se le enseña ninguna lista); sin `set`, la más nueva de esa persona
+    const mine = this.data.custody.filter((x) => x.owner === owner && (set === undefined || set === null || x.set === set))
+    const it = mine.sort((a, b) => (b.blobAt - a.blobAt) || (b.at - a.at))[0]
+    if (!it) throw new R.RecoveryError('config', 'No puedo ayudar con esto: no tienes nada de la cuenta de esa persona.')
+    set = it.set
     const pub = R.decodeCode(code) // lanza con un mensaje claro si hay un carácter mal copiado
     if (!this.helpBucket.take(1, mono())) throw new R.RecoveryError('config', 'Demasiados intentos seguidos: espera un rato.')
     const node = this.getNode(it.room)

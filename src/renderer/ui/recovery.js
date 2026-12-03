@@ -35,9 +35,7 @@ export function onRecovery(ev) {
     if (state.notify.sounds) play('message')
     if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: 'Recuperación de cuenta', body: `${ev.ownerName} te pide que guardes una parte de su recuperación`, ch: state.view.ch }).catch(() => {})
   } else if (ev.kind === 'ready') { if (!ev.replaced) toast('Tu cuenta ya se puede recuperar con ayuda de tus amigos (Ajustes → Mi cuenta).', 'ok', 9000) }
-  else if (ev.kind === 'kept') toast(`Guardas, cifrada, una parte de la recuperación de ${ev.ownerName}. Por sí sola no da acceso a nada.`, 'info', 6000)
   else if (ev.kind === 'helped') toast(ev.done ? `Has ayudado a ${ev.ownerName}: ya tiene lo necesario para recuperar su cuenta.` : `Has entregado tu parte a ${ev.ownerName}.`, 'ok', 9000)
-  else if (ev.kind === 'removed') toast(`${ev.ownerName || 'Alguien'} ha retirado la parte que guardabas.`, 'info', 7000)
   refreshSoon()
 }
 
@@ -93,14 +91,14 @@ export function recoveryBox() {
     const mine = S.custody.items.length
     const [kind, text] = statusLine()
     fill(el,
-      h('p.muted', 'Si pierdes este equipo y no tienes una copia de seguridad, tus amigos pueden ayudarte a recuperar tu cuenta. Pchat lo prepara solo: reparte una clave entre varios amigos que estén conectados y, si alguno falla o se va, la reparta de nuevo. Ninguno guarda nada útil por sí solo y no tienes que hacer nada.'),
+      h('p.muted', 'Si pierdes este equipo y no tienes una copia de seguridad, tus amigos pueden ayudarte a recuperar tu cuenta. Pchat lo prepara solo: reparte una clave entre varios amigos que estén conectados y, si alguno falla o se va, la reparta de nuevo. Ninguno guarda nada útil por sí solo, no se les avisa (así nadie sabe quién más la tiene) y tú no tienes que hacer nada.'),
       h('div.rec-status.' + kind, { dataset: { recStatus: kind } }, text),
       sw('recoveryAuto', 'Preparar mi recuperación automáticamente', 'Se reparte sola entre amigos conectados y se repara cuando alguno falla. Si la apagas, no se vuelve a preparar sola.', true),
       sw('recoveryKeep', 'Guardar sola la parte que me pidan mis amigos', 'Cifrada en tu equipo, y por sí sola no da acceso a nada. Si la apagas, te preguntaré cada vez.'),
-      mine ? h('p.muted', { dataset: { recMine: String(mine) } }, `Guardas la parte de ${mine} ${mine === 1 ? 'persona' : 'personas'}. Cuando una te pida ayuda desde un equipo nuevo, te lo preguntaré antes de entregarla.`) : null,
       h('details.ports-adv', { dataset: { recAdv: '1' } },
         h('summary', 'Avanzado: elegir a mis amigos a mano'),
         h('p.muted', 'Elige tú quiénes guardan una parte y cuántos hacen falta. Lo que eliges a mano no se cambia solo (si un amigo falla, tendrás que cambiarlo tú).'),
+        mine ? h('p.muted', { dataset: { recMine: String(mine) } }, `Tú guardas la parte de ${mine} ${mine === 1 ? 'persona' : 'personas'}. No se te avisa de cada una a propósito; se ven en «Ver y gestionar…».`) : null,
         h('div.row', h('button.btn.secondary', { dataset: { recOpen: '1' }, onclick: openRecovery }, S.owner ? 'Ver y gestionar…' : 'Elegir amigos…'),
           S.owner && h('button.btn.link', { dataset: { recOff: '1' }, onclick: async () => {
             const ok = await confirmModal({ title: 'Dejar de usar la recuperación', body: h('p', 'Cada amigo borrará la parte que guarda (el que no esté conectado, en cuanto vuelva) y no se volverá a preparar sola. Tu cuenta no cambia.'), confirm: 'Dejar de usarla', danger: true })
@@ -177,7 +175,7 @@ export function openRecovery() {
       items.length ? h('div.ports-list', ...items.map((it) => h('div.ports-card', { dataset: { recItem: it.set } },
         h('div.ports-main', h('div.ports-title', h('b', it.ownerName)), h('div.muted', `Hacen falta ${it.t} de ${it.n} amigos para recuperar su cuenta.`)),
         h('div.row.tight',
-          h('button.btn.secondary.small', { dataset: { recHelp: it.set }, onclick: () => openHelp([it]) }, 'Ayudar a recuperar…'),
+          h('button.btn.secondary.small', { dataset: { recHelp: it.set }, onclick: () => openHelp(it) }, 'Ayudar a recuperar…'),
           h('button.btn.link.small', { onclick: async () => { const ok = await confirmModal({ title: 'Dejar de guardar', body: h('p', `Borrarás la parte de ${it.ownerName}. Si luego la necesita, tendrá que contar con otros amigos.`), confirm: 'Borrarla', danger: true }); if (ok) { await window.humble.recoveryForget(it.owner, it.set).catch(fail); refreshRecovery() } } }, 'Dejar de guardar')))))
         : h('p.muted', 'Nadie te ha pedido guardar una parte todavía.'))
   }
@@ -187,22 +185,23 @@ export function openRecovery() {
   refreshRecovery()
 }
 
-/** Entradas de menú para quien guarda partes de otros: ayudar a recuperar una cuenta sin tener que buscarlo en Ajustes. */
+/** Entrada de menú para ayudar a recuperar una cuenta sin tener que buscarlo en Ajustes. */
 export function recoveryMenuItems() {
-  return S.custody.items.length ? [{ label: 'Ayudar a un amigo a recuperar su cuenta', icon: 'check', onclick: () => openHelp() }] : []
+  return [{ label: 'Ayudar a un amigo a recuperar su cuenta', icon: 'check', onclick: () => openHelp() }] // siempre: que aparezca o no NO debe delatar que guardas una parte
 }
 
 /**
- * Ayudar a recuperar: se pega el código que enseña el equipo nuevo y, completo, se envía solo (sin pulsar nada más). El permiso para entregar
- * la parte lo da el diálogo del sistema, que cancela por defecto. Con la parte de una sola persona no hay que elegir a quién.
+ * Ayudar a recuperar: se elige a quién ayudas, se pega el código que enseña el equipo nuevo y, completo, se envía solo (sin pulsar nada más). El
+ * permiso para entregar la parte lo da el diálogo del sistema, que cancela por defecto. «A ciegas»: aquí no se enseña qué guardas; si de esa
+ * persona no tienes nada, se dice al enviar. `who` = una persona ya elegida (desde su tarjeta en Ajustes).
  */
-export function openHelp(items = S.custody.items) {
-  if (!items.length) { toast('Nadie te ha pedido guardar su recuperación todavía.', 'info'); return }
+export function openHelp(who = null) {
   const { el, close } = layer('modal-bg')
   el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
-  let chosen = items.length === 1 ? items[0] : null
+  const others = state.members.filter((m) => m.id !== state.me.id)
+  let chosen = who ? { id: who.owner || who.id, name: who.ownerName || who.name } : null
   let busy = false
-  const who = h('div')
+  const whoBox = h('div')
   const code = h('input.text', { placeholder: 'Pega aquí el código que enseña el equipo nuevo', spellcheck: false, autocomplete: 'off', maxLength: 200, dataset: { recCode: '1' } })
   const error = h('div.setup-error')
   const go = h('button.btn.brand', { dataset: { recSend: '1' }, onclick: () => send() }, 'Continuar')
@@ -214,8 +213,8 @@ export function openHelp(items = S.custody.items) {
     go.disabled = true
     go.textContent = 'Esperando tu confirmación…'
     try {
-      const r = await window.humble.recoveryHelp(chosen.owner, chosen.set, code.value)
-      toast(r.done ? `Listo: ${chosen.ownerName} ya tiene lo necesario para recuperar su cuenta.` : `Parte entregada a ${chosen.ownerName}. Hacen falta ${chosen.t} amigos en total.`, 'ok', 9000)
+      const r = await window.humble.recoveryHelp(chosen.id, null, code.value)
+      toast(r.done ? `Listo: ${chosen.name} ya tiene lo necesario para recuperar su cuenta.` : `Parte entregada a ${chosen.name}. Faltan más amigos que la entreguen.`, 'ok', 9000)
       close()
     } catch (e) { error.textContent = clean(e) }
     busy = false
@@ -223,16 +222,16 @@ export function openHelp(items = S.custody.items) {
     go.textContent = 'Continuar'
     refreshRecovery()
   }
-  code.addEventListener('input', () => { if (complete()) send() }) // al pegar el código entero se sigue solo: lo único que queda es el aviso del sistema
-  const drawWho = () => fill(who,
+  code.addEventListener('input', () => { if (complete() && chosen) send() }) // al pegar el código entero se sigue solo: lo único que queda es el aviso del sistema
+  const drawWho = () => fill(whoBox,
     chosen
-      ? h('p', `${chosen.ownerName} está abriendo Pchat en un equipo nuevo y te habrá dado un código (de 58 letras y cifras). Pégalo aquí: se envía solo.`)
-      : h('div', h('p', '¿A quién ayudas?'), h('div.chips', ...items.map((it) => h('button.chip', { type: 'button', dataset: { recWho: it.set }, onclick: () => { chosen = it; drawWho(); code.focus() } }, it.ownerName)))))
+      ? h('p', `${chosen.name} está abriendo Pchat en un equipo nuevo y te habrá dado un código (de 58 letras y cifras). Pégalo aquí: se envía solo.`)
+      : h('div', h('p', '¿A quién ayudas?'), h('div.chips', ...others.map((m) => h('button.chip', { type: 'button', dataset: { recWho: m.id }, onclick: () => { chosen = { id: m.id, name: m.name }; drawWho(); code.focus(); if (complete()) send() } }, m.name)))))
   drawWho()
   el.append(h('div.modal',
     h('div.modal-body',
       h('h2', 'Ayudar a recuperar una cuenta'),
-      who,
+      whoBox,
       h('p.muted', 'Hazlo solo si esa persona te lo ha pedido a ti (te ha llamado o escrito diciendo que ha cambiado de equipo). Antes de entregar nada, el sistema te lo preguntará y podrás cancelar.'),
       code, error),
     h('div.modal-foot', h('button.btn.link', { onclick: close }, 'Cancelar'), go)))

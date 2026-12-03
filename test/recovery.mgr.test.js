@@ -110,7 +110,7 @@ test('todo el recorrido: Ana pierde su equipo, un equipo nuevo pide ayuda y dos 
   await waitFor(() => ana.history('general', { limit: 20 }).some((e) => /Beto está ayudando a Ana a recuperar su cuenta/.test(e.text)), 15000, 'aviso en la sala')
   carla.mgr.confirmHelp = async () => true
   const done = new Promise((r) => session.once('done', r))
-  assert.equal((await carla.mgr.help({ owner: ana.id, set, code, myName: 'Carla' })).done, true)
+  assert.equal((await carla.mgr.help({ owner: ana.id, code, myName: 'Carla' })).done, true) // «a ciegas»: quien ayuda dice a QUIÉN, no qué parte guarda (sin `set` entrega la más nueva de esa persona)
   const res = await done
   assert.equal(res.owner, ana.id)
   assert.equal(res.data.identity.name, 'Ana')
@@ -149,8 +149,8 @@ test('la entrega falla cerrada: con «no», con un código mal copiado o con un 
   for (let i = 0; i < 6; i++) await assert.rejects(() => beto.mgr.help({ owner: ana.id, set, code: mal }), /no es correcto/)
   assert.equal(preguntas, 0)
   // una parte que no guardas, o de otra persona
-  await assert.rejects(() => beto.mgr.help({ owner: carla.id, set, code }), /No guardas ninguna parte/)
-  await assert.rejects(() => beto.mgr.help({ owner: ana.id, set: 'ab'.repeat(16), code }), /No guardas ninguna parte/)
+  await assert.rejects(() => beto.mgr.help({ owner: carla.id, set, code }), /no tienes nada de la cuenta/)
+  await assert.rejects(() => beto.mgr.help({ owner: ana.id, set: 'ab'.repeat(16), code }), /no tienes nada de la cuenta/)
   assert.equal(preguntas, 0)
   assert.equal(session.packages.length, 0, 'al equipo nuevo no llegó nada')
   assert.equal(avisos(), 0, 'y la sala no recibió ningún aviso')
