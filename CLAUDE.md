@@ -15,7 +15,7 @@ Chat P2P de texto/voz/vídeo (Electron + Hyperswarm). Sin servidor. Windows y Li
 | `npm run lint` | ESLint (0 errores exigidos; los avisos no bloquean) |
 | `npm run report` | Diagnóstico de un clic (NAT, audio, cámaras). Útil para pegar o ejecutar en el PC real |
 | `npm test` | Pruebas unitarias del núcleo y del contenido (`test/core.test.js`, `test/content.test.js`) |
-| `node test/e2e2.js contenido\|sistema\|tunel\|salas\|gobierno\|cifrado\|afk\|utilidades\|musica\|musica-watch` | Un solo bloque de e2e2. `verify` en Windows lanza `contenido`, `tunel`, `salas`, `gobierno`, `cifrado`, `afk`, `utilidades`, `musica` y `musica-watch` |
+| `node test/e2e2.js contenido\|sistema\|tunel\|salas\|gobierno\|cifrado\|envio\|copia\|calidad\|control\|puertos\|recuperacion\|exportar\|afk\|utilidades\|superposicion\|musica\|musica-watch` | Uno o varios bloques de e2e2 (varios separados por comas: `node test/e2e2.js puertos,recuperacion`). `verify` lo reparte en pasos de menos de 12 min (tope por paso): en Linux, tres con estos bloques seguidos; en Windows, uno por bloque (sin `sistema`, que usa audio del sistema) |
 | `npx electron test/youtube.js [--only=meta,zoo,controles,errores,busqueda,anuncios]` | Sonda con YouTube real (no entra en `verify`; mudo, sin ventanas visibles). Con `YT_ENGINE=embed`, el motor incrustado |
 | `npm run test:smoke` / `test:e2e` / `test:e2e2` | Pruebas con Electron real (en Linux sin pantalla: `xvfb-run -a -s "-screen 0 1920x1080x24" <cmd>`; `verify` lo hace solo) |
 | `xvfb-run -a -s "-screen 0 1920x1080x24" node --test test/rc.x11.js` | Inyector real de X11 contra un Xvfb: posición, botones, rueda y las ~100 teclas de la lista (lo lanza `verify` en Linux) |
