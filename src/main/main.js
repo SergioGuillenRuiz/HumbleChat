@@ -244,7 +244,7 @@ function openHub() {
   recoveryMain = createRecoveryMain({
     electron: require('electron'), getWin: () => win, getRooms: () => rooms, getIdentityDir: () => rooms.identityDir, getVault: () => vault,
     getNode: (id) => hub?.entry(id)?.node ?? null, getActive: () => node, getActiveRoomId: () => hub?.room?.id ?? null,
-    startAll: () => hub.startAll(), send, log: (m) => console.log('[humblechat]', m),
+    startAll: () => hub.startAll(), send, log: (m) => console.log('[humblechat]', m), getSetting: (k) => settings?.get(k), setSettings: (p) => settings?.set(p),
     netOpts: () => { // la misma red que usan los nodos (la DHT pública, o la local de las pruebas)
       readNetwork()
       if (process.env.HUMBLECHAT_BOOTSTRAP) return { bootstrap: [process.env.HUMBLECHAT_BOOTSTRAP], dhtOpts: { host: process.env.HUMBLECHAT_DHT_HOST || '127.0.0.1' } }
@@ -456,7 +456,7 @@ function setupIpc() {
     if (!recoveryMain) throw new Error('La recuperación aún no está disponible.')
     return fn(e, ...args)
   })
-  for (const ch of ['state', 'setup', 'revoke', 'refresh', 'accept', 'decline', 'forget', 'help', 'begin', 'status', 'confirm', 'cancel']) recoveryHandle('recovery:' + ch, (e, ...a) => recoveryMain.handlers['recovery:' + ch](e, ...a))
+  for (const ch of ['state', 'auto', 'setup', 'revoke', 'refresh', 'accept', 'decline', 'forget', 'help', 'begin', 'status', 'confirm', 'cancel']) recoveryHandle('recovery:' + ch, (e, ...a) => recoveryMain.handlers['recovery:' + ch](e, ...a))
   ports.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
     return fn(e, ...args)

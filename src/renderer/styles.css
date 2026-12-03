@@ -762,6 +762,9 @@ h3.sub { margin: 28px 0 4px; font-size: 14px; color: var(--text-head); }
 .btn.small.on { box-shadow: 0 0 0 2px var(--text-head) inset; }
 .gov-note { margin: 8px 0; padding: 8px 12px; border-radius: 6px; background: rgba(240,177,50,.12); color: var(--text); font-size: 13px; }
 .gov-note.bad { background: rgba(242,63,66,.16); }
+.rec-status { margin: 8px 0 4px; padding: 10px 12px; border-radius: 6px; font-size: 13px; background: rgba(240,177,50,.12); color: var(--text); }
+.rec-status.ok { background: rgba(35,165,90,.16); }
+.rec-status.off { background: var(--bg-input); color: var(--text-muted); }
 .gov-past { display: grid; grid-template-columns: 150px 1fr auto; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text-muted); }
 .gov-past.ok span:first-child { color: var(--green); font-weight: 700; }
 .gov-rep select { width: 100%; height: 36px; padding: 0 8px; border-radius: 4px; background: var(--bg-input); color: var(--text); border: 0; }

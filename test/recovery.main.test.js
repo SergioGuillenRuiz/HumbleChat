@@ -139,3 +139,74 @@ test('las partes guardadas caducan a los 7 días y las dañadas se ignoran', asy
   await m3.handlers['recovery:begin']()
   assert.equal(status(m3).state, 'listening', 'un archivo dañado no impide recuperar')
 })
+
+// ───────────── El diálogo del sistema y los ajustes de lo automático ─────────────
+
+/** Un equipo con ajustes y un diálogo de mentira que apunta con qué opciones se abrió y contesta lo que se le diga. */
+function conAjustes(settings = {}, env = {}) {
+  const dir = tmp()
+  const vault = new Vault(crypto.randomBytes(32))
+  const abiertos = []
+  const store = { locked: false, list: () => [], has: () => false, add: () => ({ id: 'x' }), setKey: () => {} }
+  const dialog = { showMessageBox: async (...a) => { const opts = a[a.length - 1]; abiertos.push(opts); return dialog.respuesta } }
+  const m = createRecoveryMain({
+    electron: { dialog }, env, getWin: () => null, getRooms: () => store, getIdentityDir: () => dir, getVault: () => vault,
+    getNode: () => null, getActive: () => null, getActiveRoomId: () => null, startAll: async () => {}, send: () => {},
+    getSetting: (k) => settings[k], setSettings: (p) => Object.assign(settings, p),
+    netOpts: () => ({ bootstrap: testnet.bootstrap, dhtOpts: { host: '127.0.0.1' } })
+  })
+  mains.push(m)
+  return { m, abiertos, dialog, settings }
+}
+const info = { owner: 'a'.repeat(64), short: 'aaaaaaaa', ownerName: 'Ana', set: 'b'.repeat(32), t: 2, n: 3, inRoom: true }
+
+test('entregar la parte: el diálogo del sistema cancela por defecto, no pide ninguna casilla y solo «Entregar» cuenta como un sí', async () => {
+  const { m, abiertos, dialog } = conAjustes()
+  dialog.respuesta = { response: 0 }
+  assert.equal(await m.mgr.confirmHelp(info), true)
+  const o = abiertos[0]
+  assert.equal(o.type, 'warning')
+  assert.deepEqual([o.buttons[0], o.buttons[1], o.defaultId, o.cancelId], ['Entregar mi parte', 'Cancelar', 1, 1])
+  assert.equal(o.checkboxLabel, undefined, 'sin casilla: un solo gesto')
+  assert.match(o.detail, /dirección IP/)
+  assert.match(o.detail, /Se avisará en la sala/)
+  assert.match(o.detail, /Ana te lo ha pedido a ti/)
+  assert.match(o.detail, /Si no te suena, cancela/)
+  for (const r of [{ response: 1 }, { response: -1 }, { response: 2 }, {}, { response: '0' }]) {
+    dialog.respuesta = r
+    assert.equal(await m.mgr.confirmHelp(info), false, JSON.stringify(r))
+  }
+})
+
+test('lo automático lo gobiernan los ajustes (por defecto activado) y, solo para pruebas, una variable de entorno', async () => {
+  const por = conAjustes({})
+  assert.equal(por.m.mgr.autoKeep(), true)
+  assert.equal(por.m.auto.view().enabled, true)
+  const sinGuardar = conAjustes({ recoveryKeep: false })
+  assert.equal(sinGuardar.m.mgr.autoKeep(), false, 'apagado: cada petición se pregunta')
+  assert.equal(sinGuardar.m.auto.view().enabled, true, 'y no afecta a preparar la tuya')
+  const sinPreparar = conAjustes({ recoveryAuto: false })
+  assert.equal(sinPreparar.m.mgr.autoKeep(), true)
+  assert.equal(sinPreparar.m.auto.view().enabled, false)
+  assert.equal(await sinPreparar.m.auto.tick(), 'off')
+  const pruebas = conAjustes({}, { HUMBLECHAT_RECOVERY_AUTO: 'off' })
+  assert.equal(pruebas.m.mgr.autoKeep(), false)
+  assert.equal(pruebas.m.auto.view().enabled, false)
+  // los plazos de pruebas solo se acortan
+  const corto = conAjustes({}, { HUMBLECHAT_RECOVERY_AUTO_MS: JSON.stringify({ TICK_MS: 100, SETTLE_MS: 10 ** 12 }) })
+  assert.equal(corto.m.auto.limits.TICK_MS, 100)
+  assert.equal(corto.m.auto.limits.SETTLE_MS, 10 * 60_000)
+})
+
+test('el estado que ve la interfaz incluye cómo va lo automático, y «dejar de usarla» apaga el preparado automático (pero no el guardar)', async () => {
+  const { m, settings } = conAjustes({})
+  const st = await m.handlers['recovery:state']()
+  assert.equal(st.owner, null)
+  assert.deepEqual(Object.keys(st.auto).sort(), ['candidates', 'enabled', 'state'])
+  assert.equal(st.auto.enabled, true)
+  await m.handlers['recovery:revoke']()
+  assert.equal(settings.recoveryAuto, false)
+  assert.equal(settings.recoveryKeep, undefined, 'seguir guardando las partes de los amigos no depende de esto')
+  assert.equal((await m.handlers['recovery:state']()).auto.enabled, false)
+  assert.equal((await m.handlers['recovery:auto']()).state, 'off')
+})
