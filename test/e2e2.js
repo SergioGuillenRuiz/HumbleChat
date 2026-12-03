@@ -2023,7 +2023,7 @@ async function puertos() {
   }
 }
 
-/** Servidores de juego integrados: Ana monta uno desde la interfaz (servidor falso de verdad, con procesos y puertos reales), lo abre a la sala con UNA confirmación y sus amigos entran. */
+/** Servidores de juego propios: Ana elige la carpeta de su servidor (nada se descarga), Pchat lo enciende de verdad (servidor falso con procesos y puertos reales), lo abre a la sala con UNA confirmación y sus amigos entran. */
 async function servidores() {
   const net_ = require('net')
   const net = await startNet()
@@ -2050,37 +2050,53 @@ async function servidores() {
     s.on('error', (e) => { clearTimeout(t); reject(e) })
     s.write(`hello ${name}\n`)
   })
+  // La carpeta del servidor de Ana: lo que tendría una persona (el .jar y su configuración). El «juego» que se ejecuta es el servidor falso.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-srv-'))
+  fs.writeFileSync(path.join(folder, 'server.jar'), 'no es un jar de verdad')
+  fs.writeFileSync(path.join(folder, 'server.properties'), `motd=Nuestro mundo\nserver-port=${base}\nmax-players=10\n`)
+  fs.mkdirSync(path.join(folder, 'world'))
+  fs.writeFileSync(path.join(folder, 'world', 'level.dat'), 'mi mundo')
+  // otra carpeta que no es de ningún juego conocido, con un script
+  const otra = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-otro-'))
+  fs.writeFileSync(path.join(otra, 'arrancar.sh'), '#!/bin/sh\nsleep 1000\n')
   try {
-    console.log('Servidores de juego integrados (montar, encender, abrir a la sala, entrar, apagar y quitar)')
-    const env = { HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_PREP_MS: '2500', HUMBLECHAT_FAKE_GAME_BOOT_MS: '800', HUMBLECHAT_FAKE_GAME_PORT: String(base) }
+    console.log('Servidores de juego propios (elegir carpeta, encender, abrir a la sala, entrar, apagar y quitar)')
+    const env = { HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_BOOT_MS: '2500', HUMBLECHAT_GS_PICK_DIR: folder }
     apps.push(await launch(net, 'Ana', { env }))
     for (const name of ['Beto', 'Carla']) apps.push(await launch(net, name))
     const [ana, beto, carla] = apps
     for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 3, 40000, p.name + ' ve a los 3')
     for (const p of apps) vigilarConfirmaciones(p)
 
-    // ── Sin servidor: una invitación clara a montar uno ──
+    // ── Sin servidor: una invitación clara a elegir la carpeta ──
     await openModal(ana)
     await ana.page.waitForSelector('[data-srv-empty]')
-    if (!/Monta tu servidor en un clic/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío invita a montar un servidor')
-    ok('«Jugar juntos» sin servidores propone montar uno en un clic (y lo avanzado sigue plegado)')
+    if (!/Enciende tu servidor desde Pchat/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío invita a elegir la carpeta del servidor')
+    if (!/No descarga nada/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío dice que no se descarga nada')
+    ok('«Jugar juntos» sin servidores propone elegir la carpeta del servidor (y dice que no descarga nada)')
 
-    // ── Crear: nombre + aceptar el EULA; el resto, automático ──
+    // ── Elegir carpeta: Pchat reconoce el juego y propone el archivo; el resto, automático ──
     await ana.page.locator('[data-srv-new]').click()
     await ana.page.waitForSelector('[data-srv-create]')
     const go = ana.page.locator('[data-go=srvCreate]')
+    if (!/Minecraft/.test(await ana.page.locator('[data-srv-create] h2').textContent())) throw new Error('se reconoce Minecraft por la carpeta')
+    const opts = await ana.page.locator('[data-f=srvFile] option').allTextContents()
+    if (opts.length !== 1 || !/server\.jar/.test(opts[0])) throw new Error('se propone server.jar: ' + opts)
+    if (opts.some((t) => t.includes(folder))) throw new Error('la interfaz no debe ver rutas completas')
     if (!(await go.isDisabled())) throw new Error('sin aceptar el EULA no se puede crear')
-    if (!/Servidor de Ana/.test(await ana.page.locator('[data-f=srvName]').inputValue())) throw new Error('el nombre viene propuesto')
-    if (await ana.page.locator('[data-f=srvRam]').isVisible()) throw new Error('memoria y versión están en «Avanzado», plegado')
+    if (!/de Ana/.test(await ana.page.locator('[data-f=srvName]').inputValue())) throw new Error('el nombre viene propuesto')
+    if (await ana.page.locator('[data-f=srvRam]').isVisible()) throw new Error('memoria y argumentos están en «Avanzado», plegado')
+    if (await ana.page.locator('[data-f=srvOffline]').isChecked()) throw new Error('las cuentas no premium vienen desactivadas')
     await ana.page.locator('[data-f=srvName]').fill('Nuestro mundo')
     await ana.page.locator('[data-f=srvEula]').check()
     if (await go.isDisabled()) throw new Error('con el EULA aceptado ya se puede crear')
     await shot(ana, 'servidores-crear.png')
     await go.click()
     await ana.page.waitForSelector('[data-server]', { timeout: 15000 })
-    await waitFor(async () => /Preparando/.test((await ana.page.locator('[data-server]').textContent()) || ''), 8000, 'se ve «Preparando»')
-    await shot(ana, 'servidores-preparando.png')
-    ok('Crear: nombre + EULA y listo; el servidor aparece «Preparando» con su avance')
+    await waitFor(async () => /Arrancando/.test((await ana.page.locator('[data-server]').textContent()) || ''), 8000, 'se ve «Arrancando»')
+    await shot(ana, 'servidores-arrancando.png')
+    ok('Elegir carpeta: se reconoce el juego y el archivo, nombre + EULA y listo; el servidor aparece «Arrancando»')
+    if (!fs.readFileSync(path.join(folder, 'server.properties'), 'utf8').includes('server-ip=127.0.0.1')) throw new Error('el servidor solo escucha en local (Pchat lo abre a la sala, no la red)')
 
     // ── Solo una confirmación, breve, y de la ventana propia ──
     await waitFor(async () => (await dialogosDe(ana)).length === 1, 40000, 'confirmación de abrir a la sala')
@@ -2091,9 +2107,9 @@ async function servidores() {
     await waitFor(async () => (await count(ana, '[data-server][data-status=running]')) === 1, 20000, 'servidor encendido')
     await waitFor(async () => (await count(ana, '[data-shared]')) === 1, 20000, 'abierto a la sala')
     await shot(ana, 'servidores-encendido.png')
-    ok('el servidor se descarga, arranca de verdad y se abre a la sala con UNA confirmación breve (foco en «Ahora no»)')
+    ok('el servidor arranca de verdad (en tu carpeta) y se abre a la sala con UNA confirmación breve (foco en «Ahora no»)')
     const port = await ana.page.evaluate(() => Number(/localhost:(\d+)/.exec(document.querySelector('[data-server] .srv-join code').textContent)?.[1]))
-    if (!port) throw new Error('la tarjeta enseña la dirección para jugar uno mismo (localhost:puerto)')
+    if (port !== base) throw new Error('la tarjeta enseña la dirección para jugar uno mismo (localhost:puerto de su configuración): ' + port)
     ;(await player(port, 'Ana')).destroy() // quien lo monta también puede entrar, por su propia dirección
 
     // ── Los amigos reciben la invitación y entran de verdad ──
@@ -2132,13 +2148,38 @@ async function servidores() {
     if (!/No has confirmado/.test(await attempt)) throw new Error('portsCreate no debe aceptar «confirmed» desde la interfaz')
     ok('ni por IPC se puede saltar la confirmación: portsCreate con confirmed:true sigue preguntando y, si se cancela, no comparte')
 
-    // ── Quitar (con confirmación de borrar el mundo) ──
+    // ── La interfaz no puede mandar qué se ejecuta: ni archivo, ni carpeta, ni orden, ni «ya consentido» ──
+    const forged = await ana.page.evaluate(() => window.humble.gsCreate({ pick: 'no-existe', cand: 0, name: 'x', port: 25999, file: '/bin/sh', dir: '/', cmd: 'calc', consented: true, open: true }).then(() => 'creado', (e) => String(e.message)))
+    if (forged === 'creado') throw new Error('gsCreate no debe aceptar una elección que no salió del diálogo del sistema')
+    ok('gsCreate rechaza una carpeta que no eligió el diálogo del sistema (ni archivo, ni orden, ni consentimiento inventados)')
+
+    // ── Otra carpeta que Pchat no conoce: se pregunta el juego y el puerto ──
+    await ana.app.evaluate((_, d) => { process.env.HUMBLECHAT_GS_PICK_DIR = d }, otra)
+    await ana.page.locator('[data-srv-new]').click()
+    await ana.page.waitForSelector('[data-srv-create]')
+    if (!/No he reconocido el juego/.test(await ana.page.locator('[data-srv-folder]').textContent())) throw new Error('una carpeta desconocida lo dice')
+    const goOtro = ana.page.locator('[data-go=srvCreate]')
+    if (!(await goOtro.isDisabled())) throw new Error('sin puerto no se puede añadir un juego desconocido')
+    const optsOtro = await ana.page.locator('[data-f=srvFile] option').allTextContents()
+    if (optsOtro.length !== 1 || !/arrancar\.sh/.test(optsOtro[0])) throw new Error('se propone el script: ' + optsOtro)
+    await ana.page.locator('[data-f=srvPort]').fill(String(base + 700))
+    if (await goOtro.isDisabled()) throw new Error('con nombre y puerto ya se puede añadir')
+    await shot(ana, 'servidores-otro-juego.png')
+    await ana.page.locator('.modal.srv-create .modal-foot .btn.secondary').click()
+    await waitFor(async () => (await count(ana, '[data-srv-create]')) === 0, 5000, 'se cierra el formulario')
+    if ((await count(ana, '[data-server]')) !== 1) throw new Error('cancelar no añade nada')
+    ok('una carpeta de un juego que no conoce pide el juego y el puerto (y cancelar no deja nada)')
+
+    // ── Quitar: Pchat deja de gestionarlo, pero NO borra tu carpeta ni tu mundo ──
     await ana.page.locator('[data-server] .srv-more > summary').click()
     await ana.page.locator('[data-srv-remove]').click()
     await ana.page.locator('[data-srv-remove-yes]').click()
-    await ana.page.waitForSelector('[data-srv-empty]', { timeout: 30000 })
+    await waitFor(async () => (await count(ana, '[data-server]')) === 0, 30000, 'sin servidores tras quitar')
     await waitFor(async () => (await count(carla, '[data-ports-chip]')) === 0, 20000, 'sin invitación tras quitar')
-    ok('Quitar apaga el servidor, borra su mundo y deja el panel como al principio')
+    if (!fs.existsSync(path.join(folder, 'world', 'level.dat')) || !fs.existsSync(path.join(folder, 'server.jar'))) throw new Error('quitar NO debe borrar los archivos del servidor')
+    await waitFor(() => require('../src/core/gamehost').portFree(port), 8000, 'puerto liberado al quitar')
+    await ana.page.waitForSelector('[data-srv-empty]', { timeout: 10000 })
+    ok('Quitar apaga el servidor y lo retira de Pchat; la carpeta y el mundo siguen intactos')
     await closeModal(ana)
   } catch (e) {
     await capturarFallo('e2e2-servidores')
@@ -2146,6 +2187,7 @@ async function servidores() {
   } finally {
     for (const q of apps.splice(0)) await q.app.close().catch(() => {})
     await net.testnet.destroy().catch(() => {})
+    fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(otra, { recursive: true, force: true })
   }
 }
 

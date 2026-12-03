@@ -1,6 +1,7 @@
 'use strict'
-// Servidores de juego integrados — el cableado con Electron. La lógica vive en src/core/gamehost.js (procesos, descargas, estado) y los
-// juegos en src/core/games/*.js; aquí solo se le da lo que necesita del sistema y se decide CUÁNDO abrir un servidor a la sala.
+// Servidores de juego propios — el cableado con Electron. La lógica vive en src/core/gamehost.js (procesos y estado) y src/core/gameplan.js
+// (qué hay en la carpeta y cómo se lanza); aquí solo se le da lo que necesita del sistema, se eligen los archivos con el diálogo del SISTEMA
+// y se decide CUÁNDO abrir un servidor a la sala. Pchat no descarga nada: la persona trae su servidor.
 //
 // SEGURIDAD (no la aflojes): lo único delicado de un servidor propio es abrirlo a otras personas. Eso solo ocurre aquí, en el proceso
 // principal: la primera vez que se va a abrir un servidor, se pide confirmación con la ventana propia de Pchat (`consentwin.js`, que la
@@ -9,17 +10,23 @@
 // puede marcar el consentimiento: `host.mark` solo lo escribe `reconcile` después de un «sí» de la ventana.
 const path = require('path')
 const os = require('os')
+const crypto = require('crypto')
 const { GameHost, defaultRamMb } = require('../core/gamehost')
+const plan = require('../core/gameplan')
+const javart = require('../core/javart')
 const minecraft = require('../core/games/minecraft')
 const { safeLabel } = require('../core/rcproto')
 
 const ID = /^[0-9a-f]{12}$/
 const id = (v) => (typeof v === 'string' && ID.test(v) ? v : null)
 const intIn = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined)
+const PICK_TTL = 15 * 60_000
+const MAX_PICKS = 8
 
 /**
  * @param {object} d
  * @param {typeof import('electron')} d.electron
+ * @param {() => import('electron').BrowserWindow|null} [d.getWin] ventana principal (para que los diálogos del sistema cuelguen de ella)
  * @param {{ask:(spec:object) => Promise<{ok:boolean, checked:boolean}>}} d.consent ventana de confirmación (src/main/consentwin.js)
  * @param {string} d.dataDir carpeta de datos del usuario
  * @param {() => Array<{room:{id:string,name:string}, node:import('../core/node').ChatNode}>} d.getEntries todas las salas
@@ -30,10 +37,13 @@ const intIn = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : un
 function createGameMain(d) {
   const env = d.env || process.env
   const log = d.log || (() => {})
-  const providers = env.HUMBLECHAT_FAKE_GAME ? { minecraft: require('../core/games/fake') } : { minecraft }
+  const hooks = env.HUMBLECHAT_FAKE_GAME ? { minecraft: require('../core/games/fake') } : { minecraft }
   let limits
   try { if (env.HUMBLECHAT_GAMES_LIMITS) limits = JSON.parse(env.HUMBLECHAT_GAMES_LIMITS) } catch {}
-  const host = new GameHost({ dir: path.join(d.dataDir, 'gameservers'), providers, log, env, limits })
+  const host = new GameHost({ dir: path.join(d.dataDir, 'gameservers'), hooks, log, env, limits })
+  // Lo que la persona ha elegido en los diálogos del sistema (carpeta y archivo de arranque). La interfaz solo recibe un número y nombres
+  // relativos: las rutas y lo que se ejecuta no salen de aquí hacia ella ni vuelven de ella.
+  const picks = new Map()
 
   const shares = new Map() // servidor → { node, ids: [id de compartido], port }
   const shareError = new Map() // servidor → texto
@@ -53,12 +63,12 @@ function createGameMain(d) {
 
   /** La confirmación de abrir ESTE servidor a la sala. Se pide una sola vez por servidor. */
   async function askOpen(rec, roomName) {
-    const prov = providers[rec.game]
+    const view = host.view(rec.id)
     const name = safeLabel(rec.name, 40) || 'tu servidor'
     const r = await d.consent.ask({
       icon: 'server', title: 'Abrir tu servidor a la sala',
       question: `¿Abrir «${name}» a toda la sala?`,
-      chip: `${prov.name} · puerto ${rec.port}`,
+      chip: `${view?.gameName || 'Servidor propio'} · puerto ${rec.port}`,
       lead: `Los miembros de «${safeLabel(roomName, 40)}» podrán entrar a tu servidor desde su juego. Nadie verá tu dirección IP: todo va por la conexión cifrada de Pchat.`,
       points: [
         { k: 'ok', t: 'Solo se abre este servidor: ni tus archivos ni tu pantalla.' },
@@ -67,7 +77,7 @@ function createGameMain(d) {
       ],
       details: [
         'Los miembros de ahora y los que entren después podrán conectarse mientras el servidor esté encendido.',
-        'Quien se conecte llegará a tu servidor como si estuviera en tu equipo; en Minecraft eso no da permisos especiales (nadie es operador salvo que tú lo hagas).'
+        'Quien se conecte llegará a tu servidor como si estuviera en tu equipo: lo que pueda hacer allí lo decide el propio juego (en Minecraft, nadie es operador salvo que tú lo hagas).'
       ],
       confirm: 'Abrir a la sala', cancel: 'Ahora no'
     })
@@ -97,7 +107,7 @@ function createGameMain(d) {
         host.mark(sid, { consented: true })
       }
       if (host.view(sid)?.status !== 'running' || host.get(sid)?.open !== true) return // mientras decidía, cambió
-      const made = await entry.node.ports.create({ port: rec.port, name: rec.name, protos: providers[rec.game].protos, all: true }, { confirmed: true })
+      const made = await entry.node.ports.create({ port: rec.port, name: rec.name, protos: rec.protos, all: true }, { confirmed: true })
       shares.set(sid, { node: entry.node, ids: made.map((m) => m.id), port: rec.port })
       shareError.delete(sid)
       log(`servidores: «${rec.name}» abierto a la sala (puerto ${rec.port})`)
@@ -137,30 +147,108 @@ function createGameMain(d) {
     }
   }
 
+  // ───────────── Elegir la carpeta y el archivo con los diálogos del SISTEMA ─────────────
+  const gc = () => { const now = Date.now(); for (const [k, v] of picks) if (now - v.at > PICK_TTL) picks.delete(k); while (picks.size > MAX_PICKS) picks.delete(picks.keys().next().value) }
+  const hex = (n) => crypto.randomBytes(n).toString('hex')
+
+  /** Lo que ve la interfaz de una carpeta elegida: sin rutas absolutas de archivos, solo nombres relativos y lo que se averiguó. */
+  async function pickView(pid) {
+    const p = picks.get(pid)
+    if (!p) return null
+    const a = p.analysis
+    const java = a.candidates.some((c) => c.kind === 'jar') ? await javart.findJava(8, { env }).catch(() => null) : null
+    return {
+      pick: pid, folder: a.folder, dir: a.dir,
+      game: a.game ? { id: a.game.id, name: a.game.name, port: a.mc?.port || a.game.port, protos: a.game.protos, tip: a.game.tip || null } : null,
+      candidates: a.candidates.map((c, n) => ({ n, rel: c.rel, kind: c.kind })),
+      eula: !!a.mc?.eula, mc: a.mc ? { port: a.mc.port, maxPlayers: a.mc.maxPlayers, offline: a.mc.offline } : null,
+      java: java ? { major: java.major } : null, needsJava: a.candidates.some((c) => c.kind === 'jar') && !java
+    }
+  }
+
+  async function chooseDir() {
+    if (env.HUMBLECHAT_GS_PICK_DIR) return env.HUMBLECHAT_GS_PICK_DIR // solo pruebas: sin diálogo
+    const r = await d.electron.dialog.showOpenDialog(d.getWin?.() || undefined, { title: 'Elige la carpeta de tu servidor', properties: ['openDirectory'] })
+    return r.canceled || !r.filePaths?.[0] ? null : r.filePaths[0]
+  }
+
+  async function chooseFile(dir) {
+    if (env.HUMBLECHAT_GS_PICK_FILE) return env.HUMBLECHAT_GS_PICK_FILE // solo pruebas: sin diálogo
+    const r = await d.electron.dialog.showOpenDialog(d.getWin?.() || undefined, { title: 'Elige el archivo que arranca el servidor', defaultPath: dir, properties: ['openFile'] })
+    return r.canceled || !r.filePaths?.[0] ? null : r.filePaths[0]
+  }
+
+  /** Lo que se ejecutaría, dicho en llano, para la confirmación de los argumentos que la persona ha escrito a mano. */
+  async function askRun(rec, command) {
+    const r = await d.consent.ask({
+      icon: 'server', title: 'Ejecutar tu servidor',
+      question: `¿Arrancar «${safeLabel(rec.name, 40) || 'tu servidor'}» con estos ajustes?`,
+      chip: 'Se ejecuta en tu equipo',
+      lead: 'Pchat arrancará el programa que elegiste con los argumentos que has escrito, exactamente así:',
+      points: [{ k: 'info', t: command.slice(0, 240) }, { k: 'ok', t: 'Solo se pregunta al crearlo; después se enciende y se apaga con un clic.' }],
+      details: ['El programa se ejecuta con tus permisos, igual que si lo lanzaras tú a mano. Pchat no añade nada más a la orden salvo la memoria si es un .jar.'],
+      confirm: 'Arrancar', cancel: 'Cancelar'
+    })
+    return r.ok === true
+  }
+
   function register(handle) {
     handle('gs:state', () => state())
-    handle('gs:versions', async (_e, game) => {
-      const prov = typeof game === 'string' ? providers[game] : null
-      if (!prov?.versions) return { latest: null, list: [] }
-      try { const v = await prov.versions(); return { latest: v.latest, list: v.list.slice(0, 40).map((x) => x.id) } } catch { return { latest: null, list: [] } }
+
+    handle('gs:pick', async () => {
+      const dir = await chooseDir()
+      if (!dir) return null
+      let analysis
+      try { analysis = plan.analyze(dir) } catch (e) { throw new Error('No he podido mirar esa carpeta: ' + (e?.code === 'ENOENT' ? 'ya no existe.' : e?.message || 'error')) }
+      gc()
+      const pid = hex(8)
+      picks.set(pid, { at: Date.now(), analysis })
+      return pickView(pid)
     })
+
+    // «Elegir otro archivo»: se añade a las opciones de ESA carpeta (con el diálogo del sistema; la interfaz no puede dar una ruta)
+    handle('gs:pickFile', async (_e, pid) => {
+      const p = typeof pid === 'string' ? picks.get(pid) : null
+      if (!p) throw new Error('Vuelve a elegir la carpeta.')
+      const file = await chooseFile(p.analysis.dir)
+      if (!file) return pickView(pid)
+      const abs = path.resolve(file)
+      let kind = plan.classify(path.basename(abs), 0o755, process.platform)
+      if (!kind) kind = process.platform === 'win32' ? null : 'exe' // en Linux se puede elegir cualquier archivo: si no lo es de verdad, fallará al arrancar con un mensaje claro
+      if (!kind) throw new Error('Ese archivo no sirve para arrancar un servidor (busco .exe, .bat, .cmd o .jar).')
+      const rel = path.relative(p.analysis.dir, abs)
+      const inside = !rel.startsWith('..') && !path.isAbsolute(rel)
+      const c = { rel: inside ? rel.split(path.sep).join('/') : path.basename(abs), abs, kind, score: 1000 }
+      p.analysis.candidates = [c, ...p.analysis.candidates.filter((x) => x.abs !== abs)].slice(0, 9)
+      return pickView(pid)
+    })
+
     handle('gs:create', async (_e, o) => {
       if (!o || typeof o !== 'object') throw new Error('Datos no válidos.')
       const roomId = d.getRoomId?.()
       const entry = roomId && entryOf(roomId)
       if (!entry) throw new Error('Abre primero una sala: tu servidor se abre a sus miembros.')
-      const v = await host.create({
-        game: typeof o.game === 'string' ? o.game : '', name: typeof o.name === 'string' ? o.name : '', eula: o.eula === true,
-        version: typeof o.version === 'string' ? o.version : undefined, ramMb: intIn(o.ramMb, 512, 65536), maxPlayers: intIn(o.maxPlayers, 1, 100),
+      const p = typeof o.pick === 'string' ? picks.get(o.pick) : null
+      if (!p) throw new Error('Vuelve a elegir la carpeta de tu servidor.')
+      const cand = Number.isInteger(o.cand) ? p.analysis.candidates[o.cand] : null
+      if (!cand) throw new Error('Elige el archivo con el que se arranca el servidor.')
+      const args = plan.splitArgs(typeof o.args === 'string' ? o.args : '')
+      const rec = {
+        name: typeof o.name === 'string' ? o.name : '', dir: p.analysis.dir, file: cand.abs, kind: cand.kind, game: typeof o.game === 'string' ? (o.game || null) : (p.analysis.game?.id ?? null), // sin decir nada, lo que se reconoció en la carpeta
+        port: intIn(o.port, 1024, 65535), protos: Array.isArray(o.protos) ? o.protos.filter((x) => x === 'tcp' || x === 'udp') : undefined, args,
+        ramMb: intIn(o.ramMb, 512, 65536), maxPlayers: intIn(o.maxPlayers, 1, 100), eula: o.eula === true, offline: typeof o.offline === 'boolean' ? o.offline : undefined,
         room: roomId, open: o.share !== false
-      })
-      log(`servidores: creado «${v.name}» (${v.gameName})`)
+      }
+      // Escribir argumentos a mano es lo único que la interfaz decide de la orden: se confirma con la ventana del proceso principal, que ella no puede contestar.
+      if (args.length && !(await askRun(rec, plan.commandLine({ ...rec, args }, { java: 'java' })))) throw new Error('Cancelado.')
+      const v = await host.create(rec)
+      log(`servidores: añadido «${v.name}» (${v.gameName}, ${v.kind})`)
       return decorate(v)
     })
+
     handle('gs:start', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); return decorate(await host.start(i)) })
     handle('gs:stop', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); const v = await host.stop(i); return v && decorate(v) })
-    handle('gs:cancel', (_e, sid) => { const i = id(sid); return i ? host.cancel(i) : false })
-    handle('gs:remove', async (_e, sid, opts) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); closeShare(i); return host.remove(i, { keepFiles: opts?.keepFiles === true }) })
+    handle('gs:remove', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); closeShare(i); return host.remove(i) })
     handle('gs:logs', (_e, sid) => { const i = id(sid); return i ? host.logs(i) : [] })
     handle('gs:open', (_e, sid, on) => {
       const i = id(sid)
@@ -173,7 +261,7 @@ function createGameMain(d) {
     handle('gs:folder', async (_e, sid) => {
       const i = id(sid)
       if (!i || !host.get(i)) throw new Error('Ese servidor ya no existe.')
-      const err = await d.electron.shell.openPath(host._serverDir(i))
+      const err = await d.electron.shell.openPath(host.get(i).dir)
       if (err) throw new Error('No se pudo abrir la carpeta: ' + err)
       return true
     })
@@ -184,7 +272,7 @@ function createGameMain(d) {
     /** Puertos de los servidores de Pchat: «Jugar juntos» no los ofrece como si fueran de otro programa. */
     managedPorts: () => host.managedPorts(),
     /** ¿Hay algo en marcha que merezca esperar al cerrar Pchat? */
-    busy: () => host.list().some((s) => ['running', 'starting', 'stopping', 'preparing'].includes(s.status)),
+    busy: () => host.list().some((s) => ['running', 'starting', 'stopping'].includes(s.status)),
     reconcileAll,
     /** Al cerrar Pchat: apaga los servidores guardando el mundo. */
     shutdown: async () => { clearInterval(timer); clearTimeout(notifyTimer); for (const sid of [...shares.keys()]) closeShare(sid); await host.shutdown({ graceMs: 30_000 }) }

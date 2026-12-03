@@ -1,13 +1,12 @@
 'use strict'
-// Java para los servidores de juego (sin Electron). Primero se busca uno que ya sirva (el propio de Pchat, `JAVA_HOME`, el del sistema) y, si
-// no lo hay, se baja el oficial de Eclipse Temurin (Adoptium) —con su huella sha256— a la carpeta de datos de Pchat. Nada se instala en el
-// sistema: es una carpeta que se puede borrar.
+// Buscar un Java que ya esté en el equipo, para los servidores que son un .jar (sin Electron). Pchat NO descarga ni instala Java: si no lo hay,
+// se lo dice a la persona (gamehost.js) y ella lo instala como cualquier programa. Se prefiere el Java más NUEVO que haya: los servidores viejos
+// funcionan con uno nuevo, pero no al revés.
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const { execFile } = require('child_process')
-const { download, fetchJson } = require('./download')
 
-const ALLOW = ['api.adoptium.net', 'github.com', '*.githubusercontent.com']
 const exe = (platform) => (platform === 'win32' ? 'java.exe' : 'java')
 
 /** Versión principal de la salida de `java -version` (8, 11, 17, 21…); null si no se entiende. */
@@ -31,96 +30,46 @@ function probeJava(file, { run = execFile, timeoutMs = 8000, env } = {}) {
   })
 }
 
-/** El `bin/java` dentro de una carpeta de runtime (el archivo de Temurin trae una carpeta intermedia con el nombre de la versión). */
-function findJavaIn(dir, platform = process.platform) {
-  const direct = path.join(dir, 'bin', exe(platform))
-  if (fs.existsSync(direct)) return direct
-  let names = []
-  try { names = fs.readdirSync(dir) } catch { return null }
-  for (const n of names) {
-    const p = path.join(dir, n, 'bin', exe(platform))
-    if (fs.existsSync(p)) return p
-    const mac = path.join(dir, n, 'Contents', 'Home', 'bin', exe(platform))
-    if (fs.existsSync(mac)) return mac
+/** Carpetas donde los instaladores de Java suelen dejarlo (un `bin/java` dentro de cada subcarpeta). */
+function systemJavaDirs(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter(Boolean)
+    return roots.flatMap((r) => ['Java', 'Eclipse Adoptium', 'Microsoft', 'Zulu', 'Amazon Corretto', 'BellSoft'].map((n) => path.join(r, n)))
   }
-  return null
+  return ['/usr/lib/jvm', '/usr/java', '/opt/java', '/opt/jdk', path.join(os.homedir(), '.sdkman', 'candidates', 'java')]
+}
+
+function javasIn(dir, platform) {
+  const out = []
+  let names = []
+  try { names = fs.readdirSync(dir) } catch { return out }
+  for (const n of names.slice(0, 40)) {
+    for (const rel of [['bin', exe(platform)], ['Contents', 'Home', 'bin', exe(platform)]]) {
+      const f = path.join(dir, n, ...rel)
+      if (fs.existsSync(f)) out.push(f)
+    }
+  }
+  return out
 }
 
 /**
- * Busca un Java que sirva para `major` (o más nuevo). Orden: el que fija el entorno (solo pruebas), el de Pchat con ESA versión, `JAVA_HOME`, `java` del PATH.
+ * Busca el Java más nuevo (de al menos `minMajor`) que haya en el equipo. Orden de búsqueda: el que fija el entorno (HUMBLECHAT_JAVA),
+ * `JAVA_HOME`, `java` del PATH y las carpetas habituales del sistema.
  * @returns {Promise<{file:string, major:number, source:string}|null>}
  */
-async function findJava(major, { runtimesDir, env = process.env, platform = process.platform, probe = (f) => probeJava(f, { env }) } = {}) {
+async function findJava(minMajor = 8, { env = process.env, platform = process.platform, probe = (f) => probeJava(f, { env }), dirs } = {}) {
   const cands = []
   if (env.HUMBLECHAT_JAVA) cands.push({ file: env.HUMBLECHAT_JAVA, source: 'env' })
-  if (runtimesDir) { const f = findJavaIn(path.join(runtimesDir, `jre-${major}`), platform); if (f) cands.push({ file: f, source: 'pchat' }) }
   if (env.JAVA_HOME) cands.push({ file: path.join(env.JAVA_HOME, 'bin', exe(platform)), source: 'JAVA_HOME' })
   cands.push({ file: exe(platform), source: 'PATH' })
-  for (const c of cands) {
-    const got = await probe(c.file)
-    if (got && got >= major) return { file: c.file, major: got, source: c.source }
-  }
-  return null
+  for (const d of dirs || systemJavaDirs(platform, env)) for (const f of javasIn(d, platform)) cands.push({ file: f, source: 'sistema' })
+  const seen = new Set()
+  const list = cands.filter((c) => !seen.has(c.file) && seen.add(c.file)).slice(0, 12)
+  const got = await Promise.all(list.map(async (c) => ({ ...c, major: await probe(c.file) })))
+  const ok = got.filter((c) => c.major && c.major >= minMajor)
+  if (env.HUMBLECHAT_JAVA && ok[0]?.source === 'env') return { file: ok[0].file, major: ok[0].major, source: 'env' } // lo que se fija a mano manda
+  ok.sort((a, b) => b.major - a.major)
+  return ok[0] ? { file: ok[0].file, major: ok[0].major, source: ok[0].source } : null
 }
 
-const OS = { linux: 'linux', win32: 'windows', darwin: 'mac' }
-const ARCH = { x64: 'x64', arm64: 'aarch64' }
-
-/** Qué descargar de Adoptium para esta máquina y esta versión de Java. Lanza si no hay. */
-async function adoptiumAsset(major, { platform = process.platform, arch = process.arch, getJson = fetchJson, signal } = {}) {
-  const os = OS[platform]
-  const ar = ARCH[arch]
-  if (!os || !ar) throw new Error(`Este equipo (${platform} ${arch}) no tiene Java oficial para descargar automáticamente: instálalo tú.`)
-  const url = `https://api.adoptium.net/v3/assets/latest/${major}/hotspot?architecture=${ar}&image_type=jre&os=${os}&vendor=eclipse`
-  const list = await getJson(url, { allowHost: ALLOW, signal })
-  const pkg = Array.isArray(list) ? list.map((x) => x?.binary?.package).find((p) => p && typeof p.link === 'string' && /^[0-9a-f]{64}$/i.test(p.checksum || '') && /\.(tar\.gz|zip)$/.test(p.name || '')) : null
-  if (!pkg) throw new Error(`No hay un Java ${major} oficial para este equipo.`)
-  return { link: pkg.link, sha256: pkg.checksum.toLowerCase(), name: pkg.name, size: Number(pkg.size) || 0 }
-}
-
-/** Extrae un .tar.gz o .zip con `tar` (en Windows 10+ y Linux viene con el sistema). */
-function extract(archive, dir, { run = execFile } = {}) {
-  return new Promise((resolve, reject) => {
-    fs.mkdirSync(dir, { recursive: true })
-    run('tar', ['-xf', archive, '-C', dir], { timeout: 5 * 60_000, windowsHide: true }, (err, _o, stderr) => {
-      if (err) reject(new Error('No se pudo descomprimir Java: ' + String(stderr || err.message).slice(0, 200)))
-      else resolve()
-    })
-  })
-}
-
-/**
- * Deja un Java listo para `major` y devuelve su ruta. Si ya hay uno que sirva, no descarga nada.
- * @param {number} major
- * @param {{runtimesDir:string, onStep?:(s:{step:string, done?:number, total?:number})=>void, signal?:AbortSignal, platform?:string, arch?:string, env?:object, probe?:Function, getJson?:Function, dl?:Function, untar?:Function}} o
- */
-async function ensureJava(major, o) {
-  const have = await findJava(major, o)
-  if (have) return have
-  const platform = o.platform || process.platform
-  const dl = o.dl || download
-  const untar = o.untar || extract
-  const asset = await adoptiumAsset(major, { platform, arch: o.arch, getJson: o.getJson, signal: o.signal })
-  const target = path.join(o.runtimesDir, `jre-${major}`)
-  const tmpDir = `${target}.tmp`
-  const archive = path.join(o.runtimesDir, asset.name)
-  await fs.promises.rm(tmpDir, { recursive: true, force: true })
-  await dl(asset.link, archive, { allowHost: ALLOW, sha256: asset.sha256, size: asset.size || undefined, signal: o.signal, maxBytes: 400 * 1024 * 1024, onProgress: (done, total) => o.onStep?.({ step: 'java', done, total }) })
-  o.onStep?.({ step: 'java-unpack' })
-  try {
-    await untar(archive, tmpDir)
-    const f = findJavaIn(tmpDir, platform)
-    if (!f) throw new Error('El Java descargado no trae el programa esperado.')
-    await fs.promises.rm(target, { recursive: true, force: true })
-    await fs.promises.rename(tmpDir, target)
-  } finally {
-    await fs.promises.rm(archive, { force: true }).catch(() => {})
-    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
-  }
-  const file = findJavaIn(target, platform)
-  const got = file && await (o.probe || ((f) => probeJava(f, { env: o.env })))(file)
-  if (!file || !got || got < major) throw new Error('El Java descargado no arranca en este equipo.')
-  return { file, major: got, source: 'download' }
-}
-
-module.exports = { parseJavaMajor, probeJava, findJava, findJavaIn, adoptiumAsset, extract, ensureJava, ALLOW }
+module.exports = { parseJavaMajor, probeJava, findJava, systemJavaDirs }

@@ -1,5 +1,5 @@
 'use strict'
-// Servidor de juego FALSO, solo para pruebas (HUMBLECHAT_FAKE_GAME=1). Hace lo mismo que el proveedor de Minecraft sin descargar nada:
+// Servidor de juego FALSO, solo para pruebas (HUMBLECHAT_FAKE_GAME=1). Hace lo mismo que Minecraft sin necesitar Java ni el juego:
 // un proceso de Node que escucha en 127.0.0.1, habla como la consola de Minecraft («Done», «joined the game», `stop`) y contesta a un
 // «STATUS» con cuánta gente hay. Así las pruebas ejercitan el gestor, el cableado y la interfaz de verdad (procesos reales, puertos reales).
 const fs = require('fs')
@@ -56,24 +56,13 @@ function ping(port, { timeoutMs = 2000 } = {}) {
   })
 }
 
+/** Sustituye a Minecraft en las pruebas (HUMBLECHAT_FAKE_GAME=1): mismas reglas de EULA y configuración, pero arranca el servidor falso en vez de Java. */
 module.exports = {
-  id: 'minecraft', name: 'Minecraft', get defaultPort() { return Number(process.env.HUMBLECHAT_FAKE_GAME_PORT) || 25565 }, protos: ['tcp'], eulaUrl: mc.eulaUrl, tip: mc.tip, isVersion: mc.isVersion,
-  parseLine: mc.parseLine, ping, SCRIPT,
-  async prepare(server, { dir, onStep }) {
-    fs.mkdirSync(dir, { recursive: true })
-    const ms = Number(process.env.HUMBLECHAT_FAKE_GAME_PREP_MS) || 0
-    onStep?.({ step: 'game', version: '1.99', done: 0, total: 100 })
-    if (ms) await new Promise((r) => setTimeout(r, ms))
-    onStep?.({ step: 'game', version: '1.99', done: 100, total: 100 })
-    if (server.eula !== true) throw new Error('Hay que aceptar el EULA de Minecraft para tener un servidor.')
-    fs.writeFileSync(path.join(dir, 'server.jar'), 'fake')
-    fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n')
-    return { version: '1.99', java: null }
-  },
-  launch(server, { dir }) {
-    mc.writeProperties(dir, { port: server.port, maxPlayers: server.maxPlayers, motd: server.name })
+  id: 'minecraft', eulaUrl: mc.eulaUrl, parseLine: mc.parseLine, ping, SCRIPT,
+  before: mc.before, eulaAccepted: mc.eulaAccepted,
+  launch(rec, { dir }) {
     const file = path.join(dir, 'fake-server.js') // en un archivo (y no con `-e`): así no hay nada que escapar en la línea de órdenes de Windows
     fs.writeFileSync(file, SCRIPT)
-    return { cmd: process.execPath, args: [file, String(server.port), String(Number(process.env.HUMBLECHAT_FAKE_GAME_BOOT_MS) || 400)], cwd: dir, env: { ELECTRON_RUN_AS_NODE: '1' } }
+    return { cmd: process.execPath, args: [file, String(rec.port), String(Number(process.env.HUMBLECHAT_FAKE_GAME_BOOT_MS) || 400)], cwd: dir, env: { ELECTRON_RUN_AS_NODE: '1' } }
   }
 }

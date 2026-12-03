@@ -1,21 +1,18 @@
 'use strict'
-// Servidores de juego integrados: el proveedor de Minecraft (src/core/games/minecraft.js) y el gestor (src/core/gamehost.js).
-// El gestor se prueba con procesos REALES (el servidor falso de src/core/games/fake.js habla como la consola de Minecraft) y puertos reales;
-// el proveedor, con un «Mojang» de mentira (sin red) y un servidor de «Server List Ping» hecho a mano.
+// Servidores de juego propios: la plantilla de Minecraft (src/core/games/minecraft.js) y el gestor (src/core/gamehost.js).
+// El gestor se prueba con procesos REALES y puertos reales, sin Java ni el juego: un programa de Node hace de servidor (genérico, que se da por
+// encendido cuando abre el puerto) y otro habla como la consola de Minecraft (src/core/games/fake.js). No hay red ni descargas.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const net = require('node:net')
+const dgram = require('node:dgram')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const mc = require('../src/core/games/minecraft')
 const fake = require('../src/core/games/fake')
-const { GameHost, tighten, LIMITS, defaultRamMb, friendly } = require('../src/core/gamehost')
-const { DownloadError } = require('../src/core/download')
+const { GameHost, tighten, LIMITS, defaultRamMb, portFree, probePort, NO_JAVA } = require('../src/core/gamehost')
 
-// Cada proceso de prueba parte de su propio puerto: varios archivos de prueba corren a la vez y no deben pelearse por el 25565
-process.env.HUMBLECHAT_FAKE_GAME_PORT = String(20000 + Math.floor(Math.random() * 20000) * 1)
-const BASE = Number(process.env.HUMBLECHAT_FAKE_GAME_PORT)
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hc-games-'))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, ms = 8000, what = 'condición') {
@@ -27,85 +24,38 @@ async function until(fn, ms = 8000, what = 'condición') {
     await sleep(25)
   }
 }
+const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
 
-// ───────────── Proveedor de Minecraft ─────────────
-const SHA1 = 'a'.repeat(40)
-function mojang({ meta = {}, manifest = {} } = {}) {
-  const seen = []
-  const getJson = async (url, o) => {
-    seen.push([url, o?.allowHost])
-    if (url === 'https://launchermeta.mojang.com/mc/game/version_manifest_v2.json') {
-      return { latest: { release: '1.21.4', snapshot: '25w01a' }, versions: [{ id: '25w01a', type: 'snapshot', url: 'https://piston-meta.mojang.com/s' }, { id: '1.21.4', type: 'release', url: 'https://piston-meta.mojang.com/v/1.21.4.json' }, { id: '1.20.1', type: 'release', url: 'https://piston-meta.mojang.com/v/1.20.1.json' }], ...manifest }
-    }
-    if (url.endsWith('/1.21.4.json')) return { downloads: { server: { url: 'https://piston-data.mojang.com/v1/objects/x/server.jar', sha1: SHA1, size: 1234 } }, javaVersion: { majorVersion: 21 }, ...meta }
-    if (url.endsWith('/1.20.1.json')) return { downloads: { server: { url: 'https://piston-data.mojang.com/v1/objects/y/server.jar', sha1: 'b'.repeat(40), size: 99 } }, javaVersion: { majorVersion: 17 } }
-    throw new Error('url inesperada ' + url)
-  }
-  return { getJson, seen }
-}
-
-test('minecraft.resolve: última versión estable (no las instantáneas), huella, tamaño y Java que pide', async () => {
-  const { getJson, seen } = mojang()
-  const r = await mc.resolve('latest', { getJson })
-  assert.deepEqual(r, { id: '1.21.4', url: 'https://piston-data.mojang.com/v1/objects/x/server.jar', sha1: SHA1, size: 1234, java: 21 })
-  assert.ok(seen.every(([, allow]) => allow.includes('piston-meta.mojang.com')), 'siempre con la lista de servidores de Mojang')
-  assert.equal((await mc.resolve('1.20.1', { getJson })).java, 17)
-  await assert.rejects(mc.resolve('25w01a', { getJson }), /no existe o no es una versión estable/)
-  await assert.rejects(mc.resolve('9.9.9', { getJson }), /no existe/)
-})
-
-test('minecraft.resolve: sin huella válida o sin servidor para esa versión, error (nada se descarga a ciegas)', async () => {
-  await assert.rejects(mc.resolve('latest', mojang({ meta: { downloads: { server: { url: 'https://piston-data.mojang.com/x', sha1: 'zz', size: 5 } } } })), /no ofrece servidor/)
-  await assert.rejects(mc.resolve('latest', mojang({ meta: { downloads: {} } })), /no ofrece servidor/)
-  await assert.rejects(mc.resolve('latest', mojang({ manifest: { versions: [] } })), /No he podido ver las versiones/)
-})
-
-test('minecraft.isVersion', () => {
-  for (const v of ['1.21.4', '1.20', '24w14a', '1.8.9']) assert.equal(mc.isVersion(v), true, v)
-  for (const v of ['', '../../x', '1.21; rm -rf /', 'a'.repeat(40), null, 7]) assert.equal(mc.isVersion(v), false, String(v))
-})
-
-test('minecraft.prepare: baja el jar CON la huella y la lista de Mojang; el EULA solo se escribe si la persona lo aceptó', async () => {
-  const dir = tmp(); const calls = []
-  const dl = async (url, dest, o) => { calls.push({ url, o }); fs.writeFileSync(dest, 'jar') }
-  const steps = []
-  const r = await mc.prepare({ version: 'latest', eula: true }, { dir, onStep: (s) => steps.push(s), dl, getJson: mojang().getJson })
-  assert.deepEqual(r, { version: '1.21.4', java: 21 })
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].o.sha1, SHA1); assert.equal(calls[0].o.size, 1234)
-  assert.deepEqual(calls[0].o.allowHost, mc.ALLOW)
-  assert.match(fs.readFileSync(path.join(dir, 'eula.txt'), 'utf8'), /^eula=true$/m)
-  assert.ok(steps.some((s) => s.step === 'game' && s.version === '1.21.4'))
-
-  const dir2 = tmp(); let touched = false
-  await assert.rejects(mc.prepare({ version: 'latest', eula: false }, { dir: dir2, dl: async () => { touched = true }, getJson: mojang().getJson }), /EULA/)
-  await assert.rejects(mc.prepare({ version: 'latest' }, { dir: dir2, dl: async () => { touched = true }, getJson: mojang().getJson }), /EULA/)
-  assert.equal(touched, false, 'sin aceptar el EULA ni se descarga')
-  assert.equal(fs.existsSync(path.join(dir2, 'eula.txt')), false)
-})
-
+// ───────────── La plantilla de Minecraft ─────────────
 test('minecraft.writeProperties: fija server-ip=127.0.0.1, el puerto y sin consola remota, aunque el archivo diga otra cosa; conserva lo demás', () => {
   const dir = tmp()
-  fs.writeFileSync(path.join(dir, 'server.properties'), '#Minecraft server properties\nserver-ip=0.0.0.0\nserver-port=1\nenable-rcon=true\nrcon.password=hola\ndifficulty=hard\nmax-players=3\nlevel-name=mi mundo\n')
-  mc.writeProperties(dir, { port: 25570, maxPlayers: 0, motd: 'Hola\nmundo \\u00a7' })
-  const p = Object.fromEntries(fs.readFileSync(path.join(dir, 'server.properties'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(/=(.*)/s).slice(0, 2)))
-  assert.equal(p['server-ip'], '127.0.0.1')
-  assert.equal(p['server-port'], '25570')
-  assert.equal(p['enable-rcon'], 'false')
-  assert.equal(p['enable-query'], 'false')
-  assert.equal(p.difficulty, 'hard'); assert.equal(p['level-name'], 'mi mundo'); assert.equal(p['max-players'], '3')
-  assert.ok(!p.motd.includes('\n'))
-  mc.writeProperties(dir, { port: 25571, maxPlayers: 12 })
-  assert.match(fs.readFileSync(path.join(dir, 'server.properties'), 'utf8'), /^max-players=12$/m)
+  fs.writeFileSync(path.join(dir, 'server.properties'), '#Minecraft server properties\nserver-ip=0.0.0.0\nserver-port=1\nenable-rcon=true\nrcon.password=hola\ndifficulty=hard\nmax-players=3\nlevel-name=mi mundo\nmotd=Mi propio mensaje\n')
+  mc.writeProperties(dir, { port: 25570, maxPlayers: 0, motd: 'Hola\nmundo' })
+  const read = () => Object.fromEntries(fs.readFileSync(path.join(dir, 'server.properties'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(/=(.*)/s).slice(0, 2)))
+  const p = read()
+  assert.equal(p['server-ip'], '127.0.0.1'); assert.equal(p['server-port'], '25570'); assert.equal(p['enable-rcon'], 'false'); assert.equal(p['enable-query'], 'false')
+  assert.equal(p.difficulty, 'hard'); assert.equal(p['level-name'], 'mi mundo'); assert.equal(p['max-players'], '3'); assert.equal(p.motd, 'Mi propio mensaje', 'no pisa el mensaje de la persona')
+  assert.ok(!('online-mode' in p), 'sin pedirlo, no toca online-mode')
+  mc.writeProperties(dir, { port: 25571, maxPlayers: 12, offline: true })
+  assert.equal(read()['max-players'], '12'); assert.equal(read()['online-mode'], 'false')
+  mc.writeProperties(dir, { port: 25571, offline: false })
+  assert.equal(read()['online-mode'], 'true')
+  const d2 = tmp(); mc.writeProperties(d2, { port: 25565, motd: 'Hola\nmundo' })
+  const motd = fs.readFileSync(path.join(d2, 'server.properties'), 'utf8').split('\n').find((l) => l.startsWith('motd='))
+  assert.equal(motd, 'motd=Hola mundo', 'un salto de línea en el nombre no se cuela como otra propiedad')
 })
 
-test('minecraft.launch: argumentos en lista (sin shell), memoria acotada y dentro de la carpeta del servidor', () => {
-  const dir = tmp()
-  const l = mc.launch({ ramMb: 4096, port: 25565, maxPlayers: 10, name: 'x' }, { java: '/usr/bin/java', dir })
-  assert.equal(l.cmd, '/usr/bin/java'); assert.equal(l.cwd, dir)
-  assert.deepEqual(l.args, ['-Xms1024M', '-Xmx4096M', '-jar', 'server.jar', 'nogui'])
-  assert.deepEqual(mc.launch({ ramMb: 1, port: 25565 }, { java: 'j', dir }).args.slice(0, 2), ['-Xms512M', '-Xmx512M'])
-  assert.equal(mc.launch({ ramMb: 1e9, port: 25565 }, { java: 'j', dir }).args[1], '-Xmx65536M')
+test('minecraft.before: el EULA solo se escribe si la persona lo aceptó; sin él (y sin uno ya aceptado en la carpeta) no se arranca', () => {
+  const d = tmp()
+  assert.throws(() => mc.before({ port: 25565, name: 'x' }, { dir: d }), /EULA/)
+  assert.equal(fs.existsSync(path.join(d, 'eula.txt')), false)
+  assert.equal(fs.existsSync(path.join(d, 'server.properties')), false, 'ni se toca la configuración')
+  mc.before({ eula: true, port: 25566, name: 'x', offline: true }, { dir: d })
+  assert.match(fs.readFileSync(path.join(d, 'eula.txt'), 'utf8'), /^eula=true$/m)
+  assert.match(fs.readFileSync(path.join(d, 'server.properties'), 'utf8'), /^online-mode=false$/m)
+  const d2 = tmp(); fs.writeFileSync(path.join(d2, 'eula.txt'), 'eula=true\n')
+  mc.before({ port: 25567, name: 'y' }, { dir: d2 }) // ya lo había aceptado a mano
+  assert.equal(mc.eulaAccepted(d2), true); assert.equal(mc.eulaAccepted(tmp()), false)
 })
 
 test('minecraft.parseLine: lo que dice la consola de un servidor real', () => {
@@ -118,22 +68,22 @@ test('minecraft.parseLine: lo que dice la consola de un servidor real', () => {
   assert.deepEqual(P('[12:00:01] [Server thread/WARN]: **** FAILED TO BIND TO PORT!'), { e: 'failed', why: 'port' })
   assert.deepEqual(P('[12:00:01] [ServerMain/WARN]: You need to agree to the EULA in order to run the server.'), { e: 'failed', why: 'eula' })
   assert.deepEqual(P('java.lang.UnsupportedClassVersionError: net/minecraft/server/Main'), { e: 'failed', why: 'java' })
+  assert.deepEqual(P('Error: LinkageError ... class file version 69.0, this version of the Java Runtime only recognizes class file versions up to 65.0'), { e: 'failed', why: 'java', java: 25 })
   assert.deepEqual(P('Exception in thread "main" java.lang.OutOfMemoryError: Java heap space'), { e: 'failed', why: 'memory' })
-  assert.equal(P('[12:00:01] [Server thread/INFO]: <Steve> Done (1s)! lo dijo en el chat'), null) // un mensaje de chat NO es el aviso de «listo»
+  assert.equal(P('[12:00:01] [Server thread/INFO]: <Steve> Done (1s)! lo dijo en el chat'), null)
   assert.equal(P('[12:00:01] [Server thread/INFO]: Preparing level "world"'), null)
   assert.equal(P(''), null)
 })
 
-test('minecraft.ping: Server List Ping contra un servidor hecho a mano', async () => {
+test('minecraft.ping: Server List Ping contra un servidor hecho a mano (la respuesta llega partida en dos trozos)', async () => {
   const varint = (n) => { const b = []; do { let x = n & 0x7f; n >>>= 7; if (n) x |= 0x80; b.push(x) } while (n); return Buffer.from(b) }
   const json = JSON.stringify({ version: { name: '1.21.4', protocol: 769 }, players: { max: 20, online: 3 }, description: { text: 'hola' } })
   let got = null
   const srv = net.createServer((c) => {
     let buf = Buffer.alloc(0)
     c.on('data', (d) => {
-      buf = Buffer.concat([buf, d])
-      got = buf
-      if (buf.length >= 4) { // handshake + status request recibidos: se contesta partido en dos trozos (también hay que juntarlos)
+      buf = Buffer.concat([buf, d]); got = buf
+      if (buf.length >= 4) {
         const body = Buffer.concat([varint(0), varint(Buffer.byteLength(json)), Buffer.from(json)])
         const all = Buffer.concat([varint(body.length), body])
         c.write(all.subarray(0, 5)); setTimeout(() => c.write(all.subarray(5)), 30)
@@ -142,8 +92,7 @@ test('minecraft.ping: Server List Ping contra un servidor hecho a mano', async (
   })
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   const port = srv.address().port
-  const r = await mc.ping(port)
-  assert.deepEqual(r, { online: 3, max: 20, version: '1.21.4' })
+  assert.deepEqual(await mc.ping(port), { online: 3, max: 20, version: '1.21.4' })
   assert.equal(got[1], 0x00, 'el primer paquete es el «handshake»')
   srv.close()
   assert.equal(await mc.ping(port, { timeoutMs: 500 }), null, 'sin servidor, null')
@@ -157,254 +106,335 @@ test('minecraft.ping: un servidor que contesta basura no cuelga ni lanza', async
 })
 
 // ───────────── Gestor ─────────────
+const LIM = { START_MS: 6000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200 }
 function host(extra = {}) {
   const dir = tmp()
-  const h = new GameHost({ dir, providers: { minecraft: fake }, limits: { START_MS: 5000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200 }, ...extra })
+  const h = new GameHost({ dir, hooks: { minecraft: fake }, limits: LIM, ...extra })
   return { h, dir }
 }
-const events = (h) => { const log = []; h.on('change', () => log.push(h.list().map((s) => s.status).join(','))); return log }
 const stopAll = (h) => h.shutdown().catch(() => {})
 
+/** Un servidor GENÉRICO: un programa de Node que abre el puerto (como cualquier juego) y atiende a quien se conecte. */
+function genericServer({ boot = 300, extra = '' } = {}) {
+  const srvDir = tmp()
+  const script = path.join(srvDir, 'srv.js')
+  fs.writeFileSync(script, `
+    const net = require('net'); const port = +process.argv[2]; const boot = +process.argv[3] || 0
+    const who = new Set()
+    console.log('arrancando')
+    const s = net.createServer((c) => { who.add(c); c.on('close', () => who.delete(c)); c.on('error', () => {}); c.on('data', (d) => c.write(d)) })
+    ${extra}
+    setTimeout(() => s.listen(port, '127.0.0.1', () => console.log('escuchando')), boot)
+  `)
+  return { srvDir, script, o: (port, over = {}) => ({ name: 'Mi juego', dir: srvDir, file: process.execPath, kind: 'exe', args: [script, String(port), String(boot)], port, start: true, ...over }) }
+}
+
 test('defaultRamMb y tighten', () => {
-  assert.equal(defaultRamMb(16 * 1024 ** 3), 4096)
-  assert.equal(defaultRamMb(8 * 1024 ** 3), 2048)
-  assert.equal(defaultRamMb(2 * 1024 ** 3), 1024)
+  assert.equal(defaultRamMb(16 * 1024 ** 3), 4096); assert.equal(defaultRamMb(8 * 1024 ** 3), 2048); assert.equal(defaultRamMb(2 * 1024 ** 3), 1024)
   assert.equal(tighten(LIMITS, { START_MS: 100, MAX_SERVERS: 99, STOP_MS: -5, X: 1 }).START_MS, 100)
   assert.equal(tighten(LIMITS, { MAX_SERVERS: 99 }).MAX_SERVERS, LIMITS.MAX_SERVERS, 'solo se puede acortar')
   assert.equal(tighten(LIMITS, { STOP_MS: -5 }).STOP_MS, LIMITS.STOP_MS)
 })
 
-test('friendly: los errores de descarga se dicen en llano', () => {
-  assert.match(friendly(new DownloadError('net', 'x')), /No hay conexión/)
-  assert.match(friendly(new DownloadError('hash', 'x')), /no coincide con lo oficial/)
-  assert.equal(friendly(new Error('algo')), 'algo')
+test('portFree y probePort ven TCP y UDP de verdad', async () => {
+  const p = await freePort()
+  assert.equal(await portFree(p), true); assert.equal(await probePort(p, ['tcp']), false)
+  const s = net.createServer(); await new Promise((r) => s.listen(p, '127.0.0.1', r))
+  assert.equal(await portFree(p), false); assert.equal(await probePort(p, ['tcp']), true)
+  await new Promise((r) => s.close(r))
+  const u = dgram.createSocket('udp4'); await new Promise((r) => u.bind(p, '127.0.0.1', r))
+  assert.equal(await portFree(p, ['udp']), false); assert.equal(await portFree(p, ['tcp']), true)
+  assert.equal(await probePort(p, ['udp']), true)
+  await new Promise((r) => u.close(r))
+  assert.equal(await probePort(p, ['udp']), false)
 })
 
-test('ciclo completo: crear → preparando → encendido (de verdad escuchando solo en 127.0.0.1) → jugadores → apagar guardando', async () => {
-  const { h, dir } = host()
-  const log = events(h)
+test('servidor GENÉRICO, ciclo completo: crear → arrancando → encendido (porque abre el puerto) → apagar → volver a encender', async () => {
+  const { h } = host()
+  const g = genericServer({ boot: 500 })
+  const port = await freePort()
+  const seen = []
+  h.on('change', () => seen.push(h.list()[0]?.status))
   try {
-    const v = await h.create({ game: 'minecraft', name: '  Nuestro   mundo ', eula: true, ramMb: 1024, maxPlayers: 4 })
-    assert.equal(v.status, 'preparing'); assert.equal(v.name, 'Nuestro mundo'); assert.equal(v.maxPlayers, 4)
-    const id = v.id
-    await until(() => h.view(id).status === 'running', 8000, 'running')
-    const run = h.view(id)
-    assert.equal(run.version, '1.99'); assert.equal(run.error, null)
-    assert.ok(log.some((s) => s === 'preparing') && log.some((s) => s === 'starting') && log.some((s) => s === 'running'))
-
-    // El servidor de verdad escucha en 127.0.0.1 (y su server.properties lo fija)
-    const props = fs.readFileSync(path.join(dir, 'servers', id, 'server.properties'), 'utf8')
-    assert.match(props, /^server-ip=127\.0\.0\.1$/m)
-    assert.match(props, new RegExp(`^server-port=${run.port}$`, 'm'))
-    const c = net.connect({ host: '127.0.0.1', port: run.port })
-    await new Promise((r) => c.once('connect', r))
-    c.write('hello Steve\n')
-    await until(() => h.view(id).players.includes('Steve'), 4000, 'jugador')
-    assert.equal(h.view(id).online, 1)
-    await until(() => h.view(id).max === 10, 4000, 'ping')
-    c.destroy()
-    await until(() => h.view(id).players.length === 0 && h.view(id).online === 0, 4000, 'jugador se va')
-
-    assert.ok(h.managedPorts().has(run.port))
-    const done = await h.stop(id)
+    const v = await h.create(g.o(port))
+    assert.equal(v.status, 'starting'); assert.equal(v.kind, 'exe'); assert.equal(v.gameName, 'Servidor propio'); assert.equal(v.game, null); assert.deepEqual(v.protos, ['tcp'])
+    await until(() => h.view(v.id).status === 'running', 8000, 'encendido')
+    assert.ok(seen.includes('starting') && seen.includes('running'))
+    assert.ok(h.managedPorts().has(port)); assert.equal(h.logs(v.id)[0], 'arrancando')
+    // el juego de verdad responde por el puerto
+    const c = net.connect({ host: '127.0.0.1', port }); await new Promise((r) => c.once('connect', r))
+    c.write('hola'); assert.equal(await new Promise((r) => c.once('data', (d) => r(String(d)))), 'hola'); c.destroy()
+    const done = await h.stop(v.id)
     assert.equal(done.status, 'stopped'); assert.equal(done.error, null)
-    assert.equal(h.managedPorts().has(run.port), false, 'apagado = ya no es «mío»')
-    assert.equal(await until(async () => !(await require('../src/core/gamehost').portFree(run.port)) === false, 3000, 'puerto liberado'), true)
-    assert.ok(h.logs(id).some((l) => /Stopping the server/.test(l)), 'se apagó con el comando stop, no a la fuerza')
-
-    // vuelve a encender sin descargar nada otra vez
-    await h.start(id)
-    await until(() => h.view(id).status === 'running', 8000, 'running otra vez')
-    await h.stop(id)
+    assert.equal(h.managedPorts().has(port), false)
+    assert.equal(await until(() => portFree(port), 3000, 'puerto liberado'), true)
+    await h.start(v.id)
+    await until(() => h.view(v.id).status === 'running', 8000, 'encendido otra vez')
   } finally { await stopAll(h) }
 })
 
-test('crear: sin EULA, sin nombre, juego desconocido o versión rara se rechazan y no dejan nada', async () => {
-  const { h, dir } = host()
-  await assert.rejects(h.create({ game: 'minecraft', name: 'x', eula: false }), /condiciones de uso/)
-  await assert.rejects(h.create({ game: 'minecraft', name: 'x' }), /condiciones de uso/)
-  await assert.rejects(h.create({ game: 'minecraft', name: '   ', eula: true }), /nombre/)
-  await assert.rejects(h.create({ game: 'doom', name: 'x', eula: true }), /no está disponible/)
-  await assert.rejects(h.create({ game: 'minecraft', name: 'x', eula: true, version: '../../etc' }), /versión no es válida/)
+test('plantilla de Minecraft: se enciende por la consola («Done»), cuenta jugadores, se apaga con «stop» y escribe server.properties', async () => {
+  const { h } = host()
+  const mcDir = tmp(); fs.writeFileSync(path.join(mcDir, 'server.jar'), 'x')
+  const port = await freePort()
+  try {
+    const v = await h.create({ name: '  Nuestro   mundo ', dir: mcDir, file: path.join(mcDir, 'server.jar'), kind: 'jar', game: 'minecraft', port, maxPlayers: 4, eula: true, offline: true })
+    assert.equal(v.name, 'Nuestro mundo'); assert.equal(v.gameName, 'Minecraft'); assert.equal(v.status, 'starting')
+    await until(() => h.view(v.id).status === 'running', 8000, 'running')
+    const props = fs.readFileSync(path.join(mcDir, 'server.properties'), 'utf8')
+    assert.match(props, /^server-ip=127\.0\.0\.1$/m); assert.match(props, new RegExp(`^server-port=${port}$`, 'm')); assert.match(props, /^online-mode=false$/m)
+    assert.match(fs.readFileSync(path.join(mcDir, 'eula.txt'), 'utf8'), /^eula=true$/m)
+    const c = net.connect({ host: '127.0.0.1', port }); await new Promise((r) => c.once('connect', r)); c.write('hello Steve\n')
+    await until(() => h.view(v.id).players.includes('Steve') && h.view(v.id).online === 1, 4000, 'jugador')
+    await until(() => h.view(v.id).max === 10, 4000, 'ping')
+    c.destroy()
+    await until(() => h.view(v.id).players.length === 0 && h.view(v.id).online === 0, 4000, 'se va')
+    assert.equal((await h.stop(v.id)).status, 'stopped')
+    assert.ok(h.logs(v.id).some((l) => /Stopping the server/.test(l)), 'se apagó con el comando stop (guarda el mundo), no a la fuerza')
+    assert.ok(fs.existsSync(path.join(mcDir, 'server.jar')), 'sus archivos siguen donde estaban')
+  } finally { await stopAll(h) }
+})
+
+test('Minecraft sin EULA aceptado (ni ahora ni ya en la carpeta): no se crea; con eula.txt ya aceptado a mano, sí', async () => {
+  const { h } = host()
+  const d = tmp(); fs.writeFileSync(path.join(d, 'server.jar'), 'x')
+  const o = { name: 'mc', dir: d, file: path.join(d, 'server.jar'), kind: 'jar', game: 'minecraft', port: await freePort(), start: false }
+  await assert.rejects(h.create(o), /condiciones de uso/)
   assert.equal(h.list().length, 0)
-  assert.equal(fs.existsSync(path.join(dir, 'servers')), false)
+  fs.writeFileSync(path.join(d, 'eula.txt'), 'eula=true\n')
+  assert.equal((await h.create(o)).status, 'stopped')
+})
+
+test('crear: lo que no cuadra se rechaza y no deja nada', async () => {
+  const { h } = host()
+  const g = genericServer(); const p = await freePort()
+  const ok = g.o(p, { start: false })
+  await assert.rejects(h.create({ ...ok, name: '   ' }), /nombre/)
+  await assert.rejects(h.create({ ...ok, dir: path.join(g.srvDir, 'no-existe') }), /carpeta del servidor ya no está/)
+  await assert.rejects(h.create({ ...ok, dir: g.script }), /carpeta del servidor ya no está/)
+  await assert.rejects(h.create({ ...ok, file: path.join(g.srvDir, 'nada') }), /No encuentro el archivo/)
+  await assert.rejects(h.create({ ...ok, file: g.srvDir }), /No encuentro el archivo/)
+  await assert.rejects(h.create({ ...ok, kind: 'js' }), /tipo de archivo/)
+  await assert.rejects(h.create({ ...ok, game: 'doom' }), /no está en la lista/)
+  await assert.rejects(h.create({ ...ok, port: undefined }), /puerto/)
+  await assert.rejects(h.create({ ...ok, port: 80 }), /puerto/)
+  await assert.rejects(h.create({ ...ok, port: 70000 }), /puerto/)
+  await assert.rejects(h.create({ ...ok, args: 'a "sin cerrar' }), /comillas/)
+  assert.equal(h.list().length, 0)
+  await h.create(ok)
+  await assert.rejects(h.create({ ...ok, name: 'otro' }), /ya usa el puerto/)
+  assert.equal(h.list().length, 1)
+})
+
+test('por el catálogo: sin puerto, un juego conocido usa el suyo (y sus protocolos)', async () => {
+  const { h } = host()
+  const g = genericServer()
+  const v = await h.create({ ...g.o(0, { start: false, port: undefined, game: 'factorio' }) })
+  assert.equal(v.port, 34197); assert.deepEqual(v.protos, ['udp']); assert.equal(v.gameName, 'Factorio')
 })
 
 test('límites: máximo de servidores y de servidores encendidos a la vez', async () => {
-  const { h } = host({ limits: { MAX_SERVERS: 2, MAX_RUNNING: 1, START_MS: 5000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200 } })
+  const { h } = host({ limits: { ...LIM, MAX_SERVERS: 2, MAX_RUNNING: 1 } })
   try {
-    const a = await h.create({ game: 'minecraft', name: 'a', eula: true })
-    const b = await h.create({ game: 'minecraft', name: 'b', eula: true, start: false })
-    assert.notEqual(a.port, b.port, 'cada servidor, su puerto')
-    await assert.rejects(h.create({ game: 'minecraft', name: 'c', eula: true }), /Ya tienes 2 servidores/)
+    const g = genericServer()
+    const a = await h.create(g.o(await freePort(), { name: 'a' }))
+    const b = await h.create(g.o(await freePort(), { name: 'b', start: false }))
+    await assert.rejects(h.create(g.o(await freePort(), { name: 'c' })), /Ya tienes 2 servidores/)
     await until(() => h.view(a.id).status === 'running', 8000, 'a encendido')
-    await until(() => h.view(b.id).status === 'stopped', 8000, 'b preparado')
     await assert.rejects(h.start(b.id), /Ya tienes 1 servidores encendidos/)
-    await h.stop(a.id)
-    await h.start(b.id)
+    await h.stop(a.id); await h.start(b.id)
     await until(() => h.view(b.id).status === 'running', 8000, 'b encendido')
   } finally { await stopAll(h) }
 })
 
-test('puerto ocupado por otro programa: se elige otro libre y se avisa', async () => {
+test('puerto ocupado por otro programa: en un servidor genérico es un error claro; en Minecraft Pchat elige otro y avisa', async () => {
   const { h } = host()
-  const blocker = net.createServer()
-  await new Promise((r) => blocker.listen(BASE, '127.0.0.1', r)).catch(() => {})
+  const g = genericServer()
+  const p = await freePort(); const blocker = net.createServer(); await new Promise((r) => blocker.listen(p, '127.0.0.1', r))
+  let taken = null
   try {
-    const v = await h.create({ game: 'minecraft', name: 'p', eula: true, port: BASE, start: false })
-    if (blocker.listening) assert.notEqual(v.port, BASE, 'no se queda con un puerto ocupado')
-    await until(() => h.view(v.id).status === 'stopped', 8000, 'preparado')
-    // y si lo ocupan DESPUÉS de crearlo, al encender se mueve
-    const taken = net.createServer()
-    await new Promise((r) => taken.listen(h.view(v.id).port, '127.0.0.1', r))
+    const v = await h.create(g.o(p, { name: 'genérico' }))
+    await until(() => h.view(v.id).status === 'error', 6000, 'error')
+    assert.match(h.view(v.id).error, new RegExp(`puerto ${p} ya lo usa otro programa`))
+    const d = tmp(); fs.writeFileSync(path.join(d, 'server.jar'), 'x')
+    const mp = await freePort()
+    const m = await h.create({ name: 'mc', dir: d, file: path.join(d, 'server.jar'), kind: 'jar', game: 'minecraft', port: mp, eula: true, start: false })
+    taken = net.createServer(); await new Promise((r) => taken.listen(mp, '127.0.0.1', r))
+    await h.start(m.id)
+    await until(() => h.view(m.id).status === 'running', 8000, 'running')
+    assert.notEqual(h.view(m.id).port, mp); assert.match(h.view(m.id).note, /estaba ocupado/)
+  } finally { blocker.close(); taken?.close(); await stopAll(h) }
+})
+
+test('un servidor .jar sin Java en el equipo: el error dice qué hacer, y con Java se lanza con ESE Java', async () => {
+  const calls = []
+  const { EventEmitter } = require('node:events')
+  const spawn = (cmd, args, opts) => { calls.push({ cmd, args, opts }); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.stdin = { write() {}, on() {} }; c.pid = 0; c.kill = () => { c.emit('exit', 0, null) }; return c }
+  let java = null
+  const { h } = host({ findJava: async () => java, spawn })
+  const d = tmp(); fs.writeFileSync(path.join(d, 'x.jar'), 'x')
+  try {
+    const v = await h.create({ name: 'j', dir: d, file: path.join(d, 'x.jar'), kind: 'jar', port: await freePort(), ramMb: 2048 })
+    await until(() => h.view(v.id).status === 'error', 4000, 'error')
+    assert.equal(h.view(v.id).error, NO_JAVA); assert.match(NO_JAVA, /Instálalo/); assert.equal(calls.length, 0, 'sin Java no se lanza nada')
+    java = { file: '/opt/java/bin/java', major: 21 }
     await h.start(v.id)
-    await until(() => h.view(v.id).status === 'running', 8000, 'running')
-    const now = h.view(v.id)
-    assert.notEqual(now.port, v.port); assert.match(now.note, /estaba ocupado/)
-    taken.close()
-  } finally { blocker.close(); await stopAll(h) }
+    await until(() => calls.length === 1, 4000, 'lanzado')
+    assert.equal(calls[0].cmd, '/opt/java/bin/java'); assert.deepEqual(calls[0].args, ['-Xms1024M', '-Xmx2048M', '-jar', path.join(d, 'x.jar')]); assert.equal(calls[0].opts.cwd, d)
+  } finally { await stopAll(h) }
 })
 
 test('se cae solo: queda en «error» con un motivo claro; y se puede volver a encender', async () => {
-  const crash = { ...fake, launch: (s, o) => ({ ...fake.launch(s, o), args: ['-e', 'console.log("[00:00:00] [Server thread/INFO]: Starting"); setTimeout(() => { console.log("**** FAILED TO BIND TO PORT!"); process.exit(1) }, 150)'] }) }
-  const { h } = host({ providers: { minecraft: crash } })
+  const { h } = host()
+  const d = tmp(); const s = path.join(d, 'c.js'); fs.writeFileSync(s, 'console.log("hola"); setTimeout(() => process.exit(3), 150)')
   try {
-    const v = await h.create({ game: 'minecraft', name: 'c', eula: true })
+    const v = await h.create({ name: 'c', dir: d, file: process.execPath, kind: 'exe', args: [s], port: await freePort() })
     await until(() => h.view(v.id).status === 'error', 8000, 'error')
-    assert.match(h.view(v.id).error, /está ocupado por otro programa/)
-    assert.equal(h.managedPorts().size, 1, 'un servidor en error sigue contando como mío (su puerto no es «ajeno»)')
+    assert.match(h.view(v.id).error, /se cerró solo \(código 3\)/); assert.deepEqual(h.logs(v.id), ['hola'])
+    assert.equal(h.managedPorts().size, 0)
+    await h.start(v.id)
+    await until(() => h.view(v.id).status === 'error', 8000, 'otra vez')
   } finally { await stopAll(h) }
 })
 
-test('un programa que no existe → «error» entendible, sin lanzar', async () => {
-  const bad = { ...fake, launch: (s, o) => ({ ...fake.launch(s, o), cmd: path.join(tmp(), 'no-existe') }) }
-  const { h } = host({ providers: { minecraft: bad } })
+test('un archivo sin permiso de ejecución → error entendible, sin lanzar', { skip: process.platform === 'win32' }, async () => {
+  const { h } = host()
+  const d = tmp(); const f = path.join(d, 'juego'); fs.writeFileSync(f, 'no soy un programa', { mode: 0o644 })
   try {
-    const v = await h.create({ game: 'minecraft', name: 'c', eula: true })
+    const v = await h.create({ name: 'c', dir: d, file: f, kind: 'exe', port: await freePort() })
     await until(() => h.view(v.id).status === 'error', 8000, 'error')
-    assert.match(h.view(v.id).error, /No se pudo arrancar/)
+    assert.match(h.view(v.id).error, /No se pudo arrancar el servidor: el archivo no tiene permiso para ejecutarse/)
   } finally { await stopAll(h) }
 })
 
-test('no termina de arrancar: se corta a los START_MS', async () => {
-  const slow = { ...fake, launch: (s, o) => ({ ...fake.launch(s, o), args: ['-e', 'setInterval(() => {}, 1000)'] }) }
-  const { h } = host({ providers: { minecraft: slow }, limits: { START_MS: 600, STOP_MS: 500, KILL_MS: 300, POLL_MS: 100 } })
+test('encendido pero sin abrir nunca el puerto: se corta a los START_MS con un mensaje que apunta al puerto', async () => {
+  const { h } = host({ limits: { ...LIM, START_MS: 700, STOP_MS: 500, KILL_MS: 300 } })
+  const d = tmp(); const s = path.join(d, 'mudo.js'); fs.writeFileSync(s, 'setInterval(() => {}, 1000)')
   try {
-    const v = await h.create({ game: 'minecraft', name: 's', eula: true })
+    const p = await freePort()
+    const v = await h.create({ name: 's', dir: d, file: process.execPath, kind: 'exe', args: [s], port: p })
     await until(() => h.view(v.id).status === 'error', 8000, 'error por tiempo')
-    assert.match(h.view(v.id).error, /terminado de arrancar a tiempo/)
+    assert.match(h.view(v.id).error, new RegExp(`no ha abierto el puerto ${p} a tiempo`))
   } finally { await stopAll(h) }
 })
 
-test('apagar: si el servidor no hace caso a «stop», se corta a la fuerza tras el plazo', async () => {
-  const deaf = { ...fake, launch: (s, o) => ({ ...fake.launch(s, o), args: ['-e', 'console.log("[00:00:00] [Server thread/INFO]: Done (0.1s)! For help, type \\"help\\""); setInterval(() => {}, 1000)'] }) }
-  const { h } = host({ providers: { minecraft: deaf }, limits: { START_MS: 5000, STOP_MS: 400, KILL_MS: 300, POLL_MS: 5000 } })
+test('apagar: si no hace caso ni a la señal de terminar, se corta a la fuerza tras los plazos', { skip: process.platform === 'win32' }, async () => {
+  const { h } = host({ limits: { ...LIM, STOP_MS: 400, KILL_MS: 300 } })
+  const g = genericServer({ boot: 100, extra: "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)" })
   try {
-    const v = await h.create({ game: 'minecraft', name: 'd', eula: true })
+    const p = await freePort()
+    const v = await h.create(g.o(p))
     await until(() => h.view(v.id).status === 'running', 8000, 'running')
     const t0 = Date.now()
-    const r = await h.stop(v.id)
-    assert.equal(r.status, 'stopped')
-    assert.ok(Date.now() - t0 >= 350, 'esperó el plazo antes de cortar')
-    assert.ok(Date.now() - t0 < 4000)
+    assert.equal((await h.stop(v.id)).status, 'stopped')
+    assert.ok(Date.now() - t0 >= 650, 'esperó los dos plazos antes de cortar'); assert.ok(Date.now() - t0 < 5000)
+    assert.equal(await until(() => portFree(p), 3000, 'liberado'), true)
   } finally { await stopAll(h) }
 })
 
-test('fallo al preparar (sin conexión, descarga manipulada): «error» con el motivo y reintento posible', async () => {
-  let fail = new DownloadError('hash', 'x')
-  const flaky = { ...fake, prepare: async (s, o) => { if (fail) throw fail; return fake.prepare(s, o) } }
-  const { h } = host({ providers: { minecraft: flaky } })
+test('un start.sh que lanza el servidor como hijo: al apagar no queda nada vivo (se manda la señal a todo el grupo)', { skip: process.platform === 'win32' }, async () => {
+  const { h } = host()
+  const g = genericServer({ boot: 100 })
+  const p = await freePort()
+  const sh = path.join(g.srvDir, 'start.sh')
+  fs.writeFileSync(sh, `#!/bin/sh\n"${process.execPath}" "${g.script}" ${p} 100\necho terminado\n`, { mode: 0o755 })
   try {
-    const v = await h.create({ game: 'minecraft', name: 'f', eula: true })
-    await until(() => h.view(v.id).status === 'error', 8000, 'error')
-    assert.match(h.view(v.id).error, /no coincide con lo oficial/)
-    fail = null
-    await h.start(v.id)
-    await until(() => h.view(v.id).status === 'running', 8000, 'running tras reintentar')
-    assert.equal(h.view(v.id).error, null)
+    const v = await h.create({ name: 'sh', dir: g.srvDir, file: sh, kind: 'script', port: p })
+    await until(() => h.view(v.id).status === 'running', 8000, 'running')
+    assert.equal(await portFree(p), false)
+    await h.stop(v.id)
+    assert.equal(await until(() => portFree(p), 4000, 'el hijo también murió'), true)
   } finally { await stopAll(h) }
 })
 
-test('cancelar una preparación', async () => {
-  const slowPrep = { ...fake, prepare: (s, { signal }) => new Promise((_res, rej) => { signal.addEventListener('abort', () => rej(new DownloadError('abort', 'Cancelado.'))) }) }
-  const { h } = host({ providers: { minecraft: slowPrep } })
-  const v = await h.create({ game: 'minecraft', name: 'c', eula: true })
-  assert.equal(h.cancel(v.id), true)
-  await until(() => h.view(v.id).status === 'error', 3000, 'cancelado')
-  assert.equal(h.view(v.id).error, 'Cancelado.')
-  await h.shutdown()
+test('un servidor solo-UDP se da por encendido cuando el sistema lo ve escuchando', async () => {
+  const { h } = host({ limits: { ...LIM, START_MS: 20000 } })
+  const d = tmp(); const s = path.join(d, 'udp.js')
+  fs.writeFileSync(s, "const d = require('dgram').createSocket('udp4'); d.bind(+process.argv[2], '127.0.0.1', () => console.log('listo')); setInterval(() => {}, 1000)")
+  try {
+    const p = await freePort()
+    const v = await h.create({ name: 'u', dir: d, file: process.execPath, kind: 'exe', args: [s, String(p)], port: p, protos: ['udp'] })
+    assert.deepEqual(v.protos, ['udp'])
+    await until(() => h.view(v.id).status === 'running', 15000, 'encendido por UDP')
+    assert.equal((await h.stop(v.id)).status, 'stopped')
+  } finally { await stopAll(h) }
 })
 
-test('el registro sobrevive: al reabrir, los servidores siguen (apagados) y se pueden encender', async () => {
+test('el registro sobrevive: al reabrir, los servidores siguen (apagados) con sus ajustes y se pueden encender', async () => {
   const { h, dir } = host()
+  const g = genericServer()
   try {
-    const v = await h.create({ game: 'minecraft', name: 'Persistente', eula: true, ramMb: 1536, maxPlayers: 7, room: 'sala1', open: true })
+    const v = await h.create(g.o(await freePort(), { name: 'Persistente', ramMb: 1536, maxPlayers: 7, room: 'sala1', open: true }))
     await until(() => h.view(v.id).status === 'running', 8000, 'running')
     h.mark(v.id, { consented: true })
     await h.stop(v.id)
-    const again = new GameHost({ dir, providers: { minecraft: fake }, limits: { START_MS: 5000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200 } })
+    const again = new GameHost({ dir, hooks: { minecraft: fake }, limits: LIM })
     const w = again.view(v.id)
     assert.equal(w.status, 'stopped'); assert.equal(w.name, 'Persistente'); assert.equal(w.ramMb, 1536); assert.equal(w.maxPlayers, 7)
-    assert.equal(w.room, 'sala1'); assert.equal(w.open, true); assert.equal(w.consented, true)
+    assert.equal(w.room, 'sala1'); assert.equal(w.open, true); assert.equal(w.consented, true); assert.equal(w.dir, g.srvDir)
     await again.start(v.id)
     await until(() => again.view(v.id).status === 'running', 8000, 'running tras reabrir')
     await again.shutdown()
   } finally { await stopAll(h) }
 })
 
-test('un registro dañado o con datos raros no rompe nada ni se traga rutas ajenas', () => {
-  const dir = tmp()
-  fs.writeFileSync(path.join(dir, 'servers.json'), JSON.stringify({ v: 1, servers: [
-    { id: '../../etc/passwd', game: 'minecraft', name: 'x' }, { id: 'aaaaaaaaaaaa', game: 'doom', name: 'x' }, null, 'x',
-    { id: 'bbbbbbbbbbbb', game: 'minecraft', name: '\u0000‮evil', ramMb: 'mucha', maxPlayers: 99999, port: 80, open: 'sí' }
-  ] }))
-  const h = new GameHost({ dir, providers: { minecraft: fake } })
-  assert.deepEqual(h.list().map((s) => s.id), ['bbbbbbbbbbbb'])
-  const s = h.view('bbbbbbbbbbbb')
-  assert.ok(!/[\u0000‮]/.test(s.name)); assert.equal(s.maxPlayers, 100); assert.ok(s.port >= 1024); assert.equal(s.open, false)
-  fs.writeFileSync(path.join(dir, 'servers.json'), '{no es json')
-  assert.deepEqual(new GameHost({ dir, providers: { minecraft: fake } }).list(), [])
+test('los argumentos que escribió la persona van DESPUÉS de los de arranque y se guardan', async () => {
+  const { h } = host()
+  const g = genericServer()
+  const v = await h.create(g.o(await freePort(), { start: false, args: '-mundo "Mi mundo" -x' }))
+  assert.deepEqual(h.get(v.id).args, ['-mundo', 'Mi mundo', '-x'])
 })
 
-test('quitar: apaga, borra la carpeta (con el mundo) y lo olvida; con keepFiles la conserva', async () => {
+test('un registro dañado o con datos raros no rompe nada: rutas relativas, tipos o ids falsos se descartan', () => {
+  const dir = tmp()
+  const good = { id: 'bbbbbbbbbbbb', name: '\u0000‮evil', game: 'doom', dir: os.tmpdir(), file: process.execPath, kind: 'exe', ramMb: 'mucha', maxPlayers: 99999, port: 80, open: 'sí', args: ['a', 5, null] }
+  fs.writeFileSync(path.join(dir, 'servers.json'), JSON.stringify({ v: 2, servers: [
+    { ...good, id: '../../etc/passwd' }, { ...good, id: 'aaaaaaaaaaaa', dir: 'relativa' }, { ...good, id: 'cccccccccccc', file: '../x' }, { ...good, id: 'dddddddddddd', kind: 'rm -rf' }, null, 'x', good
+  ] }))
+  const h = new GameHost({ dir, hooks: {} })
+  assert.deepEqual(h.list().map((s) => s.id), ['bbbbbbbbbbbb'])
+  const s = h.view('bbbbbbbbbbbb')
+  assert.ok(!/[\u0000‮]/.test(s.name)); assert.equal(s.game, null); assert.equal(s.maxPlayers, 100); assert.ok(s.port >= 1024); assert.equal(s.open, false); assert.deepEqual(s.args, ['a', '5', 'null'])
+  fs.writeFileSync(path.join(dir, 'servers.json'), '{no es json')
+  assert.deepEqual(new GameHost({ dir, hooks: {} }).list(), [])
+  fs.writeFileSync(path.join(dir, 'servers.json'), JSON.stringify({ v: 1, servers: [good] })) // el formato anterior no se lee
+  assert.deepEqual(new GameHost({ dir, hooks: {} }).list(), [])
+})
+
+test('quitar: apaga y olvida el servidor, pero NUNCA borra sus archivos ni su mundo', async () => {
   const { h, dir } = host()
+  const g = genericServer()
   try {
-    const a = await h.create({ game: 'minecraft', name: 'a', eula: true })
+    fs.mkdirSync(path.join(g.srvDir, 'world')); fs.writeFileSync(path.join(g.srvDir, 'world', 'nivel.dat'), 'mi mundo')
+    const a = await h.create(g.o(await freePort()))
     await until(() => h.view(a.id).status === 'running', 8000, 'running')
-    const folder = path.join(dir, 'servers', a.id)
-    assert.ok(fs.existsSync(folder))
     assert.equal(await h.remove(a.id), true)
-    assert.equal(fs.existsSync(folder), false)
     assert.equal(h.view(a.id), null)
+    assert.equal(fs.readFileSync(path.join(g.srvDir, 'world', 'nivel.dat'), 'utf8'), 'mi mundo'); assert.ok(fs.existsSync(g.script))
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'servers.json'), 'utf8')).servers.length, 0)
     assert.equal(await h.remove(a.id), false)
-
-    const b = await h.create({ game: 'minecraft', name: 'b', eula: true, start: false })
-    await until(() => h.view(b.id).status === 'stopped', 8000, 'preparado')
-    await h.remove(b.id, { keepFiles: true })
-    assert.ok(fs.existsSync(path.join(dir, 'servers', b.id)))
   } finally { await stopAll(h) }
 })
 
-test('shutdown: apaga todos los servidores encendidos (guardando) y no deja procesos', async () => {
+test('shutdown: apaga todos los servidores encendidos y no deja procesos', async () => {
   const { h } = host()
-  const a = await h.create({ game: 'minecraft', name: 'a', eula: true })
-  const b = await h.create({ game: 'minecraft', name: 'b', eula: true })
+  const g = genericServer({ boot: 100 })
+  const ps = [await freePort(), await freePort()]
+  const a = await h.create(g.o(ps[0], { name: 'a' })); const b = await h.create(g.o(ps[1], { name: 'b' }))
   await until(() => h.view(a.id).status === 'running' && h.view(b.id).status === 'running', 10000, 'ambos')
-  const ports = [h.view(a.id).port, h.view(b.id).port]
   await h.shutdown()
   assert.deepEqual(h.list().map((s) => s.status), ['stopped', 'stopped'])
-  for (const p of ports) assert.equal(await until(async () => require('../src/core/gamehost').portFree(p), 3000, 'liberado ' + p), true)
+  for (const p of ps) assert.equal(await until(() => portFree(p), 3000, 'liberado ' + p), true)
 })
 
 test('mark: solo cambia lo permitido', async () => {
   const { h } = host()
-  const v = await h.create({ game: 'minecraft', name: 'm', eula: true, start: false })
-  assert.equal(h.mark(v.id, { open: true, consented: true, port: 1, eula: false, name: 'hack', prepared: false }), true)
+  const g = genericServer()
+  const v = await h.create(g.o(await freePort(), { start: false, name: 'm' }))
+  const port = h.get(v.id).port
+  assert.equal(h.mark(v.id, { open: true, consented: true, port: 1, kind: 'jar', file: '/bin/sh', dir: '/', args: ['x'], name: 'hack' }), true)
   const r = h.get(v.id)
   assert.equal(r.open, true); assert.equal(r.consented, true)
-  assert.notEqual(r.port, 1); assert.equal(r.eula, true); assert.equal(r.name, 'm')
+  assert.equal(r.port, port); assert.equal(r.kind, 'exe'); assert.equal(r.file, process.execPath); assert.equal(r.dir, g.srvDir); assert.equal(r.name, 'm')
   assert.equal(h.mark('nope', { open: true }), false)
-  await until(() => h.view(v.id).status === 'stopped', 8000, 'preparado')
-  await h.shutdown()
 })

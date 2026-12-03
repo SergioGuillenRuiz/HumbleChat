@@ -454,7 +454,7 @@ function setupIpc() {
   })
   const roomEntries = () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : [])
   games = createGameMain({
-    electron: require('electron'), consent, dataDir: app.getPath('userData'), getEntries: roomEntries, getRoomId: () => hub?.room?.id || null, send, log: (m) => console.log('[humblechat]', m)
+    electron: require('electron'), consent, getWin: () => win, dataDir: app.getPath('userData'), getEntries: roomEntries, getRoomId: () => hub?.room?.id || null, send, log: (m) => console.log('[humblechat]', m)
   })
   ports = createPortShare({
     electron: require('electron'), consent, getWin: () => win, getNode: () => node, getEntries: roomEntries,

@@ -57,11 +57,11 @@ contextBridge.exposeInMainWorld('humble', {
   portsLat: call('ports:lat'),
   // Servidores de juego que monta Pchat: la interfaz pide; abrir uno a la sala lo confirma SOLO la ventana de confirmación del proceso principal
   gsState: call('gs:state'),
-  gsVersions: call('gs:versions'),
+  gsPick: call('gs:pick'),
+  gsPickFile: call('gs:pickFile'),
   gsCreate: call('gs:create'),
   gsStart: call('gs:start'),
   gsStop: call('gs:stop'),
-  gsCancel: call('gs:cancel'),
   gsRemove: call('gs:remove'),
   gsLogs: call('gs:logs'),
   gsOpen: call('gs:open'),
