@@ -14,6 +14,7 @@ const S = { owner: null, custody: { items: [], pending: [] }, auto: { enabled: t
 let box = null
 let refreshTimer = null
 let render = null
+let advOpen = false // «Avanzado» abierto: sobrevive a los redibujados (si no, se cerraba solo mientras se usaba)
 const cards = new Map()
 
 export async function refreshRecovery() {
@@ -97,7 +98,7 @@ export function recoveryBox() {
         h('div.rec-text', h('div.rec-title', title), h('div.rec-sub', sub))),
       sw('recoveryAuto', 'Preparar mi recuperación sola', 'Se reparte entre amigos conectados y se repara si alguno falla.', true),
       sw('recoveryKeep', 'Guardar la parte que me pidan mis amigos', 'Sin avisos. Va cifrada y, por sí sola, no da acceso a nada.'),
-      h('details.ports-adv', { dataset: { recAdv: '1' } },
+      h('details.ports-adv', { dataset: { recAdv: '1' }, open: advOpen || undefined, ontoggle: (e) => { advOpen = e.currentTarget.open } },
         h('summary', 'Avanzado: elegir a mis amigos a mano'),
         h('p.muted', 'Elige tú quiénes guardan una parte y cuántos hacen falta. Lo que eliges a mano no se cambia solo.'),
         mine ? h('p.muted', { dataset: { recMine: String(mine) } }, `Tú guardas la parte de ${mine} ${mine === 1 ? 'persona' : 'personas'} (no se avisa de cada una a propósito).`) : null,
