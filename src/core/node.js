@@ -866,6 +866,7 @@ class ChatNode extends EventEmitter {
     this.emit('status', this.status())
     this.ports.peerJoined(peer) // lo que se haya compartido con él
     this.emit('peer-joined', peer.id)
+    this.lat.peerJoined(peer) // medida rápida de la latencia con el que acaba de conectar
   }
 
   /** Lo admitieron mientras estaba conectado: la misma conexión pasa a ser de un amigo, sin cortar ni volver a conectar. */

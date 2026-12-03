@@ -11,12 +11,14 @@
 const crypto = require('crypto')
 
 const HEX64 = /^[0-9a-f]{64}$/
-const mono = () => Number(process.hrtime.bigint() / 1_000_000n)
+const { performance } = require('perf_hooks')
+const mono = () => performance.now() // milisegundos con decimales: una latencia de red local de 0,4 ms no puede salir «0»
 
 const LIMITS = Object.freeze({
   PING_MS: 6000, // cada cuánto se mide con cada amigo
   TABLE_MS: 15000, // cada cuánto se cuenta la tabla
   KEEP: 7, // muestras que se guardan por amigo (se usa la mediana: un pico suelto no cuenta)
+  MIN_SAMPLES: 3, // hasta tener al menos estas muestras no se da ninguna medida: la primera, con la aplicación aún arrancando, puede salir muy inflada
   MAX_AGE_MS: 90_000, // una muestra o una tabla más vieja que esto se olvida
   MAX_RTT_MS: 10_000, // más que esto no es una latencia, es un corte
   MAX_TABLE: 64, // entradas de una tabla
@@ -130,6 +132,14 @@ class Latency {
     }
   }
 
+  /** Un miembro acaba de conectar: tres pings seguidos para tener una medida fiable en pocos segundos en vez de esperar al ritmo normal. */
+  peerJoined(peer) {
+    for (const wait of [400, 900, 1400]) {
+      const t = setTimeout(() => { if (!this.node.stopped && this.node.peers.get(peer.id) === peer && !peer.closed) this.ping(peer) }, wait)
+      t.unref?.()
+    }
+  }
+
   peerGone(id) {
     this.samples.delete(id)
     this.pending.delete(id)
@@ -143,7 +153,7 @@ class Latency {
     const out = {}
     for (const peer of this._peers()) {
       const list = (this.samples.get(peer.id) || []).filter((s) => t - s.at <= this.limits.MAX_AGE_MS).map((s) => s.ms).sort((a, b) => a - b)
-      if (list.length) out[peer.id] = Math.round(list[Math.floor(list.length / 2)] * 10) / 10
+      if (list.length >= this.limits.MIN_SAMPLES) out[peer.id] = Math.round(list[Math.floor(list.length / 2)] * 10) / 10
     }
     return out
   }

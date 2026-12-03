@@ -174,6 +174,37 @@ test('tres nodos reales se miden entre sí, se cuentan sus tablas y la recomenda
   }
 })
 
+test('no se da ninguna latencia hasta tener varias muestras (la primera, con la aplicación arrancando, puede salir inflada), y al conectar se miden enseguida', async () => {
+  const testnet = await createTestnet(3)
+  const key = crypto.randomBytes(32).toString('hex')
+  const nodes = []
+  try {
+    for (let i = 0; i < 2; i++) {
+      const n = new ChatNode({ dir: tmp(), groupKey: key, dht: testnet.createNode(), rediscover: { firstMs: 1000, maxMs: 2000, connectedMs: 60000 } })
+      n.lat.peerJoined = () => {} // se prueba primero sin los pings rápidos
+      await n.start(); nodes.push(n)
+    }
+    const [a, b] = nodes
+    await waitFor(() => a.peers.has(b.id) && b.peers.has(a.id), 40000, 'conectan')
+    const peer = a.peers.get(b.id)
+    a.lat.ping(peer)
+    await waitFor(() => (a.lat.samples.get(b.id) || []).length === 1, 5000, 'una muestra')
+    assert.deepEqual(a.lat.mine(), {}, 'con una sola muestra no se da ninguna medida')
+    a.lat.ping(peer); await waitFor(() => (a.lat.samples.get(b.id) || []).length === 2, 5000, 'dos muestras')
+    assert.deepEqual(a.lat.mine(), {}, 'con dos tampoco')
+    a.lat.ping(peer); await waitFor(() => (a.lat.samples.get(b.id) || []).length === 3, 5000, 'tres muestras')
+    assert.deepEqual(Object.keys(a.lat.mine()), [b.id], 'con tres, sí')
+    // y al conectar de verdad, los tres pings rápidos dan la medida en pocos segundos (sin esperar al ritmo normal de 6 s)
+    const real = Object.getPrototypeOf(a.lat).peerJoined
+    a.lat.samples.clear(); a.lat.peerJoined = real.bind(a.lat)
+    a.lat.peerJoined(peer)
+    await waitFor(() => Object.keys(a.lat.mine()).length === 1, 6000, 'medida rápida al conectar')
+  } finally {
+    for (const n of nodes) await n.stop().catch(() => {})
+    await testnet.destroy()
+  }
+})
+
 test('un miembro hostil que manda tablas basura, pings a ráfagas o respuestas que nadie pidió no cambia nada', async () => {
   const testnet = await createTestnet(3)
   const key = crypto.randomBytes(32).toString('hex')
@@ -182,6 +213,7 @@ test('un miembro hostil que manda tablas basura, pings a ráfagas o respuestas q
     for (let i = 0; i < 2; i++) {
       const n = new ChatNode({ dir: tmp(), groupKey: key, dht: testnet.createNode(), rediscover: { firstMs: 1000, maxMs: 2000, connectedMs: 60000 } })
       n.lat.share = false // esta prueba solo mira lo que mande el hostil
+      n.lat.peerJoined = () => {} // y sin los pings rápidos propios de la conexión: así cualquier muestra sería del hostil
       await n.start(); nodes.push(n)
     }
     const [a, b] = nodes

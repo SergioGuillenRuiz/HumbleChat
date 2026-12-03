@@ -8,7 +8,7 @@
 </head>
 <body>
   <main class="setup">
-    <div class="setup-logo">H</div>
+    <div class="setup-logo">P</div>
     <h1>Te damos la bienvenida a Pchat</h1>
     <p class="muted">Para entrar en la sala de tus amigos necesitas el <b>código de sala</b>. Pídeselo a un miembro y pégalo aquí: los miembros votarán tu admisión y, hasta entonces, no verás nada de la sala. Solo hace falta la primera vez.</p>
     <input id="code" class="text" placeholder="Pega aquí el código de sala" spellcheck="false" autocomplete="off" autofocus>
@@ -18,7 +18,7 @@
     <p class="muted">¿Eres el primero del grupo? <a id="create" class="link">Crear una sala nueva</a></p>
     <p class="muted">¿Ya tenías una cuenta? <a id="restore" class="link">Restaurar una copia de seguridad</a> · <a id="recover" class="link">Recuperarla con ayuda de amigos</a></p>
     <div id="recovering" class="setup-created hidden">
-      <p class="muted">Dile a tus amigos (por otro medio, como una llamada) que abran Pchat → Ajustes → Mi cuenta → «Recuperación con amigos» → «Ayudar a recuperar…» y que escriban este código. Hace falta que ayuden varios de los que guardan una parte de tu cuenta. Este equipo solo escucha mientras tengas esta pantalla abierta (12 horas como máximo). No hace falta que ayuden todos a la vez: las partes que te vayan dando se guardan 7 días, aunque cierres Pchat (si lo cierras, el código cambia y hay que dárselo a quienes aún no hayan ayudado).</p>
+      <p><b>Tu código de recuperación</b></p>
       <code id="reccode" class="inline"></code>
       <div class="row"><button id="reccopy" class="btn secondary">Copiar código</button><button id="reccancel" class="btn link">Cancelar</button></div>
       <p id="recprogress" class="muted"></p>
@@ -27,6 +27,7 @@
         <div class="row"><button id="recyes" class="btn green">Sí, es mi cuenta</button><button id="recno" class="btn secondary">No, descartarla</button></div>
       </div>
       <div id="recerror" class="setup-error"></div>
+      <p class="muted">Dile a tus amigos (por otro medio, como una llamada) que abran Pchat → Ajustes → Mi cuenta → «Recuperación con amigos» → «Ayudar a recuperar…» y que escriban este código. Hace falta que ayuden varios de los que guardan una parte de tu cuenta. Este equipo solo escucha mientras tengas esta pantalla abierta (12 horas como máximo). No hace falta que ayuden todos a la vez: las partes que te vayan dando se guardan 7 días, aunque cierres Pchat (si lo cierras, el código cambia y hay que dárselo a quienes aún no hayan ayudado).</p>
     </div>
     <div id="restoring" class="setup-created hidden">
       <p class="muted">Escribe la frase de tu copia y elige su archivo (.humblebackup). Volverás a ser la misma persona en tus salas.</p>

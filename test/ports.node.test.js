@@ -56,13 +56,21 @@ test.afterEach(async () => {
     for (const s of [...n.ports.shares.keys()]) n.ports.stopShare(s)
     for (const o of [...n.ports.offers.values()]) { n.ports.stopUse(o.hostId, o.id); n.ports._dropOffer(o) }
     n.banned.delete(A.id); n.banned.delete(B.id); n.banned.delete(C.id)
-    n.ev.length = 0
   }
   for (const s of servers.splice(0)) { try { s.close() } catch {} }
   for (const s of sockets) s.destroy()
   sockets.clear()
   await waitFor(() => [A, B, C].every((n) => n.peers.size === 2), 20000, 'malla tras la prueba')
-  await sleep(50)
+  // Lo que acabamos de cortar (retiradas de ofertas, canales que se cierran…) llega al otro nodo un poco más tarde, y en Windows
+  // bastante más: se espera a que deje de llegar y solo entonces se vacían los registros, para que lo de una prueba no se cuele en la siguiente
+  let seen = -1
+  for (let i = 0; i < 40; i++) {
+    const total = A.ev.length + B.ev.length + C.ev.length
+    if (total === seen) break
+    seen = total
+    await sleep(120)
+  }
+  for (const n of [A, B, C]) n.ev.length = 0
 })
 test.beforeEach(() => { for (const n of [A, B, C]) n.ports.consent = async () => true })
 

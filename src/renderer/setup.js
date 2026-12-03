@@ -52,6 +52,7 @@ const recStop = () => { clearInterval(recTimer); recTimer = null }
 $('recover').addEventListener('click', async () => {
   $('recerror').textContent = ''
   $('recovering').classList.remove('hidden')
+  $('recovering').scrollIntoView({ block: 'start' }) // el código tiene que verse sin tener que desplazarse
   $('recprogress').textContent = 'Preparando…'
   try {
     const { code } = await window.humble.recoveryBegin()
