@@ -42,11 +42,17 @@ function createUpdater() {
 
 /** settings: createSettings(...). stopNetwork: detiene la red P2P. onForced: ya no hay vuelta atrás. */
 function startUpdates({ send, settings, stopNetwork, onForced }) {
+  let why = null // por qué falló la última comprobación (solo para el Diagnóstico)
   const url = process.env.HUMBLECHAT_UPDATE_URL || (REPO && `https://api.github.com/repos/${REPO}/releases/latest`)
   const ctl = new UpdateController({
     current: app.getVersion(),
     active: () => !!url && !process.env.HUMBLECHAT_NO_UPDATE_GATE && (app.isPackaged || !!process.env.HUMBLECHAT_UPDATE_URL),
-    lookup: () => fetchLatest((u, o) => net.fetch(u, o), url, { fallbackUrl: !process.env.HUMBLECHAT_UPDATE_URL && REPO ? `https://github.com/${REPO}/releases/latest` : null }),
+    lookup: async () => {
+      why = null
+      const r = await fetchLatest((u, o) => net.fetch(u, o), url, { fallbackUrl: !process.env.HUMBLECHAT_UPDATE_URL && REPO ? `https://github.com/${REPO}/releases/latest` : null, onError: (m) => { why = m } })
+      ctl.why = r ? null : why
+      return r
+    },
     store: { get: () => settings.get('latestSeen'), set: (v) => settings.set({ latestSeen: v }) },
     canAutoUpdate,
     createUpdater,

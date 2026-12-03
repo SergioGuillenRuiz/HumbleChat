@@ -38,12 +38,13 @@ function decide({ current, latest, latestSeen }) {
 }
 
 /** Pide `url` con tiempo máximo y devuelve la respuesta, o null si falla de cualquier forma. */
-async function tryFetch(fetchFn, url, opts, timeoutMs) {
+async function tryFetch(fetchFn, url, opts, timeoutMs, onError) {
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), timeoutMs)
   try {
     return await fetchFn(url, { ...opts, signal: ctl.signal })
-  } catch {
+  } catch (e) {
+    onError?.(ctl.signal.aborted ? `sin respuesta en ${Math.round(timeoutMs / 1000)} s` : String(e?.message || e).slice(0, 120))
     return null
   } finally {
     clearTimeout(timer)
@@ -59,17 +60,18 @@ async function tryFetch(fetchFn, url, opts, timeoutMs) {
  * Por eso, si la API no responde, se pregunta a `fallbackUrl` (https://github.com/<repo>/releases/latest), que redirige
  * a la etiqueta de la última publicación y no pasa por la API.
  */
-async function fetchLatest(fetchFn, url, { timeoutMs = 5000, fallbackUrl = null } = {}) {
-  const res = await tryFetch(fetchFn, url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Pchat' } }, timeoutMs)
+async function fetchLatest(fetchFn, url, { timeoutMs = 5000, fallbackUrl = null, onError = null } = {}) {
+  const res = await tryFetch(fetchFn, url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Pchat' } }, timeoutMs, onError)
   if (res?.ok) {
     try {
       const rel = await res.json()
       const version = parseVersion(rel?.tag_name)
       if (version) return { version, url: typeof rel.html_url === 'string' ? rel.html_url : null }
-    } catch {}
-  }
+      onError?.('la respuesta no trae una versión')
+    } catch { onError?.('la respuesta no es válida') }
+  } else if (res) onError?.(`HTTP ${res.status}`)
   if (!fallbackUrl) return null
-  const red = await tryFetch(fetchFn, fallbackUrl, { method: 'HEAD', redirect: 'follow', headers: { 'user-agent': 'Pchat' } }, timeoutMs)
+  const red = await tryFetch(fetchFn, fallbackUrl, { method: 'HEAD', redirect: 'follow', headers: { 'user-agent': 'Pchat' } }, timeoutMs, onError)
   const m = red?.ok && /\/releases\/tag\/([^/?#]+)/.exec(red.url || '')
   const version = m ? parseVersion(decodeURIComponent(m[1])) : null
   return version ? { version, url: red.url } : null
