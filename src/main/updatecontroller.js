@@ -45,8 +45,8 @@ class UpdateController {
 
   state() { return this.msg }
 
-  /** { at, ok, latest } de la última comprobación (null si aún no hubo ninguna o el bloqueo está inactivo). */
-  lastCheck() { return this.last ? { ...this.last, current: this.current } : null }
+  /** { at, ok, latest, why? } de la última comprobación (null si aún no hubo ninguna o el bloqueo está inactivo); `why` = el motivo si falló. */
+  lastCheck() { return this.last ? { ...this.last, ...(!this.last.ok && this.why ? { why: this.why } : {}), current: this.current } : null }
 
   async _evaluate() {
     const info = await this.lookup()

@@ -1,0 +1,1 @@
+prueba de compilación: las variables HUMBLECHAT_* solo valen en compilaciones de prueba (ver src/main/envguard.js)

@@ -28,6 +28,7 @@ const { Latency } = require('./lat')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
 const { Relay } = require('./relay')
+const { Bucket } = require('./portproto')
 const G = require('./gov')
 const { MAX_CLIP_BYTES: RC_CLIP_BYTES } = require('./rcproto')
 const { LIMITS: REC_LIMITS } = require('./recovery')
@@ -63,6 +64,11 @@ function cleanVector(v) {
 /** Imágenes de tamaño razonable y avatares: se descargan solas. Lo demás, cuando alguien lo pide. */
 const isAuto = (a) => /^image\//.test(a.mime || 'image/') && a.size <= LIMITS.autoBlob
 
+// Topes por conexión y por autor (una persona con la llave puede inventar autores y pedir el historial entero una y otra vez)
+const SYNC = { reqRate: 2, reqBurst: 20, bytesRate: 2 * 1024 * 1024, bytesBurst: 8 * 1024 * 1024, retryMs: 1500 } // peticiones por s; bytes de historial por s
+const SIGNAL = { bytesRate: 256 * 1024, bytesBurst: 1024 * 1024 } // señales de llamada entregadas a la interfaz, por conexión
+const STRANGER = { perAuthor: 20, authors: 1000, perConn: 300, openAuthors: 1000 } // eventos de quien aún no es miembro; autores distintos en una sala sin votaciones
+
 class Peer {
   constructor(node, conn) {
     this.node = node
@@ -74,6 +80,12 @@ class Peer {
     this.voice = null
     this.misses = new Map() // hash -> momento del último "no lo tengo"
     this.gapAsked = new Map() // autor -> n pedido
+    const t0 = Date.now()
+    const L = node.syncLimits || SYNC
+    this.syncReq = new Bucket(L.reqRate, L.reqBurst, t0) // peticiones de historial que atiendo a esta conexión
+    this.syncBytes = new Bucket(L.bytesRate, L.bytesBurst, t0) // historial que le mando
+    this.sigBytes = new Bucket(SIGNAL.bytesRate, SIGNAL.bytesBurst, t0) // señales de llamada que acepto de ella
+    this.strangerEv = 0 // eventos de autores desconocidos que ha introducido esta conexión
     this.decoder = new Decoder(
       (msg) => node._onMessage(this, msg),
       (h, off, total, data) => node._onBlobFrame(this, h, off, total, data),
@@ -140,7 +152,7 @@ class ChatNode extends EventEmitter {
    * @param {object} [o.dhtOpts]  opciones extra para la DHT (solo tests: host 127.0.0.1)
    * @param {object} [o.relay]    tiempos del relé de presencia y señales (solo tests)
    */
-  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, joining = false, gov = {}, vault = null }) {
+  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, joining = false, gov = {}, vault = null, syncLimits = {} }) {
     super()
     this.vault = vault || new Vault(null) // cifrado en reposo (vault.js); sin clave, todo en claro (pruebas)
     this.identityDir = identityDir || dir // la identidad es una sola para todas las salas; el historial, de cada una
@@ -158,6 +170,9 @@ class ChatNode extends EventEmitter {
     this.joining = !!joining
     this.knocks = new Map() // quién llamó a la puerta y cuándo (para no leer su petición en cada intento)
     this.knockLog = []
+    // Topes de historial: las pruebas solo pueden ACORTARLOS (nunca ampliarlos)
+    this.syncLimits = { ...SYNC }
+    for (const k of Object.keys(SYNC)) if (Number.isFinite(syncLimits[k]) && syncLimits[k] > 0 && syncLimits[k] <= SYNC[k]) this.syncLimits[k] = syncLimits[k]
     this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, offlineMs: 60000, ...gov } // offlineMs: cuánto sin conexión para votar por él su representante
     this.startedAt = Date.now()
     this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
@@ -166,6 +181,8 @@ class ChatNode extends EventEmitter {
     this.ports = new Ports(this) // puertos compartidos con miembros de la sala (portshare.js): túnel TCP/UDP por la conexión directa
     this.lastSeen = new Map() // id -> cuándo se le vio conectado por última vez (para saber quién está ausente)
     this.joinAt = 0
+    this.strangers = new Set() // autores con eventos guardados que no son miembros (con votaciones)
+    this._quotaDrops = false // se descartó algo por los topes: al admitir a alguien se vuelve a pedir el historial
     this.gov = null
     this.govMeta = {}
     this.banned = new Set() // expulsados por votación: no se les deja entrar
@@ -814,10 +831,11 @@ class ChatNode extends EventEmitter {
       if (this._notMember(peer.id)) { peer.helloMsg = m; return this._onLimited(peer, 'pending') }
       return this._ready(peer, m)
     }
-    if (peer.limited && m.t !== 'ev' && m.t !== 'evs' && m.t !== 'gsync' && m.t !== 'bye') return // solo gobierno
+    if (peer.limited && m.t !== 'ev' && m.t !== 'evs' && m.t !== 'gsync' && m.t !== 'more' && m.t !== 'bye') return // solo gobierno
     switch (m.t) {
       case 'sync': return this._onSync(peer, m)
       case 'gsync': return this._onGovSync(peer, m)
+      case 'more': return this._onMore(peer)
       case 'xo': case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
       case 'lat': return this.lat.onMessage(peer, m) // latencias (lat.js): solo números, por la conexión directa
       case 'rcv': // recuperación de cuenta con amigos (recovery.js): solo por la conexión directa y con la identidad de la conexión
@@ -832,7 +850,10 @@ class ChatNode extends EventEmitter {
         peer.voice = cleanVoice(m.voice)
         return this._emitMembers()
       case 'sig':
-        if (JSON.stringify(m.data ?? null).length < 64 * 1024) this.emit('signal', peer.id, m.data)
+        {
+          const len = JSON.stringify(m.data ?? null).length
+          if (len < 64 * 1024 && peer.sigBytes.take(len, Date.now())) this.emit('signal', peer.id, m.data)
+        }
         return
       case 'rc': // control remoto de pantalla (src/core/rcproto.js): solo por la conexión directa y con la identidad de la conexión
         if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= (m.d.k === 'cs' || m.d.k === 'cr' ? RC_CLIP_BYTES : 2048)) this.emit('rc', peer.id, m.d)
@@ -882,15 +903,42 @@ class ChatNode extends EventEmitter {
 
   /** Solo el gobierno que le falta (para quien aún no es miembro o va con una llave antigua). */
   _onGovSync(peer, m) {
-    for (const batch of this.store.missingFor(cleanVector(m.vec))) {
-      const govs = batch.filter((e) => e.t === 'gov')
-      if (govs.length) peer.send({ t: 'evs', list: govs })
-    }
+    this._serveHistory(peer, m, true)
   }
 
   _onSync(peer, m) {
-    for (const batch of this.store.missingFor(cleanVector(m.vec))) peer.send({ t: 'evs', list: batch })
+    this._serveHistory(peer, m, false)
     this._pumpBlobs()
+  }
+
+  /**
+   * Responde a una petición de historial. Una petición de 260 bytes puede costar el historial entero, así que: cada conexión tiene
+   * un ritmo de peticiones y un presupuesto de bytes por segundo; cuando se acaba, se responde `more` (diminuto) y quien pide
+   * vuelve a pedir en un momento con lo que ya tenga (el vector). Una conexión que abusa solo consigue ese ritmo.
+   */
+  _serveHistory(peer, m, govOnly) {
+    if (!peer.syncReq.take(1, Date.now())) return
+    const vec = cleanVector(m.vec)
+    // Primero el gobierno (es poco y decide si quien pide ya es miembro: no puede esperar a que pase todo el historial) y luego el resto
+    for (const govPass of govOnly ? [true] : [true, false]) {
+      for (const batch of this.store.missingFor(vec)) {
+        const list = batch.filter((e) => (e.t === 'gov') === govPass)
+        if (!list.length) continue
+        const size = Math.min(JSON.stringify(list).length, this.syncLimits.bytesBurst >> 1) // un lote más grande que el presupuesto no se serviría nunca: se cuenta como mucho la mitad
+        if (!peer.syncBytes.take(size, Date.now())) return peer.send({ t: 'more' })
+        peer.send({ t: 'evs', list })
+      }
+    }
+  }
+
+  /** Quien me atiende se quedó sin presupuesto: pido de nuevo, con lo que ya tengo, dentro de un momento. */
+  _onMore(peer) {
+    if (peer.moreTimer) return
+    peer.moreTimer = setTimeout(() => {
+      peer.moreTimer = null
+      if (!peer.closed) peer.send({ t: peer.limited ? 'gsync' : 'sync', vec: this.store.vector() })
+    }, this.syncLimits.retryMs)
+    peer.moreTimer.unref?.()
   }
 
   _onWant(peer, m) {
@@ -899,11 +947,33 @@ class ChatNode extends EventEmitter {
     if (list.length) peer.send({ t: 'evs', list })
   }
 
+  /**
+   * Topes para quien no es miembro (con votaciones) o para un autor nuevo (sin ellas): la firma solo prueba quién lo escribió, no que sea
+   * de la sala, y sin tope bastaría inventar autores para llenar el disco de todos. Es un tope y no un rechazo: un mensaje de alguien
+   * recién admitido puede llegar antes que la votación que lo admite, y se vuelve a pedir al admitirlo (`_refreshGov`).
+   */
+  _strangerOk(peer, raw) {
+    const a = raw && raw.a
+    if (typeof a !== 'string') return true // lo descarta el registro
+    const g = this.gov
+    const known = this.store.counts.get(a) || 0
+    if (g?.governed) {
+      if (g.members.has(a) || a === this.id) return true
+      if (known === 0 && this.strangers.size >= STRANGER.authors) { this._quotaDrops = true; return false }
+      if (known >= STRANGER.perAuthor || (peer && peer.strangerEv >= STRANGER.perConn)) { this._quotaDrops = true; return false }
+      return true
+    }
+    if (known === 0 && a !== this.id && this.store.counts.size >= STRANGER.openAuthors) return false
+    return true
+  }
+
   _ingest(peer, list) {
     if (peer?.limited) list = list.filter((e) => e && e.t === 'gov') // de quien aún no es miembro (o va con una llave antigua) solo se acepta gobierno
     const fresh = []
     for (const raw of list) {
+      if (!this._strangerOk(peer, raw)) continue
       if (this.store.add(raw) !== 'new') continue
+      if (this.gov?.governed && !this.gov.members.has(raw.a) && raw.a !== this.id) { this.strangers.add(raw.a); if (peer) peer.strangerEv++ } // cuenta solo lo que de verdad se guardó
       const ev = this.store.events.get(`${raw.a}:${raw.n}`)
       fresh.push(ev)
       this.emit('event', ev)
@@ -988,8 +1058,14 @@ class ChatNode extends EventEmitter {
     const prev = this.gov
     const S = G.derive(this.store.gov, { pinnedGen: this.govMeta.gen || null, now: Date.now(), cfg: this.govOpts.cfg })
     if (S.governed && !this.govMeta.gen) { this.govMeta.gen = S.genesis.id; this._saveGovMeta() } // la primera constitución que se ve queda fijada
+    const grew = S.governed && prev?.governed && S.members.size > prev.members.size
     this.gov = S
-    this.store.hide = S.governed ? (ev) => G.hidden(S, ev) : null
+    this.strangers = S.governed ? new Set([...this.store.counts.keys()].filter((a) => !S.members.has(a))) : new Set()
+    if (grew && this._quotaDrops) { // se descartó algo por los topes y ahora hay miembros nuevos: se vuelve a pedir
+      this._quotaDrops = false
+      for (const p of this.peers.values()) p.send({ t: 'sync', vec: this.store.vector() })
+    }
+    this.store.hide = S.governed ? (ev) => G.hidden(S, ev, (e) => this.store.effTs(e)) : null
     this._applyGov(prev, S)
     this._emitGov()
   }

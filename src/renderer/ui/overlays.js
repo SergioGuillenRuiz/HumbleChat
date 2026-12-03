@@ -308,7 +308,7 @@ async function buildReport(voice) {
     line('Rendimiento', state.settings.perfAuto === false ? 'calidad automática desactivada'
       : `calidad ${perfLabel(state.perfTier ?? 3)} (nivel ${state.perfTier ?? 3} de 3)${state.perfInfo?.cpu != null ? ` · procesador ${Math.round(state.perfInfo.cpu * 100)} %` : ''}${state.perfInfo?.memFree != null ? ` · memoria libre ${Math.round(state.perfInfo.memFree * 100)} %` : ''}`),
     ...(d.rc ? [line('Control remoto', d.rc.ok ? `disponible (${d.rc.kind})` : `no disponible (${d.rc.kind}): ${d.rc.reason}`)] : []),
-    line('Comprobar versión', d.update ? (d.update.ok ? `última publicada ${d.update.latest} (hace ${Math.round((Date.now() - d.update.at) / 60000)} min)` : 'SIN RESPUESTA de GitHub: no se puede saber si hay una versión nueva') : 'aún sin comprobar'),
+    line('Comprobar versión', d.update ? (d.update.ok ? `última publicada ${d.update.latest} (hace ${Math.round((Date.now() - d.update.at) / 60000)} min)` : `SIN RESPUESTA de GitHub${d.update.why ? ' (' + d.update.why + ')' : ''}: no se puede saber si hay una versión nueva`) : 'aún sin comprobar'),
     ''
   ]
   const calls = state.voice ? await voice.diagnostics() : []

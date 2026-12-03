@@ -1,5 +1,6 @@
 'use strict'
 const { app, BrowserWindow, ipcMain, protocol, session, shell, desktopCapturer, powerMonitor, Notification, Menu, dialog, nativeImage, safeStorage } = require('electron')
+require('./envguard').guard(app) // LO PRIMERO: en la aplicación instalada se ignoran las variables HUMBLECHAT_* de pruebas
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
@@ -28,6 +29,8 @@ const { createPortShare } = require('./portmain')
 const { createGameMain } = require('./gamemain')
 const { createRecoveryMain } = require('./recoverymain')
 const { createConsent } = require('./consentwin')
+const { PathGrants } = require('./pathgrant')
+const { markFromInternet } = require('../core/motw')
 const { trayHostAvailable, createTray } = require('./tray')
 const ptt = require('./ptt')
 const { loadNetwork } = require('../core/network')
@@ -91,6 +94,9 @@ let rendererReady = false
 let quitting = false
 let pendingScreenId = null
 let pendingAudio = false
+let pendingScreenAt = 0 // cuándo eligió la persona esa pantalla (vale 30 s)
+const issuedScreens = new Map() // id de pantalla/ventana que el selector ofreció -> hasta cuándo se puede elegir (2 min)
+const pathGrants = new PathGrants() // rutas que la persona acaba de elegir para el envío directo
 let settings = null
 let updates = null
 let gateMode = false // la versión es obsoleta: sin red, sin bandeja; cerrar la ventana cierra la aplicación
@@ -423,11 +429,15 @@ function setupSession() {
       // X11/Windows: el selector ya nos dio el id; no hace falta volver a listar (es lo lento y lo intermitente).
       if (pendingScreenId) {
         const id = pendingScreenId
+        const fresh = Date.now() - pendingScreenAt < 30000 // la elección vale 30 s
         const audio = pendingAudio && IS_WIN // audio del sistema: solo Windows, opcional y experimental (puede incluir las voces de la llamada)
         pendingScreenId = null
         pendingAudio = false
+        if (!fresh) return callback(null)
         return callback({ video: { id, name: id }, ...(audio ? { audio: 'loopback' } : {}) })
       }
+      // Sin una elección reciente del selector NO se captura nada (en X11 y Windows no hay otro diálogo: antes se daba la primera pantalla sin preguntar).
+      if (!IS_WAYLAND) return callback(null)
       // Wayland: el portal del sistema pregunta aquí qué compartir.
       const sources = await getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
       if (!sources.length) return callback(null)
@@ -441,9 +451,11 @@ function setupSession() {
 // ───────────── IPC ─────────────
 function setupIpc() {
   const guard = (fn) => async (e, ...args) => {
-    if (!isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido') // solo la ventana principal, no otra página que cargue humble://app
     return fn(e, ...args)
   }
+  // Rutas que la persona acaba de soltar sobre la ventana (las manda el preload; la página no puede llamar a este canal directamente)
+  ipcMain.on('xfer:path', (e, p) => { if (win && !win.isDestroyed() && e.sender === win.webContents && isOurs(e.senderFrame?.url)) pathGrants.grant(p) })
   const handle = (name, fn) => ipcMain.handle(name, guard(fn))
 
   consent = createConsent({ electron: require('electron'), getWin: () => win, preload: path.join(__dirname, 'consent-preload.js'), log: (m) => console.log('[humblechat]', m) })
@@ -549,6 +561,7 @@ function setupIpc() {
   const xferOf = (id) => hub.all().map((e) => e.node.xfer).find((x) => typeof id === 'string' && x.has(id))
   handle('xfer:offer', (_e, to, file, ctx) => {
     if (!Array.isArray(to) || typeof file !== 'string' || !file) throw new Error('No se puede enviar eso.')
+    if (!pathGrants.has(file)) throw new Error('Solo se puede enviar un archivo que acabas de soltar sobre la ventana. Vuelve a arrastrarlo.')
     const r = node.sendDirect({ to: to.filter((x) => HEX.test(x)), file, ch: typeof ctx?.ch === 'string' ? ctx.ch : null, dm: HEX.test(ctx?.dm) ? ctx.dm : null })
     return { id: r.id, name: r.name, size: r.size }
   })
@@ -567,14 +580,23 @@ function setupIpc() {
     const r = await dialog.showSaveDialog(win, { defaultPath: String(name || 'imagen').replace(/[\\/:*?"<>|]/g, '_') })
     if (r.canceled || !r.filePath) return false
     await node.blobs.copyTo(hash, r.filePath) // la copia que eliges guardar sí queda en claro
+    markFromInternet(r.filePath) // Windows: el adjunto es de otra persona; el sistema avisará al abrirlo si es ejecutable
     return true
   })
   handle('listScreens', async () => {
     const sources = await getSources({ types: ['screen', 'window'], thumbnailSize: { width: 400, height: 225 }, fetchWindowIcons: false })
     for (const s of sources) if (s.id.startsWith('screen:')) screenMeta.set(s.id, { displayId: s.display_id || '' })
+    const until = Date.now() + 2 * 60 * 1000
+    for (const [k, u] of issuedScreens) if (u < Date.now()) issuedScreens.delete(k)
+    for (const s of sources) issuedScreens.set(s.id, until)
     return sources.map((s) => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL(), screen: s.id.startsWith('screen:') }))
   })
-  handle('chooseScreen', (_e, id, audio) => { pendingScreenId = typeof id === 'string' ? id : null; pendingAudio = !!audio })
+  handle('chooseScreen', (_e, id, audio) => {
+    const ok = typeof id === 'string' && (issuedScreens.get(id) || 0) > Date.now() // solo lo que el selector acaba de ofrecer
+    pendingScreenId = ok ? id : null
+    pendingAudio = ok && !!audio
+    pendingScreenAt = Date.now()
+  })
   handle('notify', (_e, { title, body, ch }) => {
     if (!win || win.isFocused() || !Notification.isSupported()) return
     const n = new Notification({ title: String(title).slice(0, 80), body: String(body).slice(0, 200), icon: path.join(__dirname, '..', 'assets', 'icon.png') })

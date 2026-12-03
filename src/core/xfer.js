@@ -9,6 +9,8 @@
 //   xd {id,ok}          recibido (y comprobado) o no
 // Los datos viajan en tramas binarias de tipo 3 (desplazamiento de 64 bits). Se comprueba el tamaño y el sha256 al terminar.
 const fs = require('fs')
+const { stripBidi } = require('./bidi')
+const { markFromInternet } = require('./motw')
 const path = require('path')
 const crypto = require('crypto')
 const { encodeXfer } = require('./frames')
@@ -24,7 +26,7 @@ const fmtBytes = (n) => (n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + ' GB' : n
 
 /** Un nombre de archivo seguro (sin rutas ni caracteres de control, que Windows acepte, no vacío). */
 function safeName(name) {
-  let n = path.basename(String(name || '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '').replace(/^[. ]+|[. ]+$/g, '').slice(0, 120)
+  let n = path.basename(stripBidi(name || '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '').replace(/^[. ]+|[. ]+$/g, '').slice(0, 120)
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n)) n = '_' + n
   return n || 'archivo'
 }
@@ -237,6 +239,7 @@ class Transfers {
         if (!r || r.from !== peer.id || r.state !== 'receiving') return
         if (r.got !== r.size || typeof m.sha !== 'string' || r.hasher.digest('hex') !== m.sha) return void this._failIn(m.id, 'El archivo llegó dañado o incompleto; se ha descartado.')
         try { fs.closeSync(r.fd); r.fd = undefined; fs.renameSync(r.tmp, r.dest) } catch { return void this._failIn(m.id, 'No se pudo guardar el archivo.') }
+        markFromInternet(r.dest) // Windows: que el sistema avise antes de abrir lo que llega de otra persona
         peer.send({ t: 'xd', id: m.id, ok: true })
         this.in.delete(m.id)
         this._emit({ kind: 'in', id: m.id, peer: peer.id, name: r.name, size: r.size, state: 'done', got: r.size, path: r.dest })

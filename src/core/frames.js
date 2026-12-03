@@ -59,21 +59,29 @@ class Decoder {
     this.onDatagram = onDatagram
     this.onXfer = onXfer
     this.onPort = onPort
-    this.buf = Buffer.alloc(0)
+    this.parts = [] // lo recibido y aún sin procesar, en trozos: se junta UNA vez cuando la trama está completa (juntar en cada trozo era cuadrático)
+    this.size = 0
     this.onJSON = onJSON
     this.onBlob = onBlob
     this.onError = onError
   }
 
   push(chunk) {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk
-    while (this.buf.length >= 5) {
-      const len = this.buf.readUInt32BE(0)
+    if (!chunk.length) return
+    this.parts.push(chunk)
+    this.size += chunk.length
+    while (this.size >= 5) {
+      if (this.parts[0].length < 5) this._join() // la cabecera partida entre trozos
+      const len = this.parts[0].readUInt32BE(0)
       if (len < 1 || len > LIMITS.frame) return this.onError(new Error('trama inválida'))
-      if (this.buf.length < 4 + len) break
-      const kind = this.buf[4]
-      const body = this.buf.subarray(5, 4 + len)
-      this.buf = this.buf.subarray(4 + len)
+      if (this.size < 4 + len) break // falta parte de la trama: se espera sin copiar nada
+      if (this.parts[0].length < 4 + len) this._join() // la trama está completa pero repartida: se junta una sola vez
+      const buf = this.parts[0]
+      const kind = buf[4]
+      const body = buf.subarray(5, 4 + len)
+      const rest = buf.subarray(4 + len)
+      this.parts = [...(rest.length ? [rest] : []), ...this.parts.slice(1)]
+      this.size -= 4 + len
       try {
         if (kind === KIND_JSON) this.onJSON(JSON.parse(body.toString('utf8')))
         else if (kind === KIND_UDP) this.onDatagram?.(Buffer.from(body))
@@ -91,6 +99,10 @@ class Decoder {
         return this.onError(err)
       }
     }
+  }
+
+  _join() {
+    this.parts = [this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.size)]
   }
 }
 

@@ -27,7 +27,9 @@ module.exports = {
       "from": ".",
       "to": ".",
       "filter": ["network.json"]
-    }
+    },
+    // Solo las compilaciones de PRUEBA (CI) llevan la marca que deja usar las variables HUMBLECHAT_* (src/main/envguard.js); las publicadas, nunca.
+    ...(process.env.HUMBLECHAT_TESTBUILD ? [{ "from": "build/testbuild.flag", "to": "testbuild.flag" }] : [])
   ],
   "win": {
     "target": [

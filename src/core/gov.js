@@ -22,6 +22,7 @@
 //   vote  {p,y,f?}        voto a favor o en contra de la propuesta p; f = a quién más representa mi voto (están sin conexión)
 //   epoch {p,box}         la llave nueva tras una decisión que la renueva, sellada para cada miembro que se queda
 const crypto = require('crypto')
+const { stripBidi } = require('./bidi')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
@@ -34,7 +35,8 @@ const DEFAULTS = {
   MAX_OPEN: 3, // propuestas abiertas a la vez por persona (las peticiones de entrada no cuentan)
   DURATIONS: [10 * 60 * 1000, H, 24 * H, 7 * 24 * H, 0], // callar/silenciar: 10 min, 1 h, 1 día, 7 días o hasta que se levante (0)
   TURN_MS: 20 * 1000, // entre un turno y el siguiente para publicar la llave nueva
-  GRACE_MS: 30 * 24 * H // cuánto se sigue escuchando la llave anterior para entregar la nueva a quien estaba ausente
+  GRACE_MS: 30 * 24 * H, // cuánto se sigue escuchando la llave anterior para entregar la nueva a quien estaba ausente
+  SKEW_MS: H // un evento fechado más allá de «ahora + esto» se ignora (la fecha la pone su autor: sin tope, una sola fecha lejana caduca todas las votaciones)
 }
 const MAX_MEMBERS = 200
 const MAX_PROXY = 100 // a cuántos puede representar un solo voto
@@ -57,7 +59,7 @@ function cleanGov(e) {
       out.ms = uniqSorted(e.ms)
       return out
     case 'join': {
-      const name = typeof e.name === 'string' ? e.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) : ''
+      const name = typeof e.name === 'string' ? stripBidi(e.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) : ''
       if (name) out.name = name
       return out
     }
@@ -109,6 +111,19 @@ function cleanGov(e) {
   }
 }
 
+/** Copia con la fecha efectiva: por autor y en orden de `n`, nunca menor que la de su evento anterior. No toca los originales. */
+function clampTs(list) {
+  const by = new Map()
+  for (const e of list) (by.get(e.a) || by.set(e.a, []).get(e.a)).push(e)
+  const out = []
+  for (const arr of by.values()) {
+    arr.sort((x, y) => x.n - y.n)
+    let top = -Infinity
+    for (const e of arr) { top = Math.max(top, e.ts); out.push(e.ts === top ? e : { ...e, ts: top }) }
+  }
+  return out
+}
+
 // ───────────── Derivación del estado ─────────────
 
 /**
@@ -121,7 +136,9 @@ function cleanGov(e) {
  */
 function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
   const C = { ...DEFAULTS, ...cfg }
-  const evs = all.filter((e) => e.t === 'gov').sort(cmp)
+  // La fecha de cada evento la escribe su autor, así que no se le da el mando: (1) lo fechado en el futuro lejano se ignora (otra
+  // derivación, con otro «ahora», puede darlo por bueno) y (2) la fecha efectiva de un autor nunca va hacia atrás respecto a la de sus eventos anteriores.
+  const evs = clampTs(all.filter((e) => e.t === 'gov' && e.ts <= now + C.SKEW_MS)).sort(cmp)
   let gen = null
   if (pinnedGen) gen = evs.find((e) => e.k === 'gen' && idOf(e) === pinnedGen) || null
   else gen = evs.find((e) => e.k === 'gen' && e.ms.includes(e.a)) || null
@@ -177,8 +194,8 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
   const settle = (t) => {
     for (const P of S.proposals.values()) if (P.status === 'open' && count(P) >= P.need) apply(P, t)
   }
-  const expire = (t) => {
-    for (const P of S.proposals.values()) if (P.status === 'open' && P.ts + C.TTL_MS < t) { count(P); P.status = 'expired' }
+  const expire = (t, only = null) => {
+    for (const P of S.proposals.values()) if (P.status === 'open' && P.ts + C.TTL_MS < t && (!only || only(P))) { count(P); P.status = 'expired' }
   }
 
   /** null si vale; si no, el motivo. La usa la derivación y también la interfaz para avisar antes de proponer. */
@@ -207,7 +224,10 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
   const epochEvents = []
   for (const ev of evs) {
     if (ev.k === 'gen' || ev.ts < gen.ts) continue
-    expire(ev.ts)
+    // Solo quien ya es miembro mueve el reloj de caducidad de todo: quien solo tiene la llave no puede adelantarlo. Quien pide entrar
+    // únicamente puede dar por caducada SU petición anterior (para poder repetirla).
+    if (isMember(ev.a)) expire(ev.ts)
+    else if (ev.k === 'join') expire(ev.ts, (P) => P.s === 'admitir' && P.w === ev.a)
     switch (ev.k) {
       case 'join': { // petición de entrada: abre la votación de admisión (quien pide no vota ni cuenta como a favor)
         if (S.members.has(ev.a) || S.expelled.has(ev.a) || admissionOf(ev.a)) break
@@ -294,12 +314,16 @@ function sanctionOf(S, id, kind, t = S.now) {
  * ¿Se oculta este evento? Mensajes de quien está callado, de quien ya ha sido expulsado y de quien NO es miembro (escritos después de que
  * la sala tuviera votaciones: quien aún espera entrar no escribe nada, y si una aplicación modificada lo firmase, nadie lo ve).
  */
-function hidden(S, ev) {
+function hidden(S, ev, effTs = null) {
   if (!S.governed || ev.t !== 'msg') return false
+  // `effTs(ev)`: la fecha efectiva (nunca menor que la de lo anterior del autor); sin ella, la que firmó
+  const ts = () => (effTs ? effTs(ev) : ev.ts)
   const x = S.expelled.get(ev.a)
-  if (x && ev.ts >= x.at) return true
-  if (!x && !S.members.has(ev.a) && S.genesis && ev.ts >= S.genesis.ts) return true
-  return S.sanctions.some((s) => s.kind === 'callar' && s.w === ev.a && ev.ts >= s.from && ev.ts < s.until)
+  if (x && ts() >= x.at) return true
+  if (!x && !S.members.has(ev.a) && S.genesis && ts() >= S.genesis.ts) return true
+  // Mientras la sanción siga vigente también se oculta lo fechado DESPUÉS de que termine: la fecha la pone el autor y, si no, le bastaría
+  // fecharlo en el futuro para saltársela.
+  return S.sanctions.some((s) => s.kind === 'callar' && s.w === ev.a && ts() >= s.from && (ts() < s.until || s.until > S.now))
 }
 
 /** Turno de `id` para publicar la llave de la decisión `p`: 0 el primero. Reparte la tarea sin ponerse de acuerdo. */

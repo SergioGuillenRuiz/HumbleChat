@@ -227,6 +227,37 @@ test('el Diagnóstico sabe cómo fue la última comprobación', async () => {
   m.ctl.stop()
 })
 
+test('fetchLatest cuenta por qué falló (para el Diagnóstico) y lastCheck lo enseña', async () => {
+  let mode = '500'
+  const srv = http.createServer((_q, r) => {
+    if (mode === 'hang') return
+    if (mode === '500') { r.statusCode = 500; return r.end('x') }
+    r.setHeader('content-type', 'application/json')
+    r.end(mode === 'json' ? '{no es json' : '{"name":"x"}')
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${srv.address().port}/`
+  const motivo = async (o = {}) => { const w = []; assert.equal(await fetchLatest(fetch, url, { ...o, onError: (m) => w.push(m) }), null); return w.join(' | ') }
+  try {
+    assert.match(await motivo(), /HTTP 500/)
+    mode = 'json'; assert.match(await motivo(), /no es válida/)
+    mode = 'notag'; assert.match(await motivo(), /no trae una versión/)
+    mode = 'hang'; assert.match(await motivo({ timeoutMs: 200 }), /sin respuesta en 0 s/)
+    const w = []
+    assert.equal(await fetchLatest(fetch, 'http://127.0.0.1:1/', { timeoutMs: 500, onError: (m) => w.push(m) }), null)
+    assert.equal(w.length, 1, 'puerto cerrado: un motivo')
+    assert.ok(!/sin respuesta/.test(w[0]), 'un rechazo inmediato no se confunde con un tiempo agotado')
+  } finally { srv.closeAllConnections?.(); srv.close() }
+  const m = make({ latest: null })
+  m.ctl.why = 'HTTP 403'
+  await m.ctl.check()
+  assert.equal(m.ctl.lastCheck().why, 'HTTP 403')
+  m.lookupResult.value = { version: '0.2.0', url: null }
+  await m.ctl.check()
+  assert.equal(m.ctl.lastCheck().why, undefined, 'si respondió, no hay motivo')
+  m.ctl.stop()
+})
+
 test('el temporizador periódico comprueba y no deja procesos colgados al parar', async () => {
   const m = make({ latest: { version: '0.2.0', url: null }, graceMs: 20 })
   m.ctl.start(15)

@@ -41,7 +41,7 @@ const killMarked = () => { for (const p of marked()) { try { process.kill(p.pid,
 
 function build(version, out, feed) {
   execFileSync(path.join(ROOT, 'node_modules', '.bin', 'electron-builder'), ['--config', 'test/autoupdate/builder.config.js', '--linux', '--x64', '--publish', 'never'],
-    { cwd: ROOT, env: { ...process.env, AU_OUT: out, AU_VERSION: version, AU_FEED: feed }, stdio: 'pipe' })
+    { cwd: ROOT, env: { ...process.env, AU_OUT: out, AU_VERSION: version, AU_FEED: feed, HUMBLECHAT_TESTBUILD: '1' }, stdio: 'pipe' })
   return path.join(out, `Pchat-${version}-x86_64.AppImage`)
 }
 
