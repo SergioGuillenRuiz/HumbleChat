@@ -81,8 +81,9 @@ class Peer {
     this.misses = new Map() // hash -> momento del último "no lo tengo"
     this.gapAsked = new Map() // autor -> n pedido
     const t0 = Date.now()
-    this.syncReq = new Bucket(SYNC.reqRate, SYNC.reqBurst, t0) // peticiones de historial que atiendo a esta conexión
-    this.syncBytes = new Bucket(SYNC.bytesRate, SYNC.bytesBurst, t0) // historial que le mando
+    const L = node.syncLimits || SYNC
+    this.syncReq = new Bucket(L.reqRate, L.reqBurst, t0) // peticiones de historial que atiendo a esta conexión
+    this.syncBytes = new Bucket(L.bytesRate, L.bytesBurst, t0) // historial que le mando
     this.sigBytes = new Bucket(SIGNAL.bytesRate, SIGNAL.bytesBurst, t0) // señales de llamada que acepto de ella
     this.strangerEv = 0 // eventos de autores desconocidos que ha introducido esta conexión
     this.decoder = new Decoder(
@@ -151,7 +152,7 @@ class ChatNode extends EventEmitter {
    * @param {object} [o.dhtOpts]  opciones extra para la DHT (solo tests: host 127.0.0.1)
    * @param {object} [o.relay]    tiempos del relé de presencia y señales (solo tests)
    */
-  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, joining = false, gov = {}, vault = null }) {
+  constructor({ dir, groupKey, bootstrap = undefined, dht = undefined, dhtOpts = {}, relay = {}, appVersion = '', rediscover = {}, identityDir = null, oldKeys = [], epoch = 0, founder = false, joining = false, gov = {}, vault = null, syncLimits = {} }) {
     super()
     this.vault = vault || new Vault(null) // cifrado en reposo (vault.js); sin clave, todo en claro (pruebas)
     this.identityDir = identityDir || dir // la identidad es una sola para todas las salas; el historial, de cada una
@@ -169,6 +170,9 @@ class ChatNode extends EventEmitter {
     this.joining = !!joining
     this.knocks = new Map() // quién llamó a la puerta y cuándo (para no leer su petición en cada intento)
     this.knockLog = []
+    // Topes de historial: las pruebas solo pueden ACORTARLOS (nunca ampliarlos)
+    this.syncLimits = { ...SYNC }
+    for (const k of Object.keys(SYNC)) if (Number.isFinite(syncLimits[k]) && syncLimits[k] > 0 && syncLimits[k] <= SYNC[k]) this.syncLimits[k] = syncLimits[k]
     this.govOpts = { cfg: {}, constituteMs: 8000, tickMs: 5000, offlineMs: 60000, ...gov } // offlineMs: cuánto sin conexión para votar por él su representante
     this.startedAt = Date.now()
     this.blobPolicy = () => true // ¿hay espacio para bajar adjuntos solos? (la aplicación lo ajusta según el presupuesto)
@@ -914,12 +918,16 @@ class ChatNode extends EventEmitter {
    */
   _serveHistory(peer, m, govOnly) {
     if (!peer.syncReq.take(1, Date.now())) return
-    for (const batch of this.store.missingFor(cleanVector(m.vec))) {
-      const list = govOnly ? batch.filter((e) => e.t === 'gov') : batch
-      if (!list.length) continue
-      const size = Math.min(JSON.stringify(list).length, SYNC.bytesBurst)
-      if (!peer.syncBytes.take(size, Date.now())) return peer.send({ t: 'more' })
-      peer.send({ t: 'evs', list })
+    const vec = cleanVector(m.vec)
+    // Primero el gobierno (es poco y decide si quien pide ya es miembro: no puede esperar a que pase todo el historial) y luego el resto
+    for (const govPass of govOnly ? [true] : [true, false]) {
+      for (const batch of this.store.missingFor(vec)) {
+        const list = batch.filter((e) => (e.t === 'gov') === govPass)
+        if (!list.length) continue
+        const size = Math.min(JSON.stringify(list).length, this.syncLimits.bytesBurst >> 1) // un lote más grande que el presupuesto no se serviría nunca: se cuenta como mucho la mitad
+        if (!peer.syncBytes.take(size, Date.now())) return peer.send({ t: 'more' })
+        peer.send({ t: 'evs', list })
+      }
     }
   }
 
@@ -929,7 +937,7 @@ class ChatNode extends EventEmitter {
     peer.moreTimer = setTimeout(() => {
       peer.moreTimer = null
       if (!peer.closed) peer.send({ t: peer.limited ? 'gsync' : 'sync', vec: this.store.vector() })
-    }, SYNC.retryMs)
+    }, this.syncLimits.retryMs)
     peer.moreTimer.unref?.()
   }
 
