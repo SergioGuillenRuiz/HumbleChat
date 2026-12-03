@@ -2252,6 +2252,9 @@ async function recuperacion() {
     ok('lo que guarda cada amigo queda cifrado en su disco (no se lee ni la parte ni la copia)')
 
     // ── «Avanzado»: elegir a los amigos a mano (uno de ellos prefiere que se le pregunte) ──
+    // Los cuatro llevan el planificador automático con plazos cortos: hasta que el reparto de cada uno está completo (y sin el anterior) sigue habiendo
+    // peticiones nuevas entre ellos, y a Dani, que está a punto de dejar de guardar solo, le llegaría alguna que no es la de Ana (en CI, más lenta, a veces coincidía).
+    for (const p of [beto, carla, dani]) await waitFor(async () => { const r = rec(p).owner; return !!r && r.n === 3 && r.custodians.every((c) => c.st === 'ok') && !r.old }, 90000, p.name + ' también tiene su reparto estable')
     await ajustesCuenta(dani)
     await dani.page.locator('[data-rec-switch="recoveryKeep"]').click()
     await waitFor(async () => (await dani.page.locator('[data-rec-switch="recoveryKeep"]').getAttribute('aria-checked')) === 'false', 10000, 'Dani apaga «guardar sola»')
@@ -2260,9 +2263,9 @@ async function recuperacion() {
     await ana.page.locator('[data-rec-redo]').click()
     for (const n of ['Beto', 'Carla', 'Dani']) await ana.page.locator('[data-rec-friend]', { hasText: n }).click()
     await ana.page.locator('[data-rec-go]').click()
-    await waitFor(async () => (await count(dani, '[data-rec-offer]')) === 1, 30000, 'Dani, que prefiere que le pregunten, recibe la petición')
-    if (!/Ana quiere que guardes una parte/.test(await dani.page.locator('[data-rec-offer]').textContent())) throw new Error('la petición debe decir de quién es')
-    await dani.page.locator('[data-rec-accept]').click()
+    const deAna = dani.page.locator('[data-rec-offer]', { hasText: 'Ana quiere que guardes una parte' }) // la petición debe decir de quién es
+    try { await waitFor(async () => (await deAna.count()) === 1, 30000, 'Dani, que prefiere que le pregunten, recibe la petición de Ana') } catch (e) { throw new Error(e.message + ' · peticiones que ve Dani: ' + JSON.stringify(await dani.page.locator('[data-rec-offer]').allTextContents())) }
+    await deAna.locator('[data-rec-accept]').click()
     await waitFor(async () => (await count(ana, '[data-rec-custodian]')) === 3 && /guarda su parte/.test(await ana.page.locator('[data-recovery-modal]').textContent()) && !/esperando a que acepte/.test(await ana.page.locator('[data-recovery-modal]').textContent()), 30000, 'los tres guardan su parte')
     const man = rec(ana).owner
     if (!man.manual) throw new Error('lo que se elige a mano queda marcado para que el planificador no lo toque')
