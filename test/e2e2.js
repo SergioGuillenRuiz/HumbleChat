@@ -2023,6 +2023,132 @@ async function puertos() {
   }
 }
 
+/** Servidores de juego integrados: Ana monta uno desde la interfaz (servidor falso de verdad, con procesos y puertos reales), lo abre a la sala con UNA confirmación y sus amigos entran. */
+async function servidores() {
+  const net_ = require('net')
+  const net = await startNet()
+  const apps = []
+  const toasts = (p) => p.page.locator('.toast').allTextContents()
+  const openModal = async (p) => {
+    await p.page.locator('.sb-header').click()
+    await p.page.locator('.ctx-item', { hasText: 'Jugar juntos' }).click()
+    await p.page.waitForSelector('[data-ports-modal]')
+  }
+  const closeModal = (p) => p.page.locator('.modal.ports .modal-foot .btn.brand').first().click()
+  // captura sin los avisos flotantes (que en la prueba se apilan y tapan la tarjeta)
+  const shot = async (p, name) => {
+    const st = await p.page.addStyleTag({ content: '.toast{opacity:0!important}' })
+    await p.page.screenshot({ path: path.join(__dirname, 'shots', name) }).catch(() => {})
+    await st.evaluate((e) => e.remove())
+  }
+  const base = 41000 + Math.floor(Math.random() * 15000)
+  // una conexión que se queda abierta (un jugador dentro del servidor)
+  const player = (port, name) => new Promise((resolve, reject) => {
+    const s = net_.connect({ host: '127.0.0.1', port })
+    const t = setTimeout(() => { s.destroy(); reject(new Error('sin respuesta del servidor')) }, 15000)
+    s.on('data', (d) => { if (/WELCOME/.test(d.toString())) { clearTimeout(t); resolve(s) } })
+    s.on('error', (e) => { clearTimeout(t); reject(e) })
+    s.write(`hello ${name}\n`)
+  })
+  try {
+    console.log('Servidores de juego integrados (montar, encender, abrir a la sala, entrar, apagar y quitar)')
+    const env = { HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_PREP_MS: '2500', HUMBLECHAT_FAKE_GAME_BOOT_MS: '800', HUMBLECHAT_FAKE_GAME_PORT: String(base) }
+    apps.push(await launch(net, 'Ana', { env }))
+    for (const name of ['Beto', 'Carla']) apps.push(await launch(net, name))
+    const [ana, beto, carla] = apps
+    for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 3, 40000, p.name + ' ve a los 3')
+    for (const p of apps) vigilarConfirmaciones(p)
+
+    // ── Sin servidor: una invitación clara a montar uno ──
+    await openModal(ana)
+    await ana.page.waitForSelector('[data-srv-empty]')
+    if (!/Monta tu servidor en un clic/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío invita a montar un servidor')
+    ok('«Jugar juntos» sin servidores propone montar uno en un clic (y lo avanzado sigue plegado)')
+
+    // ── Crear: nombre + aceptar el EULA; el resto, automático ──
+    await ana.page.locator('[data-srv-new]').click()
+    await ana.page.waitForSelector('[data-srv-create]')
+    const go = ana.page.locator('[data-go=srvCreate]')
+    if (!(await go.isDisabled())) throw new Error('sin aceptar el EULA no se puede crear')
+    if (!/Servidor de Ana/.test(await ana.page.locator('[data-f=srvName]').inputValue())) throw new Error('el nombre viene propuesto')
+    if (await ana.page.locator('[data-f=srvRam]').isVisible()) throw new Error('memoria y versión están en «Avanzado», plegado')
+    await ana.page.locator('[data-f=srvName]').fill('Nuestro mundo')
+    await ana.page.locator('[data-f=srvEula]').check()
+    if (await go.isDisabled()) throw new Error('con el EULA aceptado ya se puede crear')
+    await shot(ana, 'servidores-crear.png')
+    await go.click()
+    await ana.page.waitForSelector('[data-server]', { timeout: 15000 })
+    await waitFor(async () => /Preparando/.test((await ana.page.locator('[data-server]').textContent()) || ''), 8000, 'se ve «Preparando»')
+    await shot(ana, 'servidores-preparando.png')
+    ok('Crear: nombre + EULA y listo; el servidor aparece «Preparando» con su avance')
+
+    // ── Solo una confirmación, breve, y de la ventana propia ──
+    await waitFor(async () => (await dialogosDe(ana)).length === 1, 40000, 'confirmación de abrir a la sala')
+    const dg = (await dialogosDe(ana))[0]
+    if (dg.focus !== 'cancel' || dg.confirm !== 'Abrir a la sala' || dg.cancel !== 'Ahora no' || !/Nuestro mundo/.test(dg.question) || !/toda la sala/.test(dg.question) || dg.checkbox || dg.warning) throw new Error('la confirmación de abrir el servidor: ' + JSON.stringify(dg))
+    if (dg.points.length > 3 || dg.question.length > 80 || dg.lead.length > 220) throw new Error('la confirmación debe ser breve: ' + JSON.stringify(dg))
+    await contestarDialogo(ana, 0, 0)
+    await waitFor(async () => (await count(ana, '[data-server][data-status=running]')) === 1, 20000, 'servidor encendido')
+    await waitFor(async () => (await count(ana, '[data-shared]')) === 1, 20000, 'abierto a la sala')
+    await shot(ana, 'servidores-encendido.png')
+    ok('el servidor se descarga, arranca de verdad y se abre a la sala con UNA confirmación breve (foco en «Ahora no»)')
+    const port = await ana.page.evaluate(() => Number(/localhost:(\d+)/.exec(document.querySelector('[data-server] .srv-join code').textContent)?.[1]))
+    if (!port) throw new Error('la tarjeta enseña la dirección para jugar uno mismo (localhost:puerto)')
+    ;(await player(port, 'Ana')).destroy() // quien lo monta también puede entrar, por su propia dirección
+
+    // ── Los amigos reciben la invitación y entran de verdad ──
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Nuestro mundo»/.test(t)) && (await toasts(carla)).some((t) => /Ana comparte «Nuestro mundo»/.test(t)), 25000, 'toda la sala recibe la invitación')
+    await openModal(beto)
+    await beto.page.waitForSelector('[data-offer]')
+    if (!/Te invitan a jugar/.test(await beto.page.locator('[data-ports-modal]').textContent())) throw new Error('Beto ve «Te invitan a jugar»')
+    await beto.page.locator('[data-use]').click()
+    await waitFor(async () => (await toasts(beto)).some((t) => /Listo\. En el juego conéctate a 127\.0\.0\.1:\d+/.test(t)), 15000, 'Beto sabe a dónde conectarse')
+    const joined = /127\.0\.0\.1:(\d+)/.exec((await toasts(beto)).find((t) => /Listo\. En el juego/.test(t)))
+    const socket = await player(Number(joined[1]), 'Beto')
+    await waitFor(async () => /Beto/.test((await ana.page.locator('[data-server]').textContent()) || '') && /1 de 10 jugadores/.test((await ana.page.locator('[data-server]').textContent()) || ''), 20000, 'Ana ve a Beto dentro')
+    ok('Beto pulsa «Unirme», entra por el túnel y Ana lo ve dentro («1 de 10 jugadores»)')
+    await shot(ana, 'servidores-jugando.png')
+    await shot(beto, 'servidores-amigo.png')
+    socket.destroy()
+    await closeModal(beto)
+
+    // ── Apagar: se cierra a la sala; encender: se abre solo, sin volver a preguntar ──
+    await ana.page.locator('[data-srv-stop]').click()
+    await waitFor(async () => (await count(ana, '[data-server][data-status=stopped]')) === 1, 30000, 'apagado')
+    await waitFor(async () => (await count(carla, '[data-ports-chip]')) === 0, 20000, 'la invitación se retira al apagar')
+    await waitFor(() => require('../src/core/gamehost').portFree(port), 5000, 'puerto liberado al apagar')
+    await ana.page.locator('[data-srv-start]').click()
+    await waitFor(async () => (await count(ana, '[data-shared]')) === 1, 40000, 'se vuelve a abrir solo')
+    if ((await dialogosDe(ana)).length !== 1) throw new Error('la segunda vez NO se pregunta otra vez')
+    ok('apagar cierra la invitación y encender de nuevo la abre solo, sin volver a preguntar')
+
+    // ── Nadie puede dar el permiso por la interfaz ──
+    const keys = await ana.page.evaluate(() => Object.keys(window.humble).filter((k) => /consent|grant|confirm/i.test(k) && !/^recovery/.test(k)))
+    if (keys.length) throw new Error('la interfaz no debe tener ningún canal para dar el permiso: ' + keys)
+    const before = (await dialogosDe(ana)).length
+    const attempt = ana.page.evaluate((p) => window.humble.portsCreate({ port: p, all: true, protos: ['tcp'], name: 'colado', confirmed: true }).then(() => 'creado', (e) => String(e.message)), base + 500)
+    await waitFor(async () => (await dialogosDe(ana)).length === before + 1, 15000, 'aun con confirmed:true se pregunta')
+    await contestarDialogo(ana, before, 1)
+    if (!/No has confirmado/.test(await attempt)) throw new Error('portsCreate no debe aceptar «confirmed» desde la interfaz')
+    ok('ni por IPC se puede saltar la confirmación: portsCreate con confirmed:true sigue preguntando y, si se cancela, no comparte')
+
+    // ── Quitar (con confirmación de borrar el mundo) ──
+    await ana.page.locator('[data-server] .srv-more > summary').click()
+    await ana.page.locator('[data-srv-remove]').click()
+    await ana.page.locator('[data-srv-remove-yes]').click()
+    await ana.page.waitForSelector('[data-srv-empty]', { timeout: 30000 })
+    await waitFor(async () => (await count(carla, '[data-ports-chip]')) === 0, 20000, 'sin invitación tras quitar')
+    ok('Quitar apaga el servidor, borra su mundo y deja el panel como al principio')
+    await closeModal(ana)
+  } catch (e) {
+    await capturarFallo('e2e2-servidores')
+    throw e
+  } finally {
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+  }
+}
+
 /** Recuperar la cuenta con amigos: Ana reparte, «pierde» su equipo y un equipo nuevo la recupera con la ayuda de dos amigos (la ventana de confirmación de verdad). */
 async function recuperacion() {
   const net = await startNet()
@@ -2192,6 +2318,7 @@ async function recuperacion() {
   if (run('calidad')) await calidad()
   if (run('control')) await control()
   if (run('puertos')) await puertos()
+  if (run('servidores')) await servidores()
   if (run('recuperacion')) await recuperacion()
   if (run('exportar')) await exportar()
   if (run('afk')) await afk()

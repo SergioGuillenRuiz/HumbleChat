@@ -25,6 +25,7 @@ const { osIdleSeconds } = require('./idle')
 const { createMusicPlayer } = require('./musicplayer')
 const { createRemoteControl } = require('./rcmain')
 const { createPortShare } = require('./portmain')
+const { createGameMain } = require('./gamemain')
 const { createRecoveryMain } = require('./recoverymain')
 const { createConsent } = require('./consentwin')
 const { trayHostAvailable, createTray } = require('./tray')
@@ -77,6 +78,7 @@ let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada
 let rc = null // control remoto de pantalla (ver rcmain.js)
 let consent = null // ventana de confirmación de Pchat (ver consentwin.js): compartir un puerto, entregar una parte de recuperación
 let ports = null // puertos compartidos con la sala (ver portmain.js y core/portshare.js)
+let games = null // servidores de juego integrados (ver gamemain.js y core/gamehost.js)
 let recoveryMain = null // recuperar la cuenta con amigos (ver recoverymain.js y core/recoverymgr.js)
 let overlay = null // superposición de «quién habla» sobre otras ventanas (ver overlay.js)
 const screenMeta = new Map() // id de fuente de pantalla -> { displayId } (para saber qué monitor se comparte)
@@ -450,9 +452,13 @@ function setupIpc() {
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
     screenInfo: (id) => screenMeta.get(id), getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
   })
+  const roomEntries = () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : [])
+  games = createGameMain({
+    electron: require('electron'), consent, dataDir: app.getPath('userData'), getEntries: roomEntries, getRoomId: () => hub?.room?.id || null, send, log: (m) => console.log('[humblechat]', m)
+  })
   ports = createPortShare({
-    electron: require('electron'), consent, getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
-    getSetting: (k) => settings?.get(k), send, getRoomId: () => hub?.room?.id || null, log: (m) => console.log('[humblechat]', m)
+    electron: require('electron'), consent, getWin: () => win, getNode: () => node, getEntries: roomEntries,
+    getSetting: (k) => settings?.get(k), send, getRoomId: () => hub?.room?.id || null, managedPorts: () => games.managedPorts(), log: (m) => console.log('[humblechat]', m)
   })
   const recoveryHandle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
@@ -461,6 +467,10 @@ function setupIpc() {
   })
   for (const ch of ['state', 'auto', 'setup', 'revoke', 'refresh', 'accept', 'decline', 'forget', 'help', 'begin', 'status', 'confirm', 'cancel']) recoveryHandle('recovery:' + ch, (e, ...a) => recoveryMain.handlers['recovery:' + ch](e, ...a))
   ports.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
+    return fn(e, ...args)
+  }))
+  games.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
     return fn(e, ...args)
   }))
@@ -802,14 +812,16 @@ app.on('before-quit', (e) => {
   rc?.shutdown() // si alguien estaba manejando la pantalla, se suelta todo antes de salir
   ports?.shutdown()
   recoveryMain?.shutdown()
-  if (quitting || !hub?.all().length) return
+  const serversOn = !!games?.busy()
+  if (quitting || (!hub?.all().length && !serversOn)) return
   e.preventDefault()
   quitting = true
   music?.dispose()
   updates?.stop()
   const done = () => app.exit(0)
-  hub.stopAll().then(done, done)
-  setTimeout(done, 2500).unref?.() // no te quedes colgado si la red no responde
+  // Los servidores de juego se apagan con calma (guardan el mundo): hasta 30 s; sin ellos, la red no hace esperar más de 2,5 s
+  Promise.all([hub ? hub.stopAll() : null, games ? games.shutdown() : null]).then(done, done)
+  setTimeout(done, serversOn ? 35_000 : 2500).unref?.() // no te quedes colgado si la red no responde
 })
 
 app.on('will-quit', () => { try { require('electron').globalShortcut.unregisterAll() } catch {} })

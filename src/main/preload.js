@@ -55,6 +55,17 @@ contextBridge.exposeInMainWorld('humble', {
   portsProbe: call('ports:probe'),
   portsDetect: call('ports:detect'),
   portsLat: call('ports:lat'),
+  // Servidores de juego que monta Pchat: la interfaz pide; abrir uno a la sala lo confirma SOLO la ventana de confirmación del proceso principal
+  gsState: call('gs:state'),
+  gsVersions: call('gs:versions'),
+  gsCreate: call('gs:create'),
+  gsStart: call('gs:start'),
+  gsStop: call('gs:stop'),
+  gsCancel: call('gs:cancel'),
+  gsRemove: call('gs:remove'),
+  gsLogs: call('gs:logs'),
+  gsOpen: call('gs:open'),
+  gsFolder: call('gs:folder'),
   // Recuperar la cuenta con amigos: la entrega de una parte la confirma SOLO el diálogo nativo (no hay canal para darla)
   recoveryState: call('recovery:state'),
   recoveryAuto: call('recovery:auto'),

@@ -112,9 +112,12 @@ class Ports {
    * Ofrece un puerto de este equipo. Pide confirmación con el diálogo de la aplicación (que debe ser NATIVO: la interfaz no puede
    * contestarlo). Con varios protocolos se crea un puerto compartido por cada uno, con una sola confirmación.
    * @param {{port:number, name?:string, protos?:string[], all?:boolean, allow?:string[]}} o
+   * @param {{confirmed?:boolean}} [opts] `confirmed: true` SOLO lo puede pasar código del proceso principal que ya ha pedido la
+   *   confirmación a la persona con su ventana propia (los servidores de juego de `gamemain.js`, que la guardan por servidor); el IPC
+   *   `ports:create` no lo pasa nunca (`test/ports.node.test.js` y e2e2 `puertos` lo comprueban).
    * @returns {Promise<object[]>} lo creado
    */
-  async create(o = {}) {
+  async create(o = {}, opts = {}) {
     const n = this.node
     if (this.stopped) throw new Error('La sala está cerrada.')
     if (n._pending()) throw new Error('Aún no te han admitido en la sala: los miembros están votando tu entrada.')
@@ -127,19 +130,22 @@ class Ports {
     if (!all && !allow.length) throw new Error('Elige con quién compartirlo.')
     if (allow.length > this.limits.MAX_ALLOW) throw new Error(`Como mucho ${this.limits.MAX_ALLOW} personas a la vez.`)
     const name = P.cleanName(o.name || '') || `Puerto ${port}`
-    if (typeof this.consent !== 'function') throw new Error('No hay forma de pedirte confirmación: no se comparte nada.') // falla cerrado
-    if (this.creating) throw new Error('Ya hay una confirmación abierta: respóndela primero.')
+    const confirmed = opts?.confirmed === true && !P.sensitiveReason(port) // lo ya confirmado jamás cubre un puerto delicado (SSH, bases de datos…)
+    if (!confirmed && typeof this.consent !== 'function') throw new Error('No hay forma de pedirte confirmación: no se comparte nada.') // falla cerrado
+    if (!confirmed && this.creating) throw new Error('Ya hay una confirmación abierta: respóndela primero.')
     this._checkRoom(port, protos)
-    if (!this.createBucket.take(1, mono())) throw new Error('Demasiados intentos seguidos: espera un momento.')
-    const info = {
-      name, port, protos, all, sensitive: P.sensitiveReason(port),
-      people: all ? [] : allow.map((id) => ({ id, name: this._nameOf(id) }))
+    if (!confirmed) {
+      if (!this.createBucket.take(1, mono())) throw new Error('Demasiados intentos seguidos: espera un momento.')
+      const info = {
+        name, port, protos, all, sensitive: P.sensitiveReason(port),
+        people: all ? [] : allow.map((id) => ({ id, name: this._nameOf(id) }))
+      }
+      this.creating = true
+      let verdict
+      try { verdict = await this.consent(info) } finally { this.creating = false }
+      const accepted = verdict === true || (verdict && typeof verdict === 'object' && verdict.ok === true)
+      if (!accepted) throw new Error('No has confirmado: no se comparte nada.')
     }
-    this.creating = true
-    let verdict
-    try { verdict = await this.consent(info) } finally { this.creating = false }
-    const accepted = verdict === true || (verdict && typeof verdict === 'object' && verdict.ok === true)
-    if (!accepted) throw new Error('No has confirmado: no se comparte nada.')
     if (this.stopped || n._pending()) throw new Error('La sala ya no está disponible.')
     this._checkRoom(port, protos) // pasó tiempo mientras se decidía
     const still = allow.filter((id) => this._isKnownMember(id)) // solo quienes SIGUEN siendo miembros

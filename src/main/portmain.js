@@ -23,6 +23,7 @@ const MAX_NAMES = 8 // personas que se nombran en el diálogo; el resto, «y N m
  * @param {(type:string, data:object) => void} [d.send] manda algo a la interfaz (el aviso de «he visto tu servidor»)
  * @param {() => string|null} [d.getRoomId] sala activa
  * @param {() => Promise<{supported:boolean, list:any[]}>} [d.scan] solo pruebas: qué escucha el equipo
+ * @param {() => Set<number>} [d.managedPorts] puertos de los servidores que monta Pchat (no se ofrecen como «detectados»)
  * @param {(m:string) => void} [d.log]
  */
 function createPortShare(d) {
@@ -46,7 +47,8 @@ function createPortShare(d) {
     const { supported, list } = await scan()
     const node = d.getNode()
     const mine = new Set(node ? node.ports.snapshot().shares.map((s) => `${s.proto}:${s.port}`) : [])
-    const games = detectGames(list, catalog).map((g) => ({ ...g, shared: g.protos.every((p) => mine.has(`${p}:${g.port}`)) }))
+    const managed = d.managedPorts?.() || new Set() // los servidores que monta Pchat ya se gestionan en su propia tarjeta: no se «descubren»
+    const games = detectGames(list, catalog).filter((g) => !managed.has(g.port)).map((g) => ({ ...g, shared: g.protos.every((p) => mine.has(`${p}:${g.port}`)) }))
     return { supported, games }
   }
   const watch = new GameWatch({

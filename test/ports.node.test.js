@@ -524,6 +524,28 @@ test('sin diálogo de confirmación no se comparte nada (falla cerrado), y si di
   assert.equal(B.ev.length, 0)
 })
 
+test('`confirmed: true` (solo código del proceso principal, que ya preguntó con su ventana): no vuelve a preguntar, ni siquiera sin diálogo; un puerto delicado SÍ sigue preguntando', async () => {
+  const svc = await listenTcp(echo)
+  let asked = 0
+  A.ports.consent = null // sin diálogo: lo normal fallaría cerrado
+  await assert.rejects(() => A.ports.create({ port: svc.port, all: true }), /confirmación/)
+  const [s] = await A.ports.create({ port: svc.port, all: true, name: 'Del juego' }, { confirmed: true })
+  assert.equal(s.name, 'Del juego'); assert.equal(A.ports.shares.size, 1)
+  A.ports.stopShare(s.id)
+  // cualquier cosa que no sea exactamente `true` no vale
+  for (const v of [1, 'true', {}, null, undefined]) await assert.rejects(() => A.ports.create({ port: svc.port, all: true }, { confirmed: v }), /confirmación/, String(v))
+  // un puerto delicado (Docker, SSH…) no se cubre con una confirmación previa: pasa por el diálogo igual
+  A.ports.consent = async () => { asked++; return false }
+  await assert.rejects(() => A.ports.create({ port: 2375, all: true }, { confirmed: true }), /No has confirmado/)
+  assert.equal(asked, 1)
+  // y lo confirmado sigue respetando los topes y los duplicados
+  A.ports.consent = null
+  await A.ports.create({ port: svc.port, all: true }, { confirmed: true })
+  await assert.rejects(() => A.ports.create({ port: svc.port, all: true }, { confirmed: true }), /Ya compartes el puerto/)
+  await assert.rejects(() => A.ports.create({ port: 0, all: true }, { confirmed: true }), /puerto debe ser/)
+  await assert.rejects(() => A.ports.create({ port: svc.port + 1 }, { confirmed: true }), /con quién/)
+})
+
 test('el diálogo recibe lo que de verdad se va a hacer: puerto, protocolos, personas con nombre y si es un puerto delicado', async () => {
   let info
   A.ports.consent = async (i) => { info = i; return true }

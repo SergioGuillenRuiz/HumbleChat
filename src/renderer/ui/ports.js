@@ -7,6 +7,7 @@ import { state, bus } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
 import * as H from '../hostpicklogic.js'
+import { serversSection, refreshServers, serversInfo, managedSharedPorts, onServersChange } from './servers.js'
 
 const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
 const S = { accept: true, shares: [], offers: [], others: [] }
@@ -31,14 +32,17 @@ export async function refreshDetect() {
 }
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshPorts, 120) }
 
-export function mountPorts() { refreshPorts() }
+export function mountPorts() { refreshPorts(); refreshServers(); onServersChange(() => render?.()) }
 
 /** Lo que hay activo (para la barra lateral): puertos que compartes, que usas y ofertas por abrir. */
 export function portsInfo() {
   const using = S.offers.filter((o) => o.use).length
   const waiting = S.offers.filter((o) => !o.use && !o.down).length
   const others = S.others.reduce((n, o) => n + o.shares + o.uses, 0)
-  return { sharing: S.shares.length, using, waiting, others, any: S.shares.length + using + waiting + others > 0 }
+  const servers = serversInfo().on
+  const managed = managedSharedPorts() // lo que comparte un servidor de Pchat ya cuenta como «servidor encendido»
+  const sharing = S.shares.filter((s) => !managed.has(s.port)).length
+  return { sharing, using, waiting, others, servers, any: sharing + using + waiting + others + servers > 0 }
 }
 
 /** Fila resumen de la barra lateral: siempre visible mientras compartas algo (así no se olvida). */
@@ -46,11 +50,12 @@ export function portsChip() {
   const i = portsInfo()
   if (!i.any) return null
   const parts = []
+  if (i.servers) parts.push(i.servers === 1 ? 'tu servidor está encendido' : `${i.servers} servidores encendidos`)
   if (i.sharing) parts.push(`compartes ${i.sharing}`)
   if (i.using) parts.push(`usas ${i.using}`)
   if (i.waiting) parts.push(`${i.waiting} ${i.waiting === 1 ? 'oferta' : 'ofertas'}`)
   if (i.others) parts.push(`${i.others} en otras salas`)
-  return h('div.cp-ports' + (i.sharing || i.others ? '.live' : ''), { tip: 'Abrir «Jugar juntos»', tipPos: 'top', dataset: { portsChip: '1' }, onclick: () => openPorts() },
+  return h('div.cp-ports' + (i.sharing || i.others || i.servers ? '.live' : ''), { tip: 'Abrir «Jugar juntos»', tipPos: 'top', dataset: { portsChip: '1' }, onclick: () => openPorts() },
     icon('gamepad', 14), h('span.cp-ports-t', parts.join(' · ')))
 }
 
@@ -95,7 +100,7 @@ export function openPorts() {
   render = () => { if (document.body.contains(el)) draw(body) }
   render()
   let n = 0
-  const tick = async () => { LAT = await window.humble.portsLat().catch(() => LAT); await refreshPorts(); if (n++ % 2 === 0) await refreshDetect() }
+  const tick = async () => { LAT = await window.humble.portsLat().catch(() => LAT); await refreshPorts(); await refreshServers(); if (n++ % 2 === 0) await refreshDetect() }
   poll = setInterval(() => { if (document.body.contains(el)) tick(); else clearInterval(poll) }, 2000) // contadores, latencias y servidores en vivo
   tick()
 }
@@ -103,19 +108,26 @@ export function openPorts() {
 function draw(body) {
   const typing = document.activeElement && body.contains(document.activeElement) && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)
   if (typing) return // no se pisa lo que se está escribiendo (un redibujado le quitaría el foco al campo)
+  const detected = (DET?.games || []).filter((g) => !g.shared)
+  const managed = managedSharedPorts()
+  const own = S.shares.filter((s) => !managed.has(s.port)) // lo de los servidores de Pchat ya sale en su tarjeta
   fill(body,
     h('h2', 'Jugar juntos'),
-    h('p.muted', 'Juega con tus amigos al servidor de tu equipo sin abrir puertos en el router ni montar una VPN. Va por la conexión cifrada de Pchat entre vosotros: nadie ve la dirección de nadie.'),
+    h('p.muted', 'Juega con tus amigos sin abrir puertos ni montar una VPN: todo va cifrado entre vosotros y nadie ve la dirección de nadie. Si un amigo abre un servidor, te saldrá aquí con un botón «Unirme».'),
     S.others.length > 0 && h('div.gov-note', 'También tienes cosas activas en otras salas: ' + S.others.map((o) => `«${o.room}»${o.shares ? ` (compartes ${o.shares})` : ''}${o.uses ? ` (usas ${o.uses})` : ''}`).join(', ') + '.'),
-    h('h3', 'Tu servidor'),
-    detectedList(),
-    S.shares.length > 0 && h('h3', 'Lo que compartes'),
-    S.shares.length > 0 && sharesList(),
-    h('h3', 'Lo que te ofrecen'),
-    offersList(),
+    // 1) lo que casi todo el mundo viene a hacer: unirse a un amigo… o montar el suyo
+    S.offers.length > 0 && h('h3', 'Te invitan a jugar'),
+    S.offers.length > 0 && offersList(),
+    h('h3', 'Tus servidores'),
+    serversSection(),
+    // 2) un servidor que la persona ya tenía abierto por su cuenta
+    detected.length > 0 && h('h3', 'Ya tienes un servidor abierto'),
+    detected.length > 0 && detectedList(),
+    own.length > 0 && h('h3', 'Lo que compartes'),
+    own.length > 0 && sharesList(own),
     !S.accept && h('p.muted', 'Tienes desactivadas las ofertas de tus amigos (Ajustes → Aplicación): no verás lo que compartan.'),
     h('details.ports-adv', { dataset: { portsAdv: '1' }, open: draft.adv || undefined, ontoggle: (e) => { draft.adv = e.currentTarget.open } },
-      h('summary', 'Avanzado: otro puerto, solo con algunas personas y quién debería alojar'),
+      h('summary', 'Avanzado: compartir otro puerto y quién debería alojar'),
       shareForm(),
       h('h3', 'Quién debería alojar'),
       hostPick()))
@@ -152,12 +164,7 @@ async function joinByKey(hostId, name, hint) {
 }
 
 function detectedList() {
-  if (!DET) return h('p.muted', 'Buscando servidores de juego en tu equipo…')
-  if (!DET.supported) return h('p.muted', 'Este sistema no deja ver qué hay abierto: para compartir tu servidor, usa «Avanzado».')
-  const open = DET.games.filter((g) => !g.shared)
-  if (!open.length) {
-    return h('p.muted', { dataset: { noGames: '1' } }, DET.games.length ? 'Ya compartes tus servidores de juego.' : 'No veo ningún servidor de juego abierto en tu equipo. Abre el tuyo (por ejemplo el de Minecraft) y aparecerá aquí para compartirlo con un clic. ¿Otro juego? Mira «Avanzado».')
-  }
+  const open = (DET?.games || []).filter((g) => !g.shared)
   return h('div.ports-list', ...open.map((g) => {
     const proto = g.protos.map(PROTO).join(' + ')
     const btn = g.reachable
@@ -171,7 +178,7 @@ function detectedList() {
       h('div.ports-main',
         h('div.ports-title', h('b', g.name), h('span.ports-tag', `${proto} · puerto ${g.port}`)),
         g.reachable
-          ? h('div.muted', 'Está abierto en tu equipo. Se comparte con toda la sala (los de ahora y los que entren después); antes de nada, el sistema te pedirá confirmación.')
+          ? h('div.muted', 'Lo has abierto tú por tu cuenta. Compártelo con toda la sala y tus amigos entran con «Unirme».')
           : h('div.gov-why', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.')),
       btn)
   }))
@@ -179,11 +186,10 @@ function detectedList() {
 
 const whoText = (s) => (s.all ? 'toda la sala' : s.allow.map(nameOf).slice(0, 3).join(', ') + (s.allow.length > 3 ? ` y ${s.allow.length - 3} más` : ''))
 
-function sharesList() {
-  if (!S.shares.length) return h('p.muted', 'No compartes nada ahora mismo.')
+function sharesList(list) {
   // un «TCP y UDP» se enseña como una sola tarjeta
   const groups = new Map()
-  for (const s of S.shares) { const k = `${s.name}|${s.port}|${s.at}`; (groups.get(k) || groups.set(k, []).get(k)).push(s) }
+  for (const s of list) { const k = `${s.name}|${s.port}|${s.at}`; (groups.get(k) || groups.set(k, []).get(k)).push(s) }
   return h('div.ports-list', ...[...groups.values()].map((g) => {
     const s = g[0]
     const conns = g.reduce((n, x) => n + x.conns, 0)
@@ -248,7 +254,6 @@ function shareForm() {
 }
 
 function offersList() {
-  if (!S.offers.length) return h('p.muted', 'Nadie te ofrece nada ahora mismo. Cuando un amigo comparta un puerto, aparecerá aquí.')
   const groups = new Map()
   for (const o of S.offers) { const k = `${o.hostId}|${o.name}|${o.hint}`; (groups.get(k) || groups.set(k, []).get(k)).push(o) }
   return h('div.ports-list', ...[...groups.values()].map((g) => offerCard(g)))
