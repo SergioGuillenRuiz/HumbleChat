@@ -41,6 +41,7 @@ async function launch(net, name, { fakeMedia = true, size = [1280, 800], profile
     HUMBLECHAT_NO_SANDBOX: '1',
     HUMBLECHAT_NET_DEBUG: '1', // expone el estado interno de la red a volcarDiagnostico
     HUMBLECHAT_NO_UPDATE_GATE: '1', // las pruebas no dependen de GitHub; test/gate.js lo activa a propósito
+    HUMBLECHAT_RECOVERY_AUTO: 'off', // la recuperación automática no se mete en las demás pruebas (a los 10 min de estar conectados prepararía sola un reparto); la de `recuperacion` la activa
     ...(fakeMedia ? { HUMBLECHAT_FAKE_MEDIA: '1' } : {}),
     HUMBLECHAT_W: String(size[0]),
     HUMBLECHAT_H: String(size[1]),

@@ -244,7 +244,7 @@ function openHub() {
   recoveryMain = createRecoveryMain({
     electron: require('electron'), getWin: () => win, getRooms: () => rooms, getIdentityDir: () => rooms.identityDir, getVault: () => vault,
     getNode: (id) => hub?.entry(id)?.node ?? null, getActive: () => node, getActiveRoomId: () => hub?.room?.id ?? null,
-    startAll: () => hub.startAll(), send, log: (m) => console.log('[humblechat]', m),
+    startAll: () => hub.startAll(), send, log: (m) => console.log('[humblechat]', m), getSetting: (k) => settings?.get(k), setSettings: (p) => settings?.set(p),
     netOpts: () => { // la misma red que usan los nodos (la DHT pública, o la local de las pruebas)
       readNetwork()
       if (process.env.HUMBLECHAT_BOOTSTRAP) return { bootstrap: [process.env.HUMBLECHAT_BOOTSTRAP], dhtOpts: { host: process.env.HUMBLECHAT_DHT_HOST || '127.0.0.1' } }
@@ -449,14 +449,14 @@ function setupIpc() {
   })
   ports = createPortShare({
     electron: require('electron'), getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
-    getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
+    getSetting: (k) => settings?.get(k), send, getRoomId: () => hub?.room?.id || null, log: (m) => console.log('[humblechat]', m)
   })
   const recoveryHandle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
     if (!recoveryMain) throw new Error('La recuperación aún no está disponible.')
     return fn(e, ...args)
   })
-  for (const ch of ['state', 'setup', 'revoke', 'refresh', 'accept', 'decline', 'forget', 'help', 'begin', 'status', 'confirm', 'cancel']) recoveryHandle('recovery:' + ch, (e, ...a) => recoveryMain.handlers['recovery:' + ch](e, ...a))
+  for (const ch of ['state', 'auto', 'setup', 'revoke', 'refresh', 'accept', 'decline', 'forget', 'help', 'begin', 'status', 'confirm', 'cancel']) recoveryHandle('recovery:' + ch, (e, ...a) => recoveryMain.handlers['recovery:' + ch](e, ...a))
   ports.register((name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
     return fn(e, ...args)
@@ -730,7 +730,7 @@ function setupIpc() {
     if ('autostart' in patch) applyAutostart(all.autostart)
     if ('tray' in patch) await applyTray()
     if (Object.keys(patch || {}).some((k) => k.startsWith('overlay'))) overlay?.refresh()
-    if (patch && ('portsAccept' in patch || 'latShare' in patch)) ports?.applySettings()
+    if (patch && ('portsAccept' in patch || 'latShare' in patch || 'portsDetect' in patch)) ports?.applySettings()
     return all
   })
   handle('perf:sample', () => perfSampler.sample())

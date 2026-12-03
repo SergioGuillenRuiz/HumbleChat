@@ -1,12 +1,13 @@
 'use strict'
-// Recuperar la cuenta con amigos — el cableado con Electron. La lógica y los límites viven en src/core/recoverymgr.js y recoverysession.js
-// (sin Electron); aquí solo se les da lo que el sistema tiene que poner: el DIÁLOGO NATIVO con el que un amigo entrega su parte (la
-// interfaz no puede contestarlo ni falsearlo; sin él no se entrega nada), la sesión del equipo nuevo en la pantalla de bienvenida y los
-// enganches con los nodos de las salas.
+// Recuperar la cuenta con amigos — el cableado con Electron. La lógica y los límites viven en src/core/recoverymgr.js, recoveryauto.js y
+// recoverysession.js (sin Electron); aquí solo se les da lo que el sistema tiene que poner: el DIÁLOGO NATIVO con el que un amigo entrega su
+// parte (la interfaz no puede contestarlo ni falsearlo; sin él no se entrega nada), el temporizador del planificador automático, la sesión del
+// equipo nuevo en la pantalla de bienvenida y los enganches con los nodos de las salas.
 const fs = require('fs')
 const path = require('path')
 const { safeLabel } = require('../core/rcproto')
 const { Recovery } = require('../core/recoverymgr')
+const { RecoveryAuto } = require('../core/recoveryauto')
 const { RecoverySession } = require('../core/recoverysession')
 const backup = require('../core/backup')
 const R = require('../core/recovery')
@@ -29,6 +30,8 @@ const REFRESH_EVERY_MS = 30 * 60_000
  * @param {() => Promise<void>} d.startAll arranca las salas restauradas
  * @param {() => {bootstrap?:string[], dhtOpts:object}} d.netOpts
  * @param {(type:string, data:object) => void} d.send
+ * @param {(k:string) => any} [d.getSetting] ajustes (`recoveryAuto` y `recoveryKeep`, ambos activados por defecto)
+ * @param {(patch:object) => void} [d.setSettings]
  * @param {(m:string) => void} [d.log]
  */
 function createRecoveryMain(d) {
@@ -38,6 +41,14 @@ function createRecoveryMain(d) {
   const rooms = d.getRooms()
   const mgr = new Recovery({ dir: d.getIdentityDir(), identityDir: d.getIdentityDir(), vault: d.getVault(), getRooms: () => rooms.list(), getNode: d.getNode, getAnyNode: () => d.getActive() })
   let timers = []
+  // Lo normal: sin preguntar nada. `recoveryAuto`: tu cuenta se reparte sola entre amigos conectados y se repara sola. `recoveryKeep`: la parte
+  // que te piden los amigos se guarda sola (cifrada: por sí sola no da acceso a nada). Cada una se desactiva en Ajustes → Mi cuenta; solo
+  // pruebas: HUMBLECHAT_RECOVERY_AUTO=off.
+  const autoOn = () => env.HUMBLECHAT_RECOVERY_AUTO !== 'off' && d.getSetting?.('recoveryAuto') !== false
+  mgr.autoKeep = () => env.HUMBLECHAT_RECOVERY_AUTO !== 'off' && d.getSetting?.('recoveryKeep') !== false
+  let autoLimits
+  try { autoLimits = env.HUMBLECHAT_RECOVERY_AUTO_MS ? JSON.parse(env.HUMBLECHAT_RECOVERY_AUTO_MS) : undefined } catch { autoLimits = undefined } // solo pruebas: plazos MÁS cortos
+  const auto = new RecoveryAuto({ mgr, getRooms: () => rooms.list(), getNode: d.getNode, enabled: autoOn, limits: autoLimits })
 
   // ───────────── Diálogo nativo: entregar mi parte ─────────────
   mgr.confirmHelp = async (info) => {
@@ -48,18 +59,17 @@ function createRecoveryMain(d) {
     const r = await dialog.showMessageBox(parent, {
       type: 'warning', noLink: true, title: 'Ayudar a recuperar una cuenta',
       buttons: ['Entregar mi parte', 'Cancelar'], defaultId: 1, cancelId: 1,
-      checkboxLabel: `He hablado con ${who} por otro medio (una llamada, en persona) y estoy seguro de que es esa persona de verdad`, checkboxChecked: false,
       message: `¿Ayudar a ${who} a recuperar su cuenta?`,
       detail: `Alguien, desde un equipo nuevo, pide recuperar la cuenta de ${who}, y tú guardas una de las partes (hacen falta ${info.t} de ${info.n} amigos).\n\n` +
         `Código de la persona: ${info.short}\n\n` +
-        `• ANTES de aceptar, asegúrate de que de verdad es ${who}: llámale o habla con esa persona en persona. Quien se hiciera pasar por ella y convenciera a suficientes amigos se quedaría con su cuenta y con sus salas.\n` +
+        `• Solo debes entregarla si ${who} te lo ha pedido a ti (por ejemplo, te ha llamado o escrito diciendo que ha cambiado de equipo). Si no te suena, cancela.\n` +
         '• Tu parte, por sí sola, no da acceso a nada.\n' +
         (info.inRoom ? `• Se avisará en la sala, para que ${who} lo vea si todavía tiene su equipo.\n` : '• OJO: no tienes conectada la sala de esa persona, así que no se podrá avisar en ella.\n') +
         '• Tu equipo se conectará directamente con el equipo nuevo: quien lo use verá tu dirección IP.\n\n' +
         'Si dudas, cancela.'
     })
     try { win?.flashFrame(false) } catch {}
-    return r.response === 0 && r.checkboxChecked === true
+    return r.response === 0
   }
 
   // ───────────── Enganches con los nodos de las salas ─────────────
@@ -73,12 +83,14 @@ function createRecoveryMain(d) {
   mgr.on('offer', (o) => d.send('recovery', { kind: 'offer', ...o }))
   mgr.on('helped', (o) => d.send('recovery', { kind: 'helped', ...o }))
   mgr.on('removed', (o) => d.send('recovery', { kind: 'removed', ...o }))
-  mgr.on('ready', () => d.send('recovery', { kind: 'ready' }))
+  mgr.on('ready', (o) => d.send('recovery', { kind: 'ready', replaced: !!o?.replaced }))
+  mgr.on('kept', (o) => d.send('recovery', { kind: 'kept', ownerName: o.ownerName }))
   mgr.on('change', () => d.send('recovery', { kind: 'change' }))
 
   function start() {
     timers.push(setTimeout(() => { try { mgr.refresh() } catch (e) { log('recuperación: ' + e.message) } }, REFRESH_FIRST_MS))
     timers.push(setInterval(() => { try { mgr.refresh(); mgr.sweep() } catch (e) { log('recuperación: ' + e.message) } }, REFRESH_EVERY_MS))
+    timers.push(setInterval(() => { auto.tick().catch((e) => log('recuperación: ' + e.message)) }, auto.limits.TICK_MS)) // se reparte sola y se repara sola
     for (const t of timers) t.unref?.()
   }
 
@@ -177,13 +189,14 @@ function createRecoveryMain(d) {
   const handlers = {}
   function register(handle0) {
     const handle = (name, fn) => { handlers[name] = fn; handle0?.(name, fn) }
-    handle('recovery:state', () => ({ owner: mgr.ownerView(), custody: mgr.custodyView(), session: sessionView() }))
+    handle('recovery:state', () => ({ owner: mgr.ownerView(), custody: mgr.custodyView(), session: sessionView(), auto: auto.view() }))
+    handle('recovery:auto', async () => { await auto.tick(); return auto.view() }) // «mírala ya» (al activar el ajuste o al abrir Ajustes)
     handle('recovery:setup', async (_e, o) => {
       const roomId = d.getActiveRoomId()
       if (!roomId || !o || typeof o !== 'object') throw new Error('No hay ninguna sala abierta.')
       return mgr.setup({ room: roomId, custodians: Array.isArray(o.custodians) ? o.custodians.filter(hex).slice(0, 8) : [], t: Number.isInteger(o.t) ? o.t : undefined, verified: o.verified && typeof o.verified === 'object' ? o.verified : {} })
     })
-    handle('recovery:revoke', () => mgr.revoke())
+    handle('recovery:revoke', async () => { const r = await mgr.revoke(); d.setSettings?.({ recoveryAuto: false }); return r }) // «dejar de usarla» es un no: el planificador no la vuelve a preparar solo
     handle('recovery:refresh', (_e, verified) => { try { return mgr.refresh({ verified: verified && typeof verified === 'object' ? verified : undefined, force: false }) } catch { return false } })
     handle('recovery:accept', (_e, owner, s) => (hex(owner) && set(s) ? mgr.accept(owner, s) : false))
     handle('recovery:decline', (_e, owner, s) => (hex(owner) && set(s) ? mgr.decline(owner, s) : false))
@@ -207,7 +220,7 @@ function createRecoveryMain(d) {
   function shutdown() { for (const t of timers) { clearTimeout(t); clearInterval(t) } timers = []; clearTimeout(dirty); session?.stop('quit').catch(() => {}) } // al salir se CONSERVAN las partes recibidas
 
   register(null) // los canales los registra main.js (con su comprobación de origen); aquí solo se dejan listos
-  return { mgr, handlers, attach, start, roomsChanged, shutdown, begin, cancel, confirm }
+  return { mgr, auto, handlers, attach, start, roomsChanged, shutdown, begin, cancel, confirm }
 }
 
 module.exports = { createRecoveryMain }

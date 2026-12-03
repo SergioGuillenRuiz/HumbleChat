@@ -12,6 +12,9 @@ const DEFAULTS = {
   afkLeave: true, // y salir de la llamada tras 1 h
   rcClipboard: false, // control remoto: ofrecer además copiar y pegar texto (se confirma en el diálogo de cada sesión)
   latShare: true, // contar a los demás mis latencias (y lo cargado que va mi equipo) para recomendar quién debería alojar una partida
+  portsDetect: true, // avisar cuando se detecta en mi equipo un servidor de un juego conocido (solo mira los puertos en escucha, nada sale del equipo)
+  recoveryAuto: true, // repartir mi cuenta sola entre amigos conectados (para recuperarla si pierdo el equipo) y repararlo cuando alguno falla
+  recoveryKeep: true, // guardar solas (cifradas) las partes que me piden mis amigos para su recuperación
   portsAccept: true, // mostrar las ofertas de puertos que comparten mis amigos (nada se abre sin que yo lo pida)
   perfAuto: true, // ajustar sola la calidad de la aplicación según lo holgado que vaya el equipo
   overlay: false, // superposición de «quién habla» sobre otras ventanas (Windows y X11); se activa en la llamada o en Ajustes

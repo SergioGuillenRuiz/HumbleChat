@@ -4,9 +4,10 @@
 //  DUEÑO  Reparte la clave K en partes entre amigos que están conectados (`setup`), mantiene al día la copia cifrada que guardan cuando
 //         cambian tus llaves de sala (`refresh`) y puede retirarles todo (`revoke`). K se queda en este equipo, cifrada en disco: si el equipo
 //         se pierde, se recupera con las partes de los amigos.
-//  CUSTODIO  Guarda una parte (y la copia cifrada) de otra persona SI LO ACEPTA (`accept`) y, cuando esa persona se lo pide desde un equipo
-//         nuevo, se la entrega (`help`) — la operación delicada: solo tras un diálogo del sistema que exige marcar que se ha comprobado
-//         por otro medio que es quien dice ser, y avisando antes a la sala para que el dueño verdadero (si sigue teniendo su equipo) lo vea.
+//  CUSTODIO  Guarda una parte (y la copia cifrada) de otra persona (`accept`: a mano, o sola con `autoKeep`, que es lo normal) y, cuando esa
+//         persona se lo pide desde un equipo nuevo, se la entrega (`help`) — la operación delicada: solo tras un diálogo del sistema
+//         (Cancelar por defecto) y avisando antes a la sala para que el dueño verdadero (si sigue teniendo su equipo) lo vea.
+//  Lo normal es que nadie elija nada: `recoveryauto.js` reparte la cuenta entre los amigos que están conectados y la va reparando.
 //
 // Todo viaja por conexiones directas con miembros (`rcvSend`); quien manda es la clave de la conexión, nunca lo que diga el mensaje.
 // Sin Electron: el diálogo, los nodos y la DHT llegan por parámetros, para poder probarlo.
@@ -49,6 +50,8 @@ class Recovery extends EventEmitter {
     this.limits = LIMITS
     /** Diálogo del sistema para entregar una parte: async (info) => true/false. SIN él nunca se entrega nada (falla cerrado). */
     this.confirmHelp = null
+    /** ¿Se guardan solas las partes que piden los miembros? (la parte, por sí sola, no da acceso a nada: ver recovery.js) */
+    this.autoKeep = () => false
     this.verified = {} // marcas «verificado» de la persona (solo viven en la interfaz y se pasan al preparar y al refrescar)
     this.pending = new Map() // `${dueño}:${reparto}` -> petición de guardar sin contestar (en memoria: caduca y se reenvía)
     this.helpBucket = new Bucket(this.limits.HELP_RATE, this.limits.HELP_BURST, mono())
@@ -64,6 +67,9 @@ class Recovery extends EventEmitter {
     return {
       v: 1,
       owner: ok && d.owner && typeof d.owner === 'object' ? d.owner : null,
+      // el reparto anterior, mientras el nuevo no está listo (así nunca se queda la cuenta sin recuperación): solo hace falta saber a quién borrárselo
+      old: ok && d.old && typeof d.old === 'object' && R.SET_RE.test(d.old.set) && Array.isArray(d.old.ids) ? { set: d.old.set, room: String(d.old.room || ''), ids: d.old.ids.filter((x) => HEX64.test(x)).slice(0, 8) } : null,
+      autoAt: ok && Number.isFinite(d.autoAt) ? d.autoAt : 0, // la última vez que la preparó sola (para no hacerlo sin parar)
       pendingDel: ok && Array.isArray(d.pendingDel) ? d.pendingDel.filter((x) => x && HEX64.test(x.id) && R.SET_RE.test(x.set)).slice(0, 64) : [],
       adopted: ok && Array.isArray(d.adopted) ? d.adopted.filter((x) => R.SET_RE.test(x)).slice(0, 8) : [], // repartos de antes de recuperar la cuenta: sus amigos aún guardan una parte
       custody: ok && Array.isArray(d.custody) ? d.custody.filter((x) => x && HEX64.test(x.owner) && R.SET_RE.test(x.set)).slice(0, this.limits.MAX_ITEMS) : []
@@ -79,9 +85,12 @@ class Recovery extends EventEmitter {
   ownerView() {
     const o = this.data.owner
     if (!o) return null
+    const okN = o.custodians.filter((c) => c.st === 'ok').length
     return {
       set: o.set, t: o.t, n: o.n, room: o.room, at: o.at, blobAt: o.blobAt,
       ready: o.custodians.every((c) => c.st === 'ok'),
+      okN, usable: okN >= o.t, // con `t` partes entregadas ya se puede recuperar, aunque falten otros amigos por aceptar
+      replacing: !!this.data.old, manual: !!o.manual,
       custodians: o.custodians.map((c) => ({ id: c.id, name: c.name, st: c.st, at: c.at, upToDate: c.at >= o.blobAt }))
     }
   }
@@ -98,9 +107,11 @@ class Recovery extends EventEmitter {
 
   /**
    * Reparte la cuenta entre amigos conectados ahora mismo en la sala `room`.
-   * @param {{room:string, custodians:string[], t?:number, verified?:object}} o
+   * @param {{room:string, custodians:string[], t?:number, verified?:object, replace?:'now'|'later', auto?:boolean}} o
+   *   `replace`: 'now' (a mano) retira el reparto anterior antes de hacer el nuevo; 'later' (el automático) lo conserva hasta que el nuevo
+   *   esté listo, para que la cuenta no se quede sin recuperación mientras los amigos aceptan.
    */
-  async setup({ room, custodians, t, verified = {} }) {
+  async setup({ room, custodians, t, verified = {}, replace = 'now', auto = false }) {
     const node = this.getNode(room)
     if (!node || node._pending()) throw new R.RecoveryError('config', 'Esa sala no está disponible.')
     const ids = [...new Set(Array.isArray(custodians) ? custodians : [])]
@@ -109,21 +120,39 @@ class Recovery extends EventEmitter {
     if (n < R.LIMITS.MIN_N || n > R.LIMITS.MAX_N) throw new R.RecoveryError('config', `Elige entre ${R.LIMITS.MIN_N} y ${R.LIMITS.MAX_N} amigos.`)
     const need = t === undefined ? Math.max(2, Math.min(n - 1, Math.ceil((n + 1) / 2))) : t
     for (const id of ids) if (!this._isMember(node, id)) throw new R.RecoveryError('config', `${this._name(node, id)} no es miembro de esta sala.`) // desconectados sí valen: reciben la petición al conectarse
-    if (this.data.owner) await this.revoke() // un solo reparto vigente
+    const prev = this.data.owner
+    if (prev && replace === 'later' && prev.custodians.every((c) => c.st === 'ok')) { // el vigente funciona: se queda mientras el nuevo no esté listo
+      this._retireOld() // …y uno aún más viejo que siguiera esperando ya no hace falta
+      this.data.old = { set: prev.set, room: prev.room, ids: prev.custodians.map((c) => c.id).slice(0, 8) }
+      this.data.owner = null
+    } else {
+      if (prev) this._dropOwner() // un reparto a medias o a mano: se retira ya (el viejo, si lo hay, se conserva en 'later')
+      if (replace !== 'later') this._retireOld()
+    }
     this._retireAdopted(node) // y los de antes de recuperar la cuenta, que no sabemos quiénes los guardan: se le dice a toda la sala
     const K = crypto.randomBytes(32)
     this.verified = verified
     const blob = this._makeBlob(K, verified)
     const set = R.makePackages({ owner: node.id, t: need, n, blob, K, now: this.now() })
     this.data.owner = {
-      set: set.set, K: K.toString('hex'), t: need, n, room, at: set.at, blobAt: set.at, fp: this._fingerprint(verified), blob: blob.toString('base64'),
-      custodians: ids.map((id, i) => ({ id, name: this._name(node, id), i: i + 1, st: 'wait', at: set.at })),
+      set: set.set, K: K.toString('hex'), t: need, n, room, at: set.at, blobAt: set.at, fp: this._fingerprint(verified), blob: blob.toString('base64'), manual: !auto, // lo que elige la persona a mano no lo toca el planificador
+      custodians: ids.map((id, i) => ({ id, name: this._name(node, id), i: i + 1, st: 'wait', at: set.at, seen: this.now() })),
       packages: Object.fromEntries(set.packages.map((p) => [p.i, p])) // hasta que acepten: para poder reenviar la petición si no estaban
     }
+    if (auto) this.data.autoAt = this.now()
     this._save()
     for (const c of this.data.owner.custodians) this._sendPut(node, c)
     this._changed()
     return this.ownerView()
+  }
+
+  /** A quienes llevan la cuenta (por su `seen`) se les marca «visto»: el planificador sustituye a quien lleva semanas sin aparecer. */
+  touchSeen(ids) {
+    const o = this.data.owner
+    if (!o) return
+    let dirty = false
+    for (const c of o.custodians) if (ids.has(c.id) && !(this.now() - (c.seen || 0) < 3600_000)) { c.seen = this.now(); dirty = true }
+    if (dirty) this._save()
   }
 
   /** Tras recuperar la cuenta en un equipo nuevo, el reparto de antes queda abandonado: la sala entera recibe «borra la parte de ese reparto» (solo la guardan unos pocos). */
@@ -178,8 +207,8 @@ class Recovery extends EventEmitter {
     node.rcvSend(c.id, { k: 'upd', set: o.set, blob: o.blob, at: o.blobAt }) // que la tiene se sabe cuando CONTESTA (uack): escribir en una conexión que se cae no es entregar
   }
 
-  /** Deja de usar la recuperación: los amigos borran su parte (si alguno no está conectado, se le dirá cuando vuelva). */
-  async revoke() {
+  /** Quita el reparto vigente: los amigos borran su parte (si alguno no está conectado, se le dirá cuando vuelva). */
+  _dropOwner() {
     const o = this.data.owner
     if (!o) return false
     const node = this.getNode(o.room)
@@ -191,6 +220,29 @@ class Recovery extends EventEmitter {
     this.data.pendingDel = this.data.pendingDel.slice(-64)
     this.data.owner = null
     this._save()
+    return true
+  }
+
+  /** El reparto de antes (conservado mientras el nuevo se completaba) ya no hace falta: se les dice a esos amigos que lo borren. */
+  _retireOld() {
+    const old = this.data.old
+    if (!old) return false
+    const node = this.getNode(old.room)
+    for (const id of old.ids) {
+      this.data.pendingDel.push({ id, set: old.set })
+      node?.rcvSend(id, { k: 'del', set: old.set })
+    }
+    this.data.pendingDel = this.data.pendingDel.slice(-64)
+    this.data.old = null
+    this._save()
+    return true
+  }
+
+  /** Deja de usar la recuperación: los amigos borran su parte (si alguno no está conectado, se le dirá cuando vuelva). */
+  async revoke() {
+    const had = this._dropOwner()
+    const hadOld = this._retireOld()
+    if (!had && !hadOld) return false
     this._changed()
     return true
   }
@@ -242,7 +294,11 @@ class Recovery extends EventEmitter {
     const total = this.data.custody.reduce((n, x) => n + x.blob.length, 0) + pkg.blob.length
     if (this.pending.has(key) || mine >= this.limits.MAX_PER_OWNER || this.pending.size >= this.limits.MAX_PENDING || this.data.custody.length >= this.limits.MAX_ITEMS || total > this.limits.MAX_TOTAL_B64) return
     this.pending.set(key, { pkg, node: ctx.node, room: ctx.room, ownerName: this._name(ctx.node, peerId), at: this.now() })
-    this.emit('offer', { owner: peerId, ownerName: this._name(ctx.node, peerId), set: pkg.set, t: pkg.t, n: pkg.n })
+    const ownerName = this._name(ctx.node, peerId)
+    let auto = false
+    try { auto = this.autoKeep() === true } catch { auto = false }
+    if (auto && this.accept(peerId, pkg.set)) return this.emit('kept', { owner: peerId, ownerName, set: pkg.set, t: pkg.t, n: pkg.n }) // se guarda sola (cifrada); `accept` ya avisa del cambio
+    this.emit('offer', { owner: peerId, ownerName, set: pkg.set, t: pkg.t, n: pkg.n })
     this._changed()
   }
 
@@ -292,7 +348,11 @@ class Recovery extends EventEmitter {
     if (c.st !== 'wait') return
     c.st = m.ok ? 'ok' : 'no'
     if (c.st === 'ok') { delete o.packages?.[c.i]; if (c.at < o.blobAt) this._sendUpd(ctx.node, c) } // ya la tiene: se borra de aquí y se le manda la copia más nueva si la hay
-    if (o.custodians.every((x) => x.st === 'ok')) { delete o.packages; this.emit('ready') }
+    if (o.custodians.every((x) => x.st === 'ok')) {
+      delete o.packages
+      const replaced = this._retireOld() // el reparto nuevo ya está completo: el anterior se retira
+      this.emit('ready', { replaced })
+    }
     this._save()
     this._changed()
   }

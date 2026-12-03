@@ -10,11 +10,12 @@ import * as H from '../hostpicklogic.js'
 
 const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
 const S = { accept: true, shares: [], offers: [], others: [] }
+let DET = null // servidores de juego que se ven abiertos en este equipo: { supported, games }
 let refreshTimer = null
 let render = null // redibuja el cuadro si está abierto
 let LAT = null // última vista de latencias (core/lat.js)
 const players = new Set() // quienes van a jugar (para recomendar anfitrión); vacío = todos los conectados
-let draft = { name: '', port: '', proto: 'tcp', all: false, who: new Set(), open: false } // lo que se está escribiendo (sobrevive a los redibujados)
+let draft = { name: '', port: '', proto: 'tcp', all: false, who: new Set(), adv: false } // lo que se está escribiendo (sobrevive a los redibujados)
 
 const PROTO = (p) => p.toUpperCase()
 const nameOf = (id) => state.byId.get(id)?.name || 'Alguien'
@@ -22,6 +23,10 @@ const nameOf = (id) => state.byId.get(id)?.name || 'Alguien'
 export async function refreshPorts() {
   try { Object.assign(S, await window.humble.portsState()) } catch { return }
   bus.emit('ports')
+  render?.()
+}
+export async function refreshDetect() {
+  try { DET = await window.humble.portsDetect() } catch { return }
   render?.()
 }
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshPorts, 120) }
@@ -59,9 +64,14 @@ export function onPorts(ev) {
     const k = `${ev.hostId}|${ev.name}|${ev.hint}`
     if (Date.now() - (lastOffer.get(k) || 0) < 3000) return // «TCP y UDP» llegan como dos ofertas seguidas: un solo aviso
     lastOffer.set(k, Date.now())
-    toast(`${who} comparte «${ev.name}». Ábrelo en «Jugar juntos» (menú de la sala) para usarlo.`, 'info', 12000)
+    toast(`${who} comparte «${ev.name}».`, 'info', 20000, { label: 'Unirme', onclick: () => joinByKey(ev.hostId, ev.name, ev.hint) })
     if (state.notify.sounds) play('message')
     if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: 'Te ofrecen un puerto', body: `${who} comparte «${ev.name}»`, ch: state.view.ch }).catch(() => {})
+  } else if (ev.kind === 'detected' && ev.game) {
+    const g = ev.game
+    toast(`He visto tu servidor de ${g.name} (puerto ${g.port}). ¿Lo compartes con tus amigos de la sala?`, 'info', 25000, { label: 'Compartir con la sala', onclick: () => shareGame(g) })
+    if (state.notify.sounds) play('message')
+    if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: 'Servidor de juego detectado', body: `${g.name}: ¿lo compartes con la sala?`, ch: state.view.ch }).catch(() => {})
   } else if (ev.kind === 'revoke') {
     toast(`${who} ha dejado de compartir «${ev.name}».`, 'warn', 8000)
   } else if (ev.kind === 'conn') {
@@ -84,8 +94,9 @@ export function openPorts() {
     h('div.modal-foot', h('button.btn.brand', { onclick: shut }, 'Cerrar'))))
   render = () => { if (document.body.contains(el)) draw(body) }
   render()
-  const tick = async () => { LAT = await window.humble.portsLat().catch(() => LAT); await refreshPorts() }
-  poll = setInterval(() => { if (document.body.contains(el)) tick(); else clearInterval(poll) }, 2000) // contadores y latencias en vivo
+  let n = 0
+  const tick = async () => { LAT = await window.humble.portsLat().catch(() => LAT); await refreshPorts(); if (n++ % 2 === 0) await refreshDetect() }
+  poll = setInterval(() => { if (document.body.contains(el)) tick(); else clearInterval(poll) }, 2000) // contadores, latencias y servidores en vivo
   tick()
 }
 
@@ -94,16 +105,76 @@ function draw(body) {
   if (typing) return // no se pisa lo que se está escribiendo (un redibujado le quitaría el foco al campo)
   fill(body,
     h('h2', 'Jugar juntos'),
-    h('p.muted', 'Comparte un servidor de juego (o cualquier servicio) de tu equipo con tus amigos sin abrir puertos en el router ni montar una VPN. Va por la conexión cifrada de Pchat entre vosotros: nadie ve la dirección de nadie, y solo entran los que tú elijas.'),
+    h('p.muted', 'Juega con tus amigos al servidor de tu equipo sin abrir puertos en el router ni montar una VPN. Va por la conexión cifrada de Pchat entre vosotros: nadie ve la dirección de nadie.'),
     S.others.length > 0 && h('div.gov-note', 'También tienes cosas activas en otras salas: ' + S.others.map((o) => `«${o.room}»${o.shares ? ` (compartes ${o.shares})` : ''}${o.uses ? ` (usas ${o.uses})` : ''}`).join(', ') + '.'),
-    h('h3', 'Quién debería alojar'),
-    hostPick(),
-    h('h3', 'Lo que compartes'),
-    sharesList(),
-    shareForm(),
+    h('h3', 'Tu servidor'),
+    detectedList(),
+    S.shares.length > 0 && h('h3', 'Lo que compartes'),
+    S.shares.length > 0 && sharesList(),
     h('h3', 'Lo que te ofrecen'),
     offersList(),
-    !S.accept && h('p.muted', 'Tienes desactivadas las ofertas de tus amigos (Ajustes → Aplicación): no verás lo que compartan.'))
+    !S.accept && h('p.muted', 'Tienes desactivadas las ofertas de tus amigos (Ajustes → Aplicación): no verás lo que compartan.'),
+    h('details.ports-adv', { dataset: { portsAdv: '1' }, open: draft.adv || undefined, ontoggle: (e) => { draft.adv = e.currentTarget.open } },
+      h('summary', 'Avanzado: otro puerto, solo con algunas personas y quién debería alojar'),
+      shareForm(),
+      h('h3', 'Quién debería alojar'),
+      hostPick()))
+}
+
+// ───────────── Tu servidor (detectado) y unirse: un clic ─────────────
+/** Compartir con TODA la sala el servidor detectado. El único paso que queda es el aviso del sistema. */
+async function shareGame(g) {
+  try {
+    await window.humble.portsCreate({ port: g.port, name: g.name, protos: g.protos, all: true, allow: [] })
+    toast(`Compartiendo ${g.name} con toda la sala. Tus amigos solo tienen que pulsar «Unirme».`, 'ok', 8000)
+  } catch (e) { fail(e) }
+  refreshPorts(); refreshDetect()
+}
+
+/** Unirse a lo que ofrece un amigo: se abre el puerto local (el mismo número del juego si está libre), se copia la dirección y se dice qué escribir. */
+async function joinGroup(g) {
+  const o = g[0]
+  let want = o.hint
+  let port = 0
+  for (const x of g) { const r = await window.humble.portsUse(x.hostId, x.id, want); want = r.port; port = r.port } // «TCP y UDP»: el mismo número para los dos
+  const addr = '127.0.0.1:' + port
+  navigator.clipboard?.writeText(addr).catch(() => {})
+  toast(`Listo. En el juego conéctate a ${addr} (ya está copiado). ${o.tip || ''}`.trim(), 'ok', 14000)
+}
+async function joinByKey(hostId, name, hint) {
+  try {
+    await refreshPorts()
+    const g = S.offers.filter((o) => o.hostId === hostId && o.name === name && o.hint === hint && !o.use)
+    if (!g.length) return toast('Esa oferta ya no está disponible.', 'warn')
+    await joinGroup(g)
+  } catch (e) { fail(e) }
+  refreshPorts()
+}
+
+function detectedList() {
+  if (!DET) return h('p.muted', 'Buscando servidores de juego en tu equipo…')
+  if (!DET.supported) return h('p.muted', 'Este sistema no deja ver qué hay abierto: para compartir tu servidor, usa «Avanzado».')
+  const open = DET.games.filter((g) => !g.shared)
+  if (!open.length) {
+    return h('p.muted', { dataset: { noGames: '1' } }, DET.games.length ? 'Ya compartes tus servidores de juego.' : 'No veo ningún servidor de juego abierto en tu equipo. Abre el tuyo (por ejemplo el de Minecraft) y aparecerá aquí para compartirlo con un clic. ¿Otro juego? Mira «Avanzado».')
+  }
+  return h('div.ports-list', ...open.map((g) => {
+    const proto = g.protos.map(PROTO).join(' + ')
+    const btn = g.reachable
+      ? h('button.btn.brand.small', { dataset: { game: g.id }, onclick: async (e) => {
+        e.currentTarget.disabled = true
+        e.currentTarget.textContent = 'Esperando tu confirmación…'
+        await shareGame(g)
+      } }, 'Compartir con la sala')
+      : null
+    return h('div.ports-card.ports-game', { dataset: { detected: g.id } },
+      h('div.ports-main',
+        h('div.ports-title', h('b', g.name), h('span.ports-tag', `${proto} · puerto ${g.port}`)),
+        g.reachable
+          ? h('div.muted', 'Está abierto en tu equipo. Se comparte con toda la sala (los de ahora y los que entren después); antes de nada, el sistema te pedirá confirmación.')
+          : h('div.gov-why', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.')),
+      btn)
+  }))
 }
 
 const whoText = (s) => (s.all ? 'toda la sala' : s.allow.map(nameOf).slice(0, 3).join(', ') + (s.allow.length > 3 ? ` y ${s.allow.length - 3} más` : ''))
@@ -159,14 +230,14 @@ function shareForm() {
     try {
       await window.humble.portsCreate({ port: p, name: draft.name, protos: draft.proto === 'both' ? ['tcp', 'udp'] : [draft.proto], all: draft.all, allow: [...draft.who] })
       toast(`Compartiendo el puerto ${p}. Tus amigos lo verán en «Jugar juntos».`, 'ok')
-      draft = { name: '', port: '', proto: 'tcp', all: false, who: new Set(), open: draft.open }
+      draft = { name: '', port: '', proto: 'tcp', all: false, who: new Set(), adv: draft.adv }
     } catch (e) { fail(e) }
     go.disabled = false
     go.textContent = 'Compartir…'
     refreshPorts()
   } }, 'Compartir…')
-  return h('details.ports-new', { open: draft.open || S.shares.length === 0 || !!draft.port || undefined, ontoggle: (e) => { draft.open = e.currentTarget.open } },
-    h('summary', 'Compartir un puerto nuevo'),
+  return h('div.ports-new',
+    h('h3', 'Compartir un puerto concreto'),
     h('div.ports-form',
       h('label.field', 'Nombre', name),
       h('div.row', h('label.field', { style: { flex: '1' } }, 'Puerto de tu equipo', port), h('label.field', { style: { flex: '2' } }, 'Protocolo', proto)),
@@ -194,18 +265,16 @@ function offerCard(g) {
     down && h('div.muted', `${o.hostName} no está conectado ahora mismo: la oferta vuelve cuando se reconecte.`),
     used.length > 0 && h('div.ports-addr', 'En tu juego o programa, conéctate a ', h('code', '127.0.0.1:' + port), ' ',
       h('button.btn.secondary.small', { tip: 'Copiar la dirección', onclick: () => { navigator.clipboard?.writeText('127.0.0.1:' + port).then(() => toast('Copiado: 127.0.0.1:' + port, 'ok', 2500)).catch(() => {}) } }, 'Copiar')),
+    used.length > 0 && o.tip && h('div.muted', o.tip),
     used.some((x) => x.use.moved) && h('div.gov-why', `El puerto ${o.hint} ya estaba ocupado en tu equipo, así que se abrió otro: usa el número de arriba.`),
     used.length > 0 && h('div.muted', `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora · ${fmtBytes(used.reduce((n, x) => n + x.use.bytesIn + x.use.bytesOut, 0))} en total`))
   const btn = used.length
     ? h('button.btn.secondary.small', { dataset: { unuse: o.id }, onclick: async () => { for (const x of used) await window.humble.portsStopUse(x.hostId, x.id).catch(fail); refreshPorts() } }, 'Dejar de usar')
     : h('button.btn.green.small', { dataset: { use: o.id }, disabled: down, onclick: async (e) => {
       e.currentTarget.disabled = true
-      try {
-        let want = o.hint
-        for (const x of g) { const r = await window.humble.portsUse(x.hostId, x.id, want); want = r.port } // «TCP y UDP»: el mismo número para los dos
-      } catch (err) { fail(err) }
+      try { await joinGroup(g) } catch (err) { fail(err) }
       refreshPorts()
-    } }, 'Usar')
+    } }, 'Unirme')
   return h('div.ports-card', { dataset: { offer: o.id } }, main, btn)
 }
 

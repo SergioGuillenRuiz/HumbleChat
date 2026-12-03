@@ -8,6 +8,7 @@ import { openProfile } from './popout.js'
 import { toggleMusic, musicInfo, musicMini } from './music.js'
 import { muteItems, isMuted as isChMuted } from './mutes.js'
 import { openPorts, portsChip } from './ports.js'
+import { recoveryMenuItems } from './recovery.js'
 
 let root
 
@@ -77,6 +78,7 @@ function serverMenu(e) {
     { label: 'Crear canal', icon: 'add', onclick: () => channelDialog({}) },
     { label: 'Jugar juntos: compartir un puerto', icon: 'gamepad', onclick: () => openPorts() },
     { label: 'Marcar todo como leído', icon: 'check', onclick: markAllRead },
+    ...recoveryMenuItems(),
     ...(state.roomsLocked ? [] : [{ label: 'Añadir o crear una sala', icon: 'add', onclick: () => openRoomModal() }]),
     'sep',
     { label: 'Ajustes de usuario', icon: 'cog', onclick: () => openSettings(voice) },

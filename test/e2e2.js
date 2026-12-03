@@ -1822,6 +1822,12 @@ async function puertos() {
   const svc = net_.createServer((s) => { conns.push(s); s.pipe(s) })
   await new Promise((r) => svc.listen(0, '127.0.0.1', r))
   const port = svc.address().port
+  // y el «servidor de juego» que Pchat reconoce solo (Ana lo tiene en el catálogo con otro nombre: el de Beto y Carla no, que comparten equipo con ella)
+  const gameConns = []
+  const gsvc = net_.createServer((s) => { gameConns.push(s); s.pipe(s) })
+  await new Promise((r) => gsvc.listen(0, '127.0.0.1', r))
+  const gport = gsvc.address().port
+  const openAdv = async (p) => { if (!(await p.page.locator('details[data-ports-adv]').evaluate((e) => e.open))) await p.page.locator('details[data-ports-adv] > summary').click() }
   const talk = (p, msg) => new Promise((resolve, reject) => {
     const s = net_.connect({ host: '127.0.0.1', port: p })
     const t = setTimeout(() => { s.destroy(); reject(new Error('sin respuesta del túnel')) }, 15000)
@@ -1831,13 +1837,47 @@ async function puertos() {
   })
   try {
     console.log('Jugar juntos: compartir un puerto (diálogo nativo, permisos, túnel de verdad y cortes)')
-    for (const name of ['Ana', 'Beto', 'Carla']) apps.push(await launch(net, name))
+    const gamesEnv = { HUMBLECHAT_GAMES_EXTRA: JSON.stringify([{ id: 'prueba', name: 'Juego de prueba', port: gport, protos: ['tcp'] }]), HUMBLECHAT_GAMES_POLL_MS: '1000' }
+    apps.push(await launch(net, 'Ana', { env: gamesEnv }))
+    for (const name of ['Beto', 'Carla']) apps.push(await launch(net, name))
     const [ana, beto, carla] = apps
     for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 3, 40000, p.name + ' ve a los 3')
     await nativeDialog(ana)
 
-    // ── Quién debería alojar: latencias reales entre las tres instancias ──
+    // ── Automático: Pchat ve el servidor abierto y se comparte con un clic; los demás se unen con otro ──
+    await waitFor(async () => (await toasts(ana)).some((t) => /He visto tu servidor de Juego de prueba/.test(t)), 20000, 'aviso de servidor detectado')
+    ok('Pchat ve solo el servidor de juego que Ana tiene abierto y le propone compartirlo (un aviso con botón)')
+    await ana.page.locator('.toast-action', { hasText: 'Compartir con la sala' }).click()
+    await waitFor(async () => (await dialogs(ana)).length === 1, 15000, 'diálogo nativo desde el aviso')
+    let dg = (await dialogs(ana))[0]
+    if (dg.type !== 'warning' || dg.defaultId !== 1 || dg.cancelId !== 1 || dg.buttons[0] !== 'Compartir' || !new RegExp(`puerto ${gport}`).test(dg.message) || !/TODA la sala/.test(dg.detail) || !/Juego de prueba/.test(dg.detail) || dg.checkboxLabel) throw new Error('el diálogo del atajo: ' + JSON.stringify(dg))
+    await answer(ana, 0, 1) // Cancelar
+    await waitFor(async () => (await toasts(ana)).some((t) => /No has confirmado/.test(t)), 10000, 'Ana se entera de que no se comparte')
+    await sleep(1200)
+    if ((await count(beto, '[data-ports-chip]')) || (await count(carla, '[data-ports-chip]'))) throw new Error('si Ana cancela, nadie ve ninguna oferta')
+    ok('desde el aviso hay UN solo diálogo del sistema (toda la sala, «Cancelar» por defecto) y cancelarlo no comparte nada')
     await openModal(ana)
+    await ana.page.waitForSelector('[data-detected=prueba]')
+    if (await ana.page.locator('[data-f=port]').isVisible()) throw new Error('lo avanzado empieza plegado')
+    await ana.page.locator('[data-game=prueba]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 2, 15000, 'diálogo nativo desde la tarjeta')
+    await answer(ana, 1, 0) // Compartir
+    await waitFor(async () => (await count(ana, '[data-share]')) === 1 && (await count(ana, '[data-detected=prueba]')) === 0, 15000, 'compartido y la tarjeta se retira')
+    ok('desde la tarjeta «Tu servidor»: un clic, un diálogo y la sala entera lo tiene compartido')
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Juego de prueba»/.test(t)) && (await toasts(carla)).some((t) => /Ana comparte «Juego de prueba»/.test(t)), 20000, 'toda la sala recibe la oferta')
+    await beto.page.locator('.toast-action', { hasText: 'Unirme' }).click()
+    await waitFor(async () => (await toasts(beto)).some((t) => /Listo\. En el juego conéctate a 127\.0\.0\.1:\d+/.test(t)), 15000, 'Beto sabe a qué dirección conectarse')
+    const joined = /127\.0\.0\.1:(\d+)/.exec((await toasts(beto)).find((t) => /Listo\. En el juego/.test(t)))
+    if ((await talk(Number(joined[1]), 'con un clic')) !== 'con un clic') throw new Error('el eco debe volver igual')
+    ok('Beto pulsa «Unirme» en el aviso: se abre el túnel, se le dice qué dirección usar (y se copia) y llega al servidor de Ana')
+    await ana.page.locator('[data-stop]').click()
+    await waitFor(async () => (await count(ana, '[data-share]')) === 0 && (await count(beto, '[data-ports-chip]')) === 0 && (await count(carla, '[data-ports-chip]')) === 0, 20000, 'todo se retira')
+    await closeModal(ana)
+    await nativeDialog(ana) // los diálogos de lo que sigue se cuentan desde cero
+
+    // ── Avanzado: quién debería alojar (latencias reales entre las tres instancias) ──
+    await openModal(ana)
+    await openAdv(ana)
     await waitFor(async () => /Lo mejor es que/.test((await ana.page.locator('.hostpick-verdict').textContent().catch(() => '')) || ''), 90000, 'recomendación de quién aloja')
     if ((await count(ana, 'tr[data-cand]')) !== 3 || (await count(ana, '[data-player]')) !== 3) throw new Error('con tres personas conectadas hay tres candidatos y tres jugadores')
     if (!/\d+ ms/.test(await ana.page.locator('tr[data-cand].best').textContent())) throw new Error('el mejor candidato enseña su latencia en ms')
@@ -1868,7 +1908,7 @@ async function puertos() {
     await answer(ana, 0, 1) // Cancelar
     await waitFor(async () => (await toasts(ana)).some((t) => /No has confirmado/.test(t)), 10000, 'Ana se entera de que no se comparte')
     await sleep(1500)
-    if ((await count(beto, '[data-portsChip], [data-ports-chip]')) || (await toasts(beto)).some((t) => /comparte/.test(t))) throw new Error('si Ana cancela, Beto no debe ver ninguna oferta')
+    if ((await count(beto, '[data-portsChip], [data-ports-chip]')) || (await toasts(beto)).some((t) => /Ana comparte «Mi servidor»/.test(t))) throw new Error('si Ana cancela, Beto no debe ver ninguna oferta')
     ok('si se cancela el diálogo no se comparte nada y nadie recibe oferta')
 
     // ── Confirmar ──
@@ -1878,7 +1918,7 @@ async function puertos() {
     await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'tarjeta de lo que Ana comparte')
     await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Mi servidor»/.test(t)), 20000, 'Beto recibe la oferta')
     await waitFor(async () => (await count(beto, '[data-ports-chip]')) === 1, 10000, 'barra lateral de Beto')
-    if ((await toasts(carla)).some((t) => /comparte/.test(t)) || (await count(carla, '[data-ports-chip]'))) throw new Error('Carla no está en la lista: no debe enterarse de nada')
+    if ((await toasts(carla)).some((t) => /Ana comparte «Mi servidor»/.test(t)) || (await count(carla, '[data-ports-chip]'))) throw new Error('Carla no está en la lista: no debe enterarse de nada')
     ok('Beto (elegido) recibe la oferta y su barra lateral lo muestra; Carla (no elegida) no ve nada')
     if (!(await count(ana, '[data-ports-chip]'))) throw new Error('mientras compartes, la barra lateral lo recuerda')
 
@@ -1921,6 +1961,8 @@ async function puertos() {
     ok('«Dejar de compartir»: Beto lo sabe, su conexión se corta y su puerto local desaparece')
 
     // ── Beto puede no querer ofertas ──
+    // (ya van cinco intentos de compartir seguidos —cada uno abre un diálogo—: el límite, a propósito, deja uno cada 12 s a partir de ahí)
+    await sleep(13000)
     await beto.page.evaluate(() => window.humble.setSettings({ portsAccept: false }))
     await ana.page.fill('[data-f=port]', String(port))
     if (!(await ana.page.locator('[data-who].on').count())) await ana.page.locator('[data-who]', { hasText: 'Beto' }).click()
@@ -1929,14 +1971,15 @@ async function puertos() {
     await answer(ana, 3, 0)
     await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'Ana comparte de nuevo')
     await sleep(2500)
-    if ((await count(beto, '[data-ports-chip]')) || (await toasts(beto)).filter((t) => /comparte «/.test(t)).length > 1) throw new Error('con las ofertas desactivadas Beto no debe ver nada nuevo')
+    if ((await count(beto, '[data-ports-chip]')) || (await toasts(beto)).filter((t) => /comparte «Mi servidor»/.test(t)).length > 1) throw new Error('con las ofertas desactivadas Beto no debe ver nada nuevo')
     ok('con «Mostrar los puertos que comparten mis amigos» desactivado, Beto no ve la oferta')
   } catch (e) {
     await capturarFallo('e2e2-puertos')
     throw e
   } finally {
-    svc.close()
+    svc.close(); gsvc.close()
     for (const c of conns) c.destroy()
+    for (const c of gameConns) c.destroy()
     for (const q of apps.splice(0)) await q.app.close().catch(() => {})
     await net.testnet.destroy().catch(() => {})
   }
@@ -1956,42 +1999,71 @@ async function recuperacion() {
   const dialogs = (p) => p.app.evaluate(() => globalThis.__dlg.map((d) => d.opts))
   const answer = (p, i, response, checked) => p.app.evaluate((_e, a) => globalThis.__dlg[a.i].resolve({ response: a.response, ...(a.checked === undefined ? {} : { checkboxChecked: a.checked }) }), { i, response, checked })
   const toasts = (p) => p.page.locator('.toast').allTextContents()
-  const abrirCuenta = async (p) => {
+  const ajustesCuenta = async (p) => {
     await p.page.locator('.up-btns .icon-btn').last().click()
     await p.page.locator('.st-item', { hasText: 'Mi cuenta' }).click()
+    await p.page.locator('[data-recovery-box]').waitFor()
+  }
+  // elegir amigos a mano vive en «Avanzado»
+  const abrirAvanzado = async (p) => {
+    await ajustesCuenta(p)
+    await p.page.locator('[data-rec-adv] summary').click()
     await p.page.locator('[data-rec-open]').click()
     await p.page.waitForSelector('[data-recovery-modal]')
   }
+  const rec = (p) => vault.readJson(path.join(p.profile, 'data', 'recovery.json'), 'recovery') || { custody: [], owner: null }
   try {
     console.log('Recuperar la cuenta con ayuda de amigos (reparto, equipo nuevo, diálogo nativo y cuenta recuperada)')
-    for (const name of ['Ana', 'Beto', 'Carla', 'Dani']) apps.push(await launch(net, name))
+    // plazos cortos para el planificador automático (en la vida real: un rato conectados y un turno por minuto)
+    const auto = { HUMBLECHAT_RECOVERY_AUTO: 'on', HUMBLECHAT_RECOVERY_AUTO_MS: JSON.stringify({ TICK_MS: 500, SETTLE_MS: 1500, GAP_MS: 1000 }) }
+    for (const name of ['Ana', 'Beto', 'Carla', 'Dani']) apps.push(await launch(net, name, { env: auto }))
     const [ana, beto, carla, dani] = apps
     for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 4, 60000, p.name + ' ve a los 4')
     const idAna = require('../src/core/identity').loadIdentity(path.join(ana.profile, 'data'), vault).id
     const seedAna = vault.readJson(path.join(ana.profile, 'data', 'identity.json'), 'identity').seed
 
-    // ── Ana reparte su cuenta entre tres amigos ──
-    await abrirCuenta(ana)
-    await ana.page.locator('[data-rec-go]').waitFor()
-    if (!(await ana.page.locator('[data-rec-go]').isDisabled())) throw new Error('sin elegir a nadie no se puede preparar')
-    for (const n of ['Beto', 'Carla', 'Dani']) await ana.page.locator('[data-rec-friend]', { hasText: n }).click()
-    await ana.page.locator('[data-rec-go]').click()
-    for (const p of [beto, carla, dani]) await waitFor(async () => (await count(p, '[data-rec-offer]')) === 1, 30000, p.name + ' recibe la petición')
-    if (!/Ana quiere que guardes una parte/.test(await beto.page.locator('[data-rec-offer]').textContent())) throw new Error('la petición debe decir de quién es')
-    for (const p of [beto, carla, dani]) await p.page.locator('[data-rec-accept]').click()
-    await waitFor(async () => (await count(ana, '[data-rec-custodian]')) === 3 && /guarda su parte/.test(await ana.page.locator('[data-recovery-modal]').textContent()) && !/esperando a que acepte/.test(await ana.page.locator('[data-recovery-modal]').textContent()), 30000, 'los tres guardan su parte')
-    await waitFor(async () => (await toasts(ana)).some((t) => /recuperación con amigos está lista/.test(t)), 15000, 'aviso de que está lista')
-    ok('Ana elige a tres amigos, cada uno acepta guardar su parte y la recuperación queda lista')
+    // ── Sin que nadie haga nada: la cuenta de Ana se reparte sola y los amigos guardan su parte sin preguntar ──
+    await waitFor(async () => (await toasts(ana)).some((t) => /ya se puede recuperar con ayuda de tus amigos/.test(t)), 60000, 'aviso de que está lista (sola)')
+    // (puede prepararse primero con los dos amigos que se asientan antes y ampliarse a tres: hasta que el reparto nuevo está completo, se conserva el anterior)
+    await waitFor(async () => { const r = rec(ana); return r.owner && r.owner.n === 3 && r.owner.custodians.every((c) => c.st === 'ok') && !r.old }, 90000, 'reparto estable entre los 3 amigos')
+    const auto0 = rec(ana).owner
+    for (const p of [beto, carla, dani]) {
+      await waitFor(async () => { const c = rec(p).custody.filter((x) => x.owner === idAna); return c.length === 1 && c[0].set === auto0.set }, 30000, p.name + ' solo guarda el reparto vigente')
+      if ((await count(p, '[data-rec-offer]')) !== 0) throw new Error(p.name + ' no debería haber tenido que contestar nada')
+    }
+    if (auto0.manual || auto0.t !== 2) throw new Error('el reparto automático debe ser de 3 amigos y bastan 2: ' + JSON.stringify({ n: auto0.n, t: auto0.t, manual: auto0.manual }))
+    ok('sin pulsar nada: la cuenta de Ana se reparte sola entre sus 3 amigos conectados, que guardan su parte sin preguntar (bastan 2)')
+    await ajustesCuenta(ana)
+    await waitFor(async () => /Protegida: 3 amigos/.test((await ana.page.locator('[data-rec-status]').textContent()) || ''), 15000, 'Ajustes dice que está protegida')
+    for (const k of ['recoveryAuto', 'recoveryKeep']) if ((await ana.page.locator(`[data-rec-switch="${k}"]`).getAttribute('aria-checked')) !== 'true') throw new Error(k + ' debería venir activado')
+    if (await ana.page.locator('[data-rec-adv]').evaluate((d) => d.open)) throw new Error('«Avanzado» debe venir cerrado')
+    ok('Ajustes → Mi cuenta dice «Protegida», con los dos interruptores activados y lo manual escondido en «Avanzado»')
+    await ana.page.keyboard.press('Escape')
     for (const [p, nombre] of [[beto, 'Beto'], [carla, 'Carla'], [dani, 'Dani']]) {
       const raw = fs.readFileSync(path.join(p.profile, 'data', 'recovery.json'), 'latin1')
       if (/"share"|"blob"/.test(raw)) throw new Error(nombre + ' guarda su parte en claro')
-      const rec = vault.readJson(path.join(p.profile, 'data', 'recovery.json'), 'recovery')
-      if (rec.custody.length !== 1 || rec.custody[0].owner !== idAna) throw new Error(nombre + ' no guarda la parte de Ana')
     }
-    const recAna = vault.readJson(path.join(ana.profile, 'data', 'recovery.json'), 'recovery')
-    if (!recAna.owner?.K || recAna.owner.custodians.some((c) => c.st !== 'ok')) throw new Error('Ana debe guardar su clave K y que todos aceptaron')
     ok('lo que guarda cada amigo queda cifrado en su disco (no se lee ni la parte ni la copia)')
+
+    // ── «Avanzado»: elegir a los amigos a mano (uno de ellos prefiere que se le pregunte) ──
+    await ajustesCuenta(dani)
+    await dani.page.locator('[data-rec-switch="recoveryKeep"]').click()
+    await waitFor(async () => (await dani.page.locator('[data-rec-switch="recoveryKeep"]').getAttribute('aria-checked')) === 'false', 10000, 'Dani apaga «guardar sola»')
+    await dani.page.keyboard.press('Escape')
+    await abrirAvanzado(ana)
+    await ana.page.locator('[data-rec-redo]').click()
+    for (const n of ['Beto', 'Carla', 'Dani']) await ana.page.locator('[data-rec-friend]', { hasText: n }).click()
+    await ana.page.locator('[data-rec-go]').click()
+    await waitFor(async () => (await count(dani, '[data-rec-offer]')) === 1, 30000, 'Dani, que prefiere que le pregunten, recibe la petición')
+    if (!/Ana quiere que guardes una parte/.test(await dani.page.locator('[data-rec-offer]').textContent())) throw new Error('la petición debe decir de quién es')
+    await dani.page.locator('[data-rec-accept]').click()
+    await waitFor(async () => (await count(ana, '[data-rec-custodian]')) === 3 && /guarda su parte/.test(await ana.page.locator('[data-recovery-modal]').textContent()) && !/esperando a que acepte/.test(await ana.page.locator('[data-recovery-modal]').textContent()), 30000, 'los tres guardan su parte')
+    const man = rec(ana).owner
+    if (!man.manual) throw new Error('lo que se elige a mano queda marcado para que el planificador no lo toque')
+    for (const p of [beto, carla, dani]) await waitFor(async () => rec(p).custody.filter((x) => x.owner === idAna).length === 1 && rec(p).custody.find((x) => x.owner === idAna).set === man.set, 20000, p.name + ' solo guarda el reparto nuevo')
+    ok('en «Avanzado» se eligen amigos a mano: quien lo tiene apagado recibe la petición y la acepta; el reparto anterior se retira y queda como «manual»')
     await ana.page.keyboard.press('Escape')
+    await waitFor(async () => (await rec(ana).owner?.custodians.every((c) => c.st === 'ok')), 15000, 'listo')
 
     // ── Ana «pierde» su equipo ──
     await ana.app.close(); apps.splice(apps.indexOf(ana), 1)
@@ -2007,43 +2079,42 @@ async function recuperacion() {
     ok('el equipo nuevo, sin cuenta ni sala, enseña un código de recuperación de 58 caracteres')
 
     // ── Un código mal copiado no llega ni a preguntar ──
-    await abrirCuenta(beto)
-    await beto.page.locator('[data-rec-help]').click()
+    await beto.page.locator('.sb-header').click()
+    await beto.page.locator('.ctx-item', { hasText: 'Ayudar a un amigo a recuperar su cuenta' }).click()
+    await beto.page.waitForSelector('[data-rec-code]')
+    await beto.page.locator('[data-rec-who]', { hasText: 'Ana' }).click() // Beto guarda partes de varias personas: elige a quién ayuda
     await beto.page.fill('[data-rec-code]', codigo.slice(0, 12) + (codigo[12] === 'A' ? 'B' : 'A') + codigo.slice(13))
-    await beto.page.locator('[data-rec-send]').click()
     await waitFor(async () => /no es correcto/.test(await beto.page.locator('.setup-error').textContent()), 15000, 'código mal copiado')
     if ((await dialogs(beto)).length) throw new Error('un código mal copiado no debe abrir ningún diálogo')
-    ok('un carácter mal copiado en el código se detecta antes de conectar y no abre ningún diálogo')
+    ok('Beto llega desde el menú de la sala; un carácter mal copiado en el código se detecta antes de conectar y no abre ningún diálogo')
 
-    // ── Beto ayuda: el diálogo del sistema exige la casilla ──
-    await beto.page.fill('[data-rec-code]', codigo)
-    await beto.page.locator('[data-rec-send]').click()
+    // ── Beto ayuda: pegar el código basta; el diálogo del sistema cancela por defecto ──
+    await beto.page.fill('[data-rec-code]', codigo) // se envía solo al estar completo
     await waitFor(async () => (await dialogs(beto)).length === 1, 15000, 'diálogo nativo en Beto')
     const d = (await dialogs(beto))[0]
-    if (d.type !== 'warning' || d.defaultId !== 1 || d.cancelId !== 1 || d.buttons[0] !== 'Entregar mi parte' || !d.checkboxLabel || d.checkboxChecked !== false) throw new Error('el diálogo debe cancelar por defecto y pedir la casilla: ' + JSON.stringify(d))
+    if (d.type !== 'warning' || d.defaultId !== 1 || d.cancelId !== 1 || d.buttons[0] !== 'Entregar mi parte' || d.checkboxLabel) throw new Error('el diálogo debe cancelar por defecto y no pedir casilla: ' + JSON.stringify(d))
     if (!/Código de la persona: [0-9a-f]{8}/.test(d.detail)) throw new Error('el diálogo debe enseñar el código corto de la persona: ' + d.detail)
-    if (!/Ana/.test(d.message) || !/llámale|habla con esa persona/.test(d.detail) || !/dirección IP/.test(d.detail) || !/Se avisará en la sala/.test(d.detail)) throw new Error('el diálogo debe avisar de la comprobación, la IP y la sala:\n' + d.detail)
-    await answer(beto, 0, 0, false) // «Entregar» SIN marcar la casilla: no vale
-    await waitFor(async () => /No has confirmado/.test(await beto.page.locator('.setup-error').textContent()), 15000, 'sin casilla no se entrega')
+    if (!/Ana/.test(d.message) || !/te lo ha pedido a ti/.test(d.detail) || !/dirección IP/.test(d.detail) || !/Se avisará en la sala/.test(d.detail)) throw new Error('el diálogo debe explicar cuándo entregar, la IP y el aviso:\n' + d.detail)
+    await answer(beto, 0, 1) // «Cancelar»
+    await waitFor(async () => /No has confirmado/.test(await beto.page.locator('.setup-error').textContent()), 15000, 'cancelar no entrega')
     const prog = await nuevo.page.textContent('#recprogress')
-    if (/Han ayudado/.test(prog)) throw new Error('sin la casilla no debe haber llegado nada al equipo nuevo: ' + prog)
-    ok('el diálogo nativo cancela por defecto, explica la comprobación, la IP y el aviso; aceptar sin marcar la casilla no entrega nada')
+    if (/Han ayudado/.test(prog)) throw new Error('cancelando no debe haber llegado nada al equipo nuevo: ' + prog)
+    ok('al pegar el código se abre solo el diálogo del sistema (cancela por defecto, sin casillas); «Cancelar» no entrega nada')
     await beto.page.locator('[data-rec-send]').click()
     await waitFor(async () => (await dialogs(beto)).length === 2, 15000, 'segundo diálogo')
-    await answer(beto, 1, 0, true) // casilla marcada: «He hablado con Ana…»
+    await answer(beto, 1, 0) // «Entregar mi parte»
     await waitFor(async () => /Han ayudado 1 \(Beto\)/.test(await nuevo.page.textContent('#recprogress')), 30000, 'el equipo nuevo recibe la parte de Beto')
-    ok('con la casilla marcada Beto entrega su parte y el equipo nuevo lo cuenta (1 de 2)')
+    ok('con «Entregar mi parte» Beto entrega su parte y el equipo nuevo lo cuenta (1 de 2)')
     // el aviso en la sala lo ven los demás
     await waitFor(async () => (await carla.page.locator('.msg').allTextContents()).some((t) => /Beto está ayudando a Ana a recuperar su cuenta/.test(t)), 20000, 'aviso en la sala')
     ok('antes de entregar, la sala recibe un aviso («Beto está ayudando a Ana…»): si Ana no lo pidió, lo ve')
 
     // ── Carla ayuda: el equipo nuevo abre la cuenta ──
-    await abrirCuenta(carla)
-    await carla.page.locator('[data-rec-help]').click()
+    await abrirAvanzado(carla) // (también se llega desde Ajustes)
+    await carla.page.locator('[data-rec-item]', { hasText: 'Ana' }).locator('[data-rec-help]').click()
     await carla.page.fill('[data-rec-code]', codigo)
-    await carla.page.locator('[data-rec-send]').click()
     await waitFor(async () => (await dialogs(carla)).length === 1, 15000, 'diálogo nativo en Carla')
-    await answer(carla, 0, 0, true)
+    await answer(carla, 0, 0)
     // La cuenta se abre, pero NO se pone en el equipo nuevo hasta que la persona confirma que es la suya
     await nuevo.page.waitForSelector('#recyes', { state: 'visible', timeout: 90000 })
     const quien = await nuevo.page.textContent('#recwho')
