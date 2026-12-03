@@ -19,10 +19,11 @@ function parseJavaMajor(text) {
 }
 
 /** Pregunta a un ejecutable de Java qué versión es (null si no es Java o no arranca). */
-function probeJava(file, { run = execFile, timeoutMs = 8000 } = {}) {
+function probeJava(file, { run = execFile, timeoutMs = 8000, env } = {}) {
   return new Promise((resolve) => {
     try {
-      run(file, ['-version'], { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      // con el MISMO entorno con el que luego se lanzará el servidor: si «java» se busca por el PATH, tiene que servir el mismo PATH
+      run(file, ['-version'], { timeout: timeoutMs, windowsHide: true, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
         const major = parseJavaMajor(`${stderr || ''}\n${stdout || ''}`)
         resolve(err && !major ? null : major)
       })
@@ -49,7 +50,7 @@ function findJavaIn(dir, platform = process.platform) {
  * Busca un Java que sirva para `major` (o más nuevo). Orden: el que fija el entorno (solo pruebas), el de Pchat con ESA versión, `JAVA_HOME`, `java` del PATH.
  * @returns {Promise<{file:string, major:number, source:string}|null>}
  */
-async function findJava(major, { runtimesDir, env = process.env, platform = process.platform, probe = probeJava } = {}) {
+async function findJava(major, { runtimesDir, env = process.env, platform = process.platform, probe = (f) => probeJava(f, { env }) } = {}) {
   const cands = []
   if (env.HUMBLECHAT_JAVA) cands.push({ file: env.HUMBLECHAT_JAVA, source: 'env' })
   if (runtimesDir) { const f = findJavaIn(path.join(runtimesDir, `jre-${major}`), platform); if (f) cands.push({ file: f, source: 'pchat' }) }
@@ -117,7 +118,7 @@ async function ensureJava(major, o) {
     await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
   }
   const file = findJavaIn(target, platform)
-  const got = file && await (o.probe || probeJava)(file)
+  const got = file && await (o.probe || ((f) => probeJava(f, { env: o.env })))(file)
   if (!file || !got || got < major) throw new Error('El Java descargado no arranca en este equipo.')
   return { file, major: got, source: 'download' }
 }

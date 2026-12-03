@@ -176,6 +176,15 @@ test('parseJavaMajor: formatos viejos y nuevos', () => {
   assert.equal(J.parseJavaMajor(undefined), null)
 })
 
+test('probeJava: pregunta con el mismo entorno con el que luego se lanza (el PATH decide qué es «java»)', async () => {
+  let seen
+  const run = (_f, _a, o, cb) => { seen = o; cb(null, '', 'openjdk version "21.0.1"') }
+  assert.equal(await J.probeJava('java', { run, env: { PATH: '/solo/esto' } }), 21)
+  assert.deepEqual(seen.env, { PATH: '/solo/esto' })
+  assert.equal(await J.probeJava('java', { run: (_f, _a, _o, cb) => cb(new Error('ENOENT'), '', '') }), null)
+  assert.equal(await J.probeJava('java', { run: () => { throw new Error('x') } }), null)
+})
+
 test('findJava: usa el primero que sirve (versión igual o mayor) y avisa de dónde salió', async () => {
   const dir = tmp()
   const mine = path.join(dir, 'jre-21', 'jdk-21', 'bin'); fs.mkdirSync(mine, { recursive: true }); fs.writeFileSync(path.join(mine, 'java'), '')
