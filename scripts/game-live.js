@@ -92,14 +92,18 @@ function clientCommand(info, { gameDir, name, address }) {
     auth_player_name: name, version_name: info.id, game_directory: gameDir, assets_root: path.join(info.root, 'assets'), assets_index_name: j.assets || j.assetIndex?.id,
     auth_uuid: crypto.createHash('md5').update('OfflinePlayer:' + name).digest('hex'), auth_access_token: '0', clientid: '', auth_xuid: '', version_type: 'release', user_type: 'legacy'
   }
+  Object.assign(vars, { natives_directory: info.natives, launcher_name: 'pchat-prueba', launcher_version: '1', classpath: [...info.libs, info.jar].join(path.delimiter) })
   const sub = (s) => String(s).replace(/\$\{(\w+)\}/g, (_, k) => (k in vars ? vars[k] : ''))
   const game = []
   for (const a of j.arguments?.game || []) if (typeof a === 'string') game.push(sub(a))
   game.push('--quickPlayMultiplayer', address)
-  const args = [
-    `-Djava.library.path=${info.natives}`, '-Dminecraft.launcher.brand=pchat-prueba', '-Xmx1536M',
-    '-cp', [...info.libs, info.jar].join(path.delimiter), j.mainClass, ...game
-  ]
+  // los argumentos de la JVM tal cual los pide la versión (como hace un launcher), no un subconjunto inventado
+  const jvm = []
+  for (const a of j.arguments?.jvm || []) {
+    if (typeof a === 'string') jvm.push(sub(a))
+    else if (a && ruleOk(a.rules)) jvm.push(...[].concat(a.value).map(sub))
+  }
+  const args = ['-Xmx1536M', ...(arg('cliente-jvm') ? arg('cliente-jvm').split(' ') : []), ...jvm, j.mainClass, ...game]
   return { cmd: info.java, args }
 }
 
@@ -176,7 +180,10 @@ function clientCommand(info, { gameDir, name, address }) {
       const cmd = clientCommand(info, { gameDir, name, address: `127.0.0.1:${used.port}` })
       console.log(`   (${el()}) lanzando el cliente real (${info.id}) contra 127.0.0.1:${used.port}… se abrirá una ventana del juego unos segundos`)
       const logFile = fs.openSync(path.join(dir, 'cliente.log'), 'w')
-      clientProc = spawn(cmd.cmd, cmd.args, { cwd: gameDir, stdio: ['ignore', logFile, logFile], detached: process.platform !== 'win32', env })
+      // `--cliente-env=A=1,-B` pone A=1 y quita B SOLO para el cliente (p. ej. `-WAYLAND_DISPLAY` para forzar X11)
+      const cenv = { ...env }
+      for (const kv of (arg('cliente-env') || '').split(',').filter(Boolean)) { if (kv[0] === '-') delete cenv[kv.slice(1)]; else { const i = kv.indexOf('='); cenv[kv.slice(0, i)] = kv.slice(i + 1) } }
+      clientProc = spawn(cmd.cmd, cmd.args, { cwd: gameDir, stdio: ['ignore', logFile, logFile], detached: process.platform !== 'win32', env: cenv })
       let exited = null
       clientProc.on('exit', (c, s) => { exited = { c, s } })
       const joined = await until(() => {
