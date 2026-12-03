@@ -11,7 +11,8 @@
 const crypto = require('crypto')
 
 const HEX64 = /^[0-9a-f]{64}$/
-const mono = () => Number(process.hrtime.bigint() / 1_000_000n)
+const { performance } = require('perf_hooks')
+const mono = () => performance.now() // milisegundos con decimales: una latencia de red local de 0,4 ms no puede salir «0»
 
 const LIMITS = Object.freeze({
   PING_MS: 6000, // cada cuánto se mide con cada amigo
