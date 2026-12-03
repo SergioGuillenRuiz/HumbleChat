@@ -3,18 +3,27 @@ name: Release
 # Al subir una etiqueta (por ejemplo v0.2.0) se compila SIN la llave de sala y se publica en GitHub:
 # instalador y portable de Windows, AppImage y .pacman de Linux, más los archivos que usa el actualizador.
 # Quien descargue estos archivos introduce el código de sala la primera vez.
+#
+# Dos fases a propósito: COMPILAR (con las dependencias de npm) corre con permisos de SOLO LECTURA y sin secretos; PUBLICAR (que no ejecuta
+# código del proyecto ni de npm) es la única con permiso de escritura. Así un paquete comprometido no tiene en sus manos el token que
+# publica ni toca el repositorio. Con «ensayo» se compila y se comprueba todo SIN publicar.
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      ensayo:
+        description: 'Ensayo: compila y comprueba los archivos, pero no publica'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  publicar:
-    name: Publicar (${{ matrix.os }})
+  compilar:
+    name: Compilar (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -22,8 +31,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -31,26 +40,68 @@ jobs:
       - name: Dependencias (Linux)
         if: runner.os == 'Linux'
         run: (sudo apt-get update || true) && sudo apt-get install -y libarchive-tools
-      - name: Compilar y publicar (Windows)
+      - name: Compilar (Windows)
         if: runner.os == 'Windows'
         env:
           HUMBLECHAT_PUBLIC: '1'
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --config electron-builder.config.js --win nsis portable zip --x64 --publish always
-      - name: Compilar y publicar (Linux)
+        run: npx electron-builder --config electron-builder.config.js --win nsis portable zip --x64 --publish never
+      - name: Compilar (Linux)
         if: runner.os == 'Linux'
         env:
           HUMBLECHAT_PUBLIC: '1'
+        run: npx electron-builder --config electron-builder.config.js --linux AppImage pacman --x64 --publish never
+      - name: Guardar lo compilado
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compilado-${{ matrix.os }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            dist/Pchat-*
+            dist/latest*.yml
+
+  publicar:
+    name: Publicar
+    needs: compilar
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # Solo el script de comprobación (sin npm, sin dependencias): lo que se publica es lo compilado arriba, nada más
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compilado-*
+          merge-multiple: true
+          path: publicacion
+      - name: Comprobar que está todo
+        id: v
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ls -la publicacion
+          node scripts/check-release.js publicacion "$VERSION"
+      - name: Publicar en GitHub
+        if: ${{ !inputs.ensayo }}
+        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --config electron-builder.config.js --linux AppImage pacman --x64 --publish always
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          test "$TAG" = "v$VERSION" || { echo "La etiqueta $TAG no es la versión $VERSION del paquete"; exit 1; }
+          gh release create "$TAG" --title "$VERSION" --notes "" publicacion/*
 
   # Solo se conservan las 2 publicaciones más recientes: las demás (y sus etiquetas) se borran al terminar de publicar.
   podar:
     name: Dejar solo las 2 últimas publicaciones
     needs: publicar
-    if: ${{ needs.publicar.result == 'success' }}
+    if: ${{ needs.publicar.result == 'success' && !inputs.ensayo }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Borrar publicaciones antiguas
         env:
