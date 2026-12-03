@@ -449,7 +449,7 @@ function setupIpc() {
   })
   ports = createPortShare({
     electron: require('electron'), getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
-    getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
+    getSetting: (k) => settings?.get(k), send, getRoomId: () => hub?.room?.id || null, log: (m) => console.log('[humblechat]', m)
   })
   const recoveryHandle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !isOurs(e.senderFrame?.url)) throw new Error('origen no permitido')
@@ -730,7 +730,7 @@ function setupIpc() {
     if ('autostart' in patch) applyAutostart(all.autostart)
     if ('tray' in patch) await applyTray()
     if (Object.keys(patch || {}).some((k) => k.startsWith('overlay'))) overlay?.refresh()
-    if (patch && ('portsAccept' in patch || 'latShare' in patch)) ports?.applySettings()
+    if (patch && ('portsAccept' in patch || 'latShare' in patch || 'portsDetect' in patch)) ports?.applySettings()
     return all
   })
   handle('perf:sample', () => perfSampler.sample())

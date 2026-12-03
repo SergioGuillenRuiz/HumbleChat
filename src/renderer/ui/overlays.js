@@ -13,12 +13,16 @@ import { MODES, modeOf } from '../qualitylogic.js'
 import { openGov } from './gov.js'
 
 // ───────────── Avisos ─────────────
-export function toast(text, kind = 'info', ms = 5000) {
+/** `action` = { label, onclick }: un botón en el propio aviso (pulsarlo lo cierra). */
+export function toast(text, kind = 'info', ms = 5000, action = null) {
   let box = $('#toasts')
   if (!box) { box = h('div#toasts'); document.body.append(box) }
-  const el = h('div.toast.' + kind, text)
+  let timer = null
+  const dismiss = () => { clearTimeout(timer); el.classList.add('out'); setTimeout(() => el.remove(), 250) }
+  const el = h('div.toast.' + kind + (action ? '.has-action' : ''), text,
+    action && h('button.btn.green.small.toast-action', { type: 'button', onclick: () => { dismiss(); try { action.onclick() } catch { /* el aviso ya se cerró */ } } }, action.label))
   box.append(el)
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250) }, ms)
+  timer = setTimeout(dismiss, ms)
 }
 
 export function layer(cls) {
@@ -745,6 +749,7 @@ export function openSettings(voice, startTab = 'account') {
       sw('Ajustar la calidad según lo holgado que vaya tu equipo', 'Si tu ordenador va justo, la aplicación baja sola la calidad del vídeo que envías y quita efectos visuales; cuando vuelve a ir holgado, la sube. No tienes que hacer nada.', 'perfAuto'),
       h('h3.sub', 'Jugar juntos'),
       sw('Compartir mis latencias con la sala', 'Para recomendar quién debería alojar una partida, tu equipo cuenta a los demás cuánto tarda en llegar a cada uno y lo cargado que va (solo esos números). Si lo desactivas, tus amigos no podrán contar contigo en la recomendación; tú sigues viendo la tuya.', 'latShare'),
+      sw('Avisarme de mis servidores de juego', 'Pchat mira qué puertos escucha tu equipo (solo mira, nada sale de él) y, cuando ve abierto el servidor de un juego conocido (Minecraft, Terraria, Valheim…), te propone compartirlo con la sala. Si lo desactivas, puedes seguir compartiendo a mano desde «Jugar juntos».', 'portsDetect'),
       sw('Mostrar los puertos que comparten mis amigos', 'Si lo desactivas, no verás las ofertas de «Jugar juntos». Aunque lo tengas activado, nunca se abre nada en tu equipo si no pulsas «Usar».', 'portsAccept'),
       h('h3.sub', 'Control remoto de pantalla'),
       state.rcClipHost

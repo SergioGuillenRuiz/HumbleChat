@@ -324,6 +324,8 @@ p.muted { font-size: 14px; }
 .toast { padding: 10px 16px; border-radius: 6px; background: var(--bg-float); color: var(--text-head); font-size: 14px; font-weight: 500; box-shadow: 0 8px 16px rgba(0,0,0,.4); border-left: 4px solid var(--brand); animation: rise .2s; max-width: 520px; }
 .toast.warn { border-color: var(--yellow); } .toast.ok { border-color: var(--green); }
 .toast.out { opacity: 0; transition: opacity .25s; }
+.toast.has-action { display: flex; align-items: center; gap: 14px; pointer-events: auto; }
+.toast-action { flex: none; white-space: nowrap; }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 
 /* ───────── Selector de calidad y diagnóstico ───────── */
@@ -847,7 +849,11 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .ports-tag { padding: 1px 8px; border-radius: 10px; background: rgba(88,101,242,.22); font-size: 12px; font-weight: 600; }
 .ports-addr code { padding: 2px 6px; border-radius: 3px; background: #1e1f22; user-select: all; }
 .ports-new { margin: 4px 0 12px; }
-.ports-new summary { cursor: pointer; padding: 6px 0; color: var(--text-head); font-weight: 600; }
+.ports-adv { margin: 8px 0 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.ports-adv > summary { cursor: pointer; padding: 6px 0; color: var(--text-muted); font-weight: 600; }
+.ports-adv[open] > summary { color: var(--text-head); }
+.ports-game { border-left-color: var(--green); }
+.ports-game .btn { flex: none; }
 .ports-form { padding-top: 8px; }
 .ports-who .check { display: block; margin: 6px 0; text-transform: none; font-weight: 400; color: var(--text); }
 .ports-who .chips { margin: 8px 0 0 22px; display: flex; flex-wrap: wrap; gap: 6px; }

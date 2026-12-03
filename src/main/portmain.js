@@ -5,6 +5,9 @@
 const { safeLabel } = require('../core/rcproto')
 const { probeTcp } = require('../core/portshare')
 const { tighten, LIMITS } = require('../core/portproto')
+const { listening } = require('../core/portscan')
+const { detectGames, withExtra } = require('../core/gamecatalog')
+const { GameWatch } = require('../core/gamewatch')
 const { createSampler } = require('./perfsample')
 
 const MAX_NAMES = 8 // personas que se nombran en el diálogo; el resto, «y N más»
@@ -16,6 +19,9 @@ const MAX_NAMES = 8 // personas que se nombran en el diálogo; el resto, «y N m
  * @param {() => import('../core/node').ChatNode|null} d.getNode nodo de la sala activa
  * @param {() => Array<{room:object, node:import('../core/node').ChatNode}>} d.getEntries todas las salas
  * @param {(k:string) => any} d.getSetting
+ * @param {(type:string, data:object) => void} [d.send] manda algo a la interfaz (el aviso de «he visto tu servidor»)
+ * @param {() => string|null} [d.getRoomId] sala activa
+ * @param {() => Promise<{supported:boolean, list:any[]}>} [d.scan] solo pruebas: qué escucha el equipo
  * @param {(m:string) => void} [d.log]
  */
 function createPortShare(d) {
@@ -28,6 +34,26 @@ function createPortShare(d) {
   const sampler = createSampler()
   const loadTimer = setInterval(() => { try { const c = sampler.sample().cpu; lastLoad = c === null ? null : Math.round(c * 100) } catch { lastLoad = null } }, 5000)
   loadTimer.unref?.()
+
+  // ───────────── Servidores de juego que ya tienes abiertos ─────────────
+  // Se mira qué escucha el equipo (solo mirar: nada sale de aquí) y se reconocen los juegos conocidos por su puerto, para ofrecer
+  // compartirlos con un clic. Compartir sigue exigiendo el diálogo nativo de siempre.
+  let catalog = withExtra(null)
+  try { if (env.HUMBLECHAT_GAMES_EXTRA) catalog = withExtra(JSON.parse(env.HUMBLECHAT_GAMES_EXTRA)) } catch {}
+  const scan = d.scan || listening
+  async function detect() {
+    const { supported, list } = await scan()
+    const node = d.getNode()
+    const mine = new Set(node ? node.ports.snapshot().shares.map((s) => `${s.proto}:${s.port}`) : [])
+    const games = detectGames(list, catalog).map((g) => ({ ...g, shared: g.protos.every((p) => mine.has(`${p}:${g.port}`)) }))
+    return { supported, games }
+  }
+  const watch = new GameWatch({
+    detect,
+    onFound: (g) => { if (d.getNode() && d.getSetting('portsDetect') !== false) d.send?.('ports', { ev: { kind: 'detected', game: g, room: d.getRoomId?.() || null } }) }
+  })
+  const watchTimer = d.send ? setInterval(() => { if (d.getSetting('portsDetect') !== false && d.getNode()) watch.tick() }, Number(env.HUMBLECHAT_GAMES_POLL_MS) > 0 ? Number(env.HUMBLECHAT_GAMES_POLL_MS) : 6000) : null
+  watchTimer?.unref?.()
 
   const protoText = (protos) => (protos.length === 2 ? 'TCP y UDP' : protos[0].toUpperCase())
 
@@ -86,7 +112,10 @@ function createPortShare(d) {
       const s = e.node.ports.snapshot()
       return { room: e.room.name, shares: s.shares.length, uses: s.offers.filter((o) => o.use).length }
     }).filter((o) => o.shares || o.uses)
-    return { ...(node ? node.ports.snapshot() : { accept: true, shares: [], offers: [] }), others }
+    const snap = node ? node.ports.snapshot() : { accept: true, shares: [], offers: [] }
+    // cada oferta lleva, si es de un juego conocido, cómo conectarse (para enseñarlo al usar la oferta)
+    const offers = snap.offers.map((o) => { const g = catalog.find((x) => x.port === o.hint && x.protos.includes(o.proto)); return g?.tip ? { ...o, tip: g.tip } : o })
+    return { ...snap, offers, others }
   }
 
   const port = (v) => (typeof v === 'number' && Number.isInteger(v) ? v : NaN)
@@ -112,10 +141,11 @@ function createPortShare(d) {
     })
     handle('ports:stopUse', (_e, hostId, id) => (typeof hostId === 'string' && typeof id === 'string' ? node().ports.stopUse(hostId, id) : false))
     handle('ports:lat', () => node().lat.view())
+    handle('ports:detect', () => detect())
     handle('ports:probe', (_e, p) => (Number.isInteger(p) && p >= 1 && p <= 65535 ? probeTcp(p) : false))
   }
 
-  return { attach, applySettings, state, register, confirm, shutdown: () => clearInterval(loadTimer) }
+  return { attach, applySettings, state, register, confirm, detect, watch, shutdown: () => { clearInterval(loadTimer); clearInterval(watchTimer) } }
 }
 
 module.exports = { createPortShare }

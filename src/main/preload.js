@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('humble', {
   portsUse: call('ports:use'),
   portsStopUse: call('ports:stopUse'),
   portsProbe: call('ports:probe'),
+  portsDetect: call('ports:detect'),
   portsLat: call('ports:lat'),
   // Recuperar la cuenta con amigos: la entrega de una parte la confirma SOLO el diálogo nativo (no hay canal para darla)
   recoveryState: call('recovery:state'),

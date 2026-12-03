@@ -1822,6 +1822,12 @@ async function puertos() {
   const svc = net_.createServer((s) => { conns.push(s); s.pipe(s) })
   await new Promise((r) => svc.listen(0, '127.0.0.1', r))
   const port = svc.address().port
+  // y el «servidor de juego» que Pchat reconoce solo (Ana lo tiene en el catálogo con otro nombre: el de Beto y Carla no, que comparten equipo con ella)
+  const gameConns = []
+  const gsvc = net_.createServer((s) => { gameConns.push(s); s.pipe(s) })
+  await new Promise((r) => gsvc.listen(0, '127.0.0.1', r))
+  const gport = gsvc.address().port
+  const openAdv = async (p) => { if (!(await p.page.locator('details[data-ports-adv]').evaluate((e) => e.open))) await p.page.locator('details[data-ports-adv] > summary').click() }
   const talk = (p, msg) => new Promise((resolve, reject) => {
     const s = net_.connect({ host: '127.0.0.1', port: p })
     const t = setTimeout(() => { s.destroy(); reject(new Error('sin respuesta del túnel')) }, 15000)
@@ -1831,13 +1837,47 @@ async function puertos() {
   })
   try {
     console.log('Jugar juntos: compartir un puerto (diálogo nativo, permisos, túnel de verdad y cortes)')
-    for (const name of ['Ana', 'Beto', 'Carla']) apps.push(await launch(net, name))
+    const gamesEnv = { HUMBLECHAT_GAMES_EXTRA: JSON.stringify([{ id: 'prueba', name: 'Juego de prueba', port: gport, protos: ['tcp'] }]), HUMBLECHAT_GAMES_POLL_MS: '1000' }
+    apps.push(await launch(net, 'Ana', { env: gamesEnv }))
+    for (const name of ['Beto', 'Carla']) apps.push(await launch(net, name))
     const [ana, beto, carla] = apps
     for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 3, 40000, p.name + ' ve a los 3')
     await nativeDialog(ana)
 
-    // ── Quién debería alojar: latencias reales entre las tres instancias ──
+    // ── Automático: Pchat ve el servidor abierto y se comparte con un clic; los demás se unen con otro ──
+    await waitFor(async () => (await toasts(ana)).some((t) => /He visto tu servidor de Juego de prueba/.test(t)), 20000, 'aviso de servidor detectado')
+    ok('Pchat ve solo el servidor de juego que Ana tiene abierto y le propone compartirlo (un aviso con botón)')
+    await ana.page.locator('.toast-action', { hasText: 'Compartir con la sala' }).click()
+    await waitFor(async () => (await dialogs(ana)).length === 1, 15000, 'diálogo nativo desde el aviso')
+    let dg = (await dialogs(ana))[0]
+    if (dg.type !== 'warning' || dg.defaultId !== 1 || dg.cancelId !== 1 || dg.buttons[0] !== 'Compartir' || !new RegExp(`puerto ${gport}`).test(dg.message) || !/TODA la sala/.test(dg.detail) || !/Juego de prueba/.test(dg.detail) || dg.checkboxLabel) throw new Error('el diálogo del atajo: ' + JSON.stringify(dg))
+    await answer(ana, 0, 1) // Cancelar
+    await waitFor(async () => (await toasts(ana)).some((t) => /No has confirmado/.test(t)), 10000, 'Ana se entera de que no se comparte')
+    await sleep(1200)
+    if ((await count(beto, '[data-ports-chip]')) || (await count(carla, '[data-ports-chip]'))) throw new Error('si Ana cancela, nadie ve ninguna oferta')
+    ok('desde el aviso hay UN solo diálogo del sistema (toda la sala, «Cancelar» por defecto) y cancelarlo no comparte nada')
     await openModal(ana)
+    await ana.page.waitForSelector('[data-detected=prueba]')
+    if (await ana.page.locator('[data-f=port]').isVisible()) throw new Error('lo avanzado empieza plegado')
+    await ana.page.locator('[data-game=prueba]').click()
+    await waitFor(async () => (await dialogs(ana)).length === 2, 15000, 'diálogo nativo desde la tarjeta')
+    await answer(ana, 1, 0) // Compartir
+    await waitFor(async () => (await count(ana, '[data-share]')) === 1 && (await count(ana, '[data-detected=prueba]')) === 0, 15000, 'compartido y la tarjeta se retira')
+    ok('desde la tarjeta «Tu servidor»: un clic, un diálogo y la sala entera lo tiene compartido')
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Juego de prueba»/.test(t)) && (await toasts(carla)).some((t) => /Ana comparte «Juego de prueba»/.test(t)), 20000, 'toda la sala recibe la oferta')
+    await beto.page.locator('.toast-action', { hasText: 'Unirme' }).click()
+    await waitFor(async () => (await toasts(beto)).some((t) => /Listo\. En el juego conéctate a 127\.0\.0\.1:\d+/.test(t)), 15000, 'Beto sabe a qué dirección conectarse')
+    const joined = /127\.0\.0\.1:(\d+)/.exec((await toasts(beto)).find((t) => /Listo\. En el juego/.test(t)))
+    if ((await talk(Number(joined[1]), 'con un clic')) !== 'con un clic') throw new Error('el eco debe volver igual')
+    ok('Beto pulsa «Unirme» en el aviso: se abre el túnel, se le dice qué dirección usar (y se copia) y llega al servidor de Ana')
+    await ana.page.locator('[data-stop]').click()
+    await waitFor(async () => (await count(ana, '[data-share]')) === 0 && (await count(beto, '[data-ports-chip]')) === 0 && (await count(carla, '[data-ports-chip]')) === 0, 20000, 'todo se retira')
+    await closeModal(ana)
+    await nativeDialog(ana) // los diálogos de lo que sigue se cuentan desde cero
+
+    // ── Avanzado: quién debería alojar (latencias reales entre las tres instancias) ──
+    await openModal(ana)
+    await openAdv(ana)
     await waitFor(async () => /Lo mejor es que/.test((await ana.page.locator('.hostpick-verdict').textContent().catch(() => '')) || ''), 90000, 'recomendación de quién aloja')
     if ((await count(ana, 'tr[data-cand]')) !== 3 || (await count(ana, '[data-player]')) !== 3) throw new Error('con tres personas conectadas hay tres candidatos y tres jugadores')
     if (!/\d+ ms/.test(await ana.page.locator('tr[data-cand].best').textContent())) throw new Error('el mejor candidato enseña su latencia en ms')
@@ -1868,7 +1908,7 @@ async function puertos() {
     await answer(ana, 0, 1) // Cancelar
     await waitFor(async () => (await toasts(ana)).some((t) => /No has confirmado/.test(t)), 10000, 'Ana se entera de que no se comparte')
     await sleep(1500)
-    if ((await count(beto, '[data-portsChip], [data-ports-chip]')) || (await toasts(beto)).some((t) => /comparte/.test(t))) throw new Error('si Ana cancela, Beto no debe ver ninguna oferta')
+    if ((await count(beto, '[data-portsChip], [data-ports-chip]')) || (await toasts(beto)).some((t) => /Ana comparte «Mi servidor»/.test(t))) throw new Error('si Ana cancela, Beto no debe ver ninguna oferta')
     ok('si se cancela el diálogo no se comparte nada y nadie recibe oferta')
 
     // ── Confirmar ──
@@ -1878,7 +1918,7 @@ async function puertos() {
     await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'tarjeta de lo que Ana comparte')
     await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Mi servidor»/.test(t)), 20000, 'Beto recibe la oferta')
     await waitFor(async () => (await count(beto, '[data-ports-chip]')) === 1, 10000, 'barra lateral de Beto')
-    if ((await toasts(carla)).some((t) => /comparte/.test(t)) || (await count(carla, '[data-ports-chip]'))) throw new Error('Carla no está en la lista: no debe enterarse de nada')
+    if ((await toasts(carla)).some((t) => /Ana comparte «Mi servidor»/.test(t)) || (await count(carla, '[data-ports-chip]'))) throw new Error('Carla no está en la lista: no debe enterarse de nada')
     ok('Beto (elegido) recibe la oferta y su barra lateral lo muestra; Carla (no elegida) no ve nada')
     if (!(await count(ana, '[data-ports-chip]'))) throw new Error('mientras compartes, la barra lateral lo recuerda')
 
@@ -1921,6 +1961,8 @@ async function puertos() {
     ok('«Dejar de compartir»: Beto lo sabe, su conexión se corta y su puerto local desaparece')
 
     // ── Beto puede no querer ofertas ──
+    // (ya van cinco intentos de compartir seguidos —cada uno abre un diálogo—: el límite, a propósito, deja uno cada 12 s a partir de ahí)
+    await sleep(13000)
     await beto.page.evaluate(() => window.humble.setSettings({ portsAccept: false }))
     await ana.page.fill('[data-f=port]', String(port))
     if (!(await ana.page.locator('[data-who].on').count())) await ana.page.locator('[data-who]', { hasText: 'Beto' }).click()
@@ -1929,14 +1971,15 @@ async function puertos() {
     await answer(ana, 3, 0)
     await waitFor(async () => (await count(ana, '[data-share]')) === 1, 15000, 'Ana comparte de nuevo')
     await sleep(2500)
-    if ((await count(beto, '[data-ports-chip]')) || (await toasts(beto)).filter((t) => /comparte «/.test(t)).length > 1) throw new Error('con las ofertas desactivadas Beto no debe ver nada nuevo')
+    if ((await count(beto, '[data-ports-chip]')) || (await toasts(beto)).filter((t) => /comparte «Mi servidor»/.test(t)).length > 1) throw new Error('con las ofertas desactivadas Beto no debe ver nada nuevo')
     ok('con «Mostrar los puertos que comparten mis amigos» desactivado, Beto no ve la oferta')
   } catch (e) {
     await capturarFallo('e2e2-puertos')
     throw e
   } finally {
-    svc.close()
+    svc.close(); gsvc.close()
     for (const c of conns) c.destroy()
+    for (const c of gameConns) c.destroy()
     for (const q of apps.splice(0)) await q.app.close().catch(() => {})
     await net.testnet.destroy().catch(() => {})
   }
