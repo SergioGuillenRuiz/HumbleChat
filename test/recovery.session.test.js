@@ -159,6 +159,43 @@ test('sin nadie escuchando en esa clave, el amigo recibe un error claro en el pl
   assert.ok(Date.now() - t0 < 12000)
 })
 
+test('cada amigo puede ayudar en un momento distinto: las partes recibidas antes se conservan y, con una más, se abre', async () => {
+  const a = cuenta({ t: 3, n: 5 })
+  // primera sesión: llegan dos partes y se cierra (la persona cerró la aplicación)
+  const s1 = await nueva()
+  await sendHelp(node(), R.decodeCode(s1.code), a.packages[0], 'Beto')
+  await sendHelp(node(), R.decodeCode(s1.code), a.packages[3], 'Carla')
+  const guardadas = s1.packages.slice()
+  const helpers = s1.helpers.slice()
+  await s1.stop()
+  // segunda sesión, con OTRO código: arranca con lo que ya había y solo falta una
+  const s2 = new RecoverySession({ dht: node(), packages: guardadas, helpers })
+  sessions.push(s2)
+  const code2 = await s2.start()
+  assert.notEqual(code2, s1.code, 'cada sesión tiene su propio código de un solo uso')
+  assert.equal(s2.restored, 2)
+  assert.deepEqual(s2.progress, [{ set: a.set, owner: a.id, have: 2, need: 3 }])
+  assert.deepEqual(s2.helpers, ['Beto', 'Carla'])
+  const done = new Promise((r) => s2.once('done', r))
+  assert.equal((await sendHelp(node(), R.decodeCode(code2), a.packages[4], 'Dani')).done, true)
+  const res = await done
+  assert.equal(res.owner, a.id)
+  assert.deepEqual(res.from.sort(), [1, 4, 5])
+  // lo que se trae de una sesión anterior se vuelve a validar: basura, partes mal formadas o de más no entran
+  const s3 = new RecoverySession({ dht: node(), packages: [null, 5, { v: 1 }, { ...guardadas[0], extra: 1 }, guardadas[0]], helpers: [5, null, 'Beto', '\u202eX'] })
+  sessions.push(s3)
+  await s3.start()
+  assert.equal(s3.packages.length, 1)
+  assert.equal(s3.restored, 1)
+  assert.ok(s3.helpers.includes('Beto'))
+  // con lo guardado ya bastando, termina nada más empezar
+  const s4 = new RecoverySession({ dht: node(), packages: [a.packages[0], a.packages[1], a.packages[2]] })
+  sessions.push(s4)
+  const listo = new Promise((r) => s4.once('done', r))
+  await s4.start()
+  assert.equal((await listo).owner, a.id)
+})
+
 test('una sesión no se puede arrancar dos veces y parar es idempotente', async () => {
   const s = await nueva()
   await assert.rejects(() => s.start(), /ya está en marcha/)

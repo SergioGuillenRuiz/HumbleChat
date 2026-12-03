@@ -69,7 +69,7 @@ async function recPoll() {
   try { st = await window.humble.recoveryStatus() } catch { return }
   if (st.state === 'listening') {
     const p = st.progress?.[0]
-    $('recprogress').textContent = p ? `Han ayudado ${st.helpers.length} (${st.helpers.join(', ')}). Llevas ${p.have} de ${p.need} partes distintas.` : 'Esperando a tus amigos…'
+    $('recprogress').textContent = p ? `Han ayudado ${st.helpers.length} (${st.helpers.join(', ')}). Llevas ${p.have} de ${p.need} partes distintas.${st.restored ? ' (Algunas ya las tenías de antes.)' : ''}` : 'Esperando a tus amigos…'
   } else if (st.state === 'applying') {
     $('recprogress').textContent = 'Recuperando tu cuenta…'
   } else if (st.state === 'confirm') {
@@ -88,7 +88,7 @@ async function recPoll() {
     await window.humble.uiReload()
   } else if (st.state === 'expired' || st.state === 'closed' || st.state === 'error') {
     recStop()
-    $('recerror').textContent = st.state === 'expired' ? 'Se acabó el tiempo (30 minutos). Vuelve a empezar para obtener otro código.' : (st.error || 'La recuperación se cerró.')
+    $('recerror').textContent = st.state === 'expired' ? 'Se acabó el tiempo (12 horas). Vuelve a empezar para obtener otro código: las partes que ya te dieron se conservan.' : (st.error || 'La recuperación se cerró.')
     $('reccode').textContent = ''
   }
 }

@@ -108,7 +108,7 @@ class Recovery extends EventEmitter {
     const n = ids.length
     if (n < R.LIMITS.MIN_N || n > R.LIMITS.MAX_N) throw new R.RecoveryError('config', `Elige entre ${R.LIMITS.MIN_N} y ${R.LIMITS.MAX_N} amigos.`)
     const need = t === undefined ? Math.max(2, Math.min(n - 1, Math.ceil((n + 1) / 2))) : t
-    for (const id of ids) if (!node.peers.get(id)?.ready) throw new R.RecoveryError('config', `${this._name(node, id)} no está conectado ahora mismo: todos tienen que estar conectados para recibir su parte.`)
+    for (const id of ids) if (!this._isMember(node, id)) throw new R.RecoveryError('config', `${this._name(node, id)} no es miembro de esta sala.`) // desconectados sí valen: reciben la petición al conectarse
     if (this.data.owner) await this.revoke() // un solo reparto vigente
     this._retireAdopted(node) // y los de antes de recuperar la cuenta, que no sabemos quiénes los guardan: se le dice a toda la sala
     const K = crypto.randomBytes(32)
@@ -138,6 +138,13 @@ class Recovery extends EventEmitter {
     for (const p of node.peers.values()) for (const set of this.data.adopted) node.rcvSend(p.id, { k: 'del', set })
     this.data.adopted = []
     this._save()
+  }
+
+  /** ¿Es miembro de la sala (conectado o no)? */
+  _isMember(node, id) {
+    const S = node.gov
+    if (S?.governed) return S.members.has(id) && !S.expelled.has(id)
+    return node.store.names.has(id) || node.peers.has(id)
   }
 
   _sendPut(node, c) {

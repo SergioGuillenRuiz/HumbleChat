@@ -65,7 +65,7 @@ export function recoveryBox() {
     const o = S.owner
     const mine = S.custody.items.length
     fill(el,
-      h('p.muted', 'Si pierdes este equipo y no tienes una copia de seguridad, tus amigos pueden ayudarte a recuperar tu cuenta: repartes una clave entre 3 a 7 de ellos y bastan algunos para devolvértela. Ninguno guarda nada útil por sí solo.'),
+      h('p.muted', 'Si pierdes este equipo y no tienes una copia de seguridad, tus amigos pueden ayudarte a recuperar tu cuenta: repartes una clave entre 2 a 7 de ellos y bastan algunos para devolvértela, aunque no estén conectados a la vez. Ninguno guarda nada útil por sí solo.'),
       o ? h('p', o.ready ? `Activa: ${o.n} amigos guardan una parte y hacen falta ${o.t}.` : 'Preparada, esperando a que todos acepten.') : h('p.muted', 'No tienes recuperación con amigos.'),
       h('div.row', h('button.btn.secondary', { dataset: { recOpen: '1' }, onclick: openRecovery }, o ? 'Ver y gestionar…' : 'Configurar…'),
         h('span.muted', mine ? `Guardas la parte de ${mine} ${mine === 1 ? 'persona' : 'personas'}.` : '')))
@@ -92,26 +92,28 @@ export function openRecovery() {
     const typing = document.activeElement && body.contains(document.activeElement) && document.activeElement.tagName === 'INPUT'
     if (typing) return
     const o = S.owner
-    const online = state.members.filter((m) => m.online && m.id !== state.me.id)
+    const others = state.members.filter((m) => m.id !== state.me.id) // también los que ahora no están conectados: reciben la petición cuando se conecten
     const defT = Math.max(2, Math.min(pick.size - 1, Math.ceil((pick.size + 1) / 2)))
-    if (!need || need >= pick.size || need < 2) need = defT
+    if (!need || need > pick.size || need < 2) need = defT
     fill(body,
       h('h2', 'Recuperación con amigos'),
       h('p', 'Se prepara una copia de tu cuenta (tu identidad y las llaves de tus salas), cifrada con una clave que solo está en tu equipo. Cada amigo que elijas guarda esa copia cifrada y una parte de la clave. Si pierdes el equipo, abres Pchat en otro, eliges «Recuperar con ayuda de amigos» y, cuando algunos de ellos le dan su parte, tu cuenta vuelve.'),
       h('div.gov-note', 'Lo que hay que saber: los amigos que guardan una parte, juntos (los que hagan falta), pueden abrir tu cuenta. Elige a quienes no se confabulen y recuerda que, si alguien convence a suficientes de ellos de que es otra persona, se quedaría con tu cuenta; por eso cada amigo tiene que comprobar por otro medio (una llamada) que eres tú antes de ayudar, y la sala se entera cuando alguien lo hace.'),
-      o ? ownerSection(o) : setupSection(online, defT),
+      o ? ownerSection(o) : setupSection(others, defT),
       custodySection())
   }
   const setupSection = (online, defT) => h('div',
     h('h3', 'Elige a tus amigos'),
-    online.length < 3 ? h('p.muted', 'Hacen falta al menos 3 amigos conectados ahora mismo para preparar la recuperación.')
-      : h('div.chips', ...online.map((m) => h('button.chip' + (pick.has(m.id) ? '.on' : ''), { type: 'button', dataset: { recFriend: m.id }, onclick: () => { pick.has(m.id) ? pick.delete(m.id) : pick.add(m.id); if (pick.size > 7) { pick.delete(m.id); toast('Como máximo 7 amigos.', 'warn') } need = 0; draw() } }, m.name))),
-    pick.size >= 3 && h('div.field', h('div.label', `Cuántos hacen falta para recuperar (de ${pick.size})`),
+    online.length < 2 ? h('p.muted', 'Hacen falta al menos 2 amigos en la sala para preparar la recuperación.')
+      : h('div.chips', ...online.map((m) => h('button.chip' + (pick.has(m.id) ? '.on' : ''), { type: 'button', dataset: { recFriend: m.id }, onclick: () => { pick.has(m.id) ? pick.delete(m.id) : pick.add(m.id); if (pick.size > 7) { pick.delete(m.id); toast('Como máximo 7 amigos.', 'warn') } need = 0; draw() } }, m.name, !m.online && h('span.muted', ' (sin conexión)')))),
+    pick.size >= 2 && h('p.muted', 'Los que no estén conectados ahora recibirán la petición en cuanto se conecten.'),
+    pick.size >= 2 && h('div.field', h('div.label', `Cuántos hacen falta para recuperar (de ${pick.size})`),
       h('div.stepper',
         h('button.btn.secondary.small', { onclick: () => { need = Math.max(2, (need || defT) - 1); draw() } }, '−'), h('span.stepper-n', String(need || defT)),
-        h('button.btn.secondary.small', { onclick: () => { need = Math.min(pick.size - 1, (need || defT) + 1); draw() } }, '+')),
-      h('p.muted', 'Con pocos es más fácil recuperar y también más fácil que alguien te la quite; con muchos es más seguro pero necesitas más ayuda. Siempre uno menos que el total: así, si un amigo no está, puedes recuperar igual.')),
-    h('button.btn.brand', { dataset: { recGo: '1' }, disabled: pick.size < 3, onclick: async (e) => {
+        h('button.btn.secondary.small', { onclick: () => { need = Math.min(pick.size, (need || defT) + 1); draw() } }, '+')),
+      (need || defT) >= pick.size && h('div.gov-why', { dataset: { recAll: '1' } }, 'Con este número hacen falta TODOS: si alguno no puede ayudar cuando lo necesites, no podrás recuperar. Si puedes, elige a más amigos o baja el número.'),
+      h('p.muted', 'Con pocos es más fácil recuperar y también más fácil que alguien te la quite; con muchos es más seguro pero necesitas más ayuda. Mejor que haga falta uno menos que el total: así, si un amigo no está, puedes recuperar igual. Nunca puede bastar uno solo.')),
+    h('button.btn.brand', { dataset: { recGo: '1' }, disabled: pick.size < 2, onclick: async (e) => {
       e.currentTarget.disabled = true
       try {
         await window.humble.recoverySetup({ custodians: [...pick], t: need || defT, verified: state.verified })
