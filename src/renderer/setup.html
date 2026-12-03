@@ -29,6 +29,12 @@
       <div id="recerror" class="setup-error"></div>
       <p class="muted">Dile a tus amigos (por otro medio, como una llamada) que abran Pchat → Ajustes → Mi cuenta → «Recuperación con amigos» → «Ayudar a recuperar…» y que escriban este código. Hace falta que ayuden varios de los que guardan una parte de tu cuenta. Este equipo solo escucha mientras tengas esta pantalla abierta (12 horas como máximo). No hace falta que ayuden todos a la vez: las partes que te vayan dando se guardan 7 días, aunque cierres Pchat (si lo cierras, el código cambia y hay que dárselo a quienes aún no hayan ayudado).</p>
     </div>
+    <div id="restoring" class="setup-created hidden">
+      <p class="muted">Escribe la frase de tu copia y elige su archivo (.humblebackup). Volverás a ser la misma persona en tus salas.</p>
+      <input id="phrase" class="text" placeholder="Frase de la copia" spellcheck="false" autocomplete="off">
+      <div id="rerror" class="setup-error"></div>
+      <div class="row"><button id="restoreGo" class="btn brand">Elegir el archivo…</button></div>
+    </div>
     <div id="created" class="setup-created hidden">
       <p class="muted">Este es el código de tu sala nueva. Pásaselo a tus amigos para que puedan entrar:</p>
       <code id="newcode" class="inline"></code>
