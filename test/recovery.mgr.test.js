@@ -297,6 +297,7 @@ test('dejar la recuperación: los amigos borran su parte (y el que no estaba con
   assert.equal(ana.mgr.data.pendingDel.length, 1, 'Ana recuerda que a Dani aún no se lo ha podido decir')
   await waitFor(() => ana.peers.has(idDani) && dani.peers.has(ana.id), 40000, 'Dani vuelve')
   await waitFor(() => dani.mgr.custodyView().items.length === 0, 20000, 'Dani la borra al volver')
+  await waitFor(() => ana.mgr.data.pendingDel.length === 0, 20000, 'Dani confirma el borrado (dack) y Ana lo da por retirado') // la confirmación viaja después de borrar: en una máquina lenta llega tras la comprobación anterior
   assert.equal(ana.mgr.data.pendingDel.length, 0)
   assert.equal(JSON.stringify(ana.mgr.data).includes(set), false, 'Ana ya no guarda nada del reparto (ni la clave)')
   // un custodio puede olvidar lo que guarda (sin avisar: el dueño verá que ya no contesta cuando intente recuperar)

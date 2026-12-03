@@ -320,6 +320,7 @@ test('el reparto nuevo sustituye al viejo sin dejar nunca la cuenta sin recupera
   await waitFor(() => beto.mgr.custodyView().items.length === 0, 15000, 'Beto borra la parte vieja')
   await waitFor(() => carla.mgr.custodyView().items.length === 1 && carla.mgr.custodyView().items[0].set === nuevo, 15000, 'Carla se queda solo con la nueva')
   assert.equal(dani.mgr.custodyView().items[0].set, nuevo)
+  await waitFor(() => ana.mgr.data.pendingDel.length === 0, 20000, 'todos confirman que lo borraron (dack)') // la confirmación llega después de borrar
   assert.equal(ana.mgr.data.pendingDel.length, 0, 'todos confirmaron que lo borraron')
 })
 
