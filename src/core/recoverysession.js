@@ -13,7 +13,7 @@ const R = require('./recovery')
 const { cleanName } = require('./identity')
 
 const LIMITS = Object.freeze({
-  SESSION_MS: 30 * 60 * 1000, // la sesión dura como mucho esto
+  SESSION_MS: 12 * 3600 * 1000, // la sesión dura como mucho esto: tus amigos no tienen por qué estar conectados a la vez, cada uno ayuda cuando puede
   MAX_CONNS: 8, // conexiones a la vez
   CONN_PER_MIN: 20, // conexiones nuevas por minuto
   CONN_MS: 20_000, // cada conexión tiene este tiempo para entregar su mensaje
@@ -28,8 +28,10 @@ class RecoverySession extends EventEmitter {
    * @param {string[]} [o.bootstrap]
    * @param {object} [o.dhtOpts]
    * @param {Partial<typeof LIMITS>} [o.limits] solo se pueden ACORTAR
+   * @param {object[]} [o.packages] partes recibidas en una sesión anterior (se vuelven a validar una a una)
+   * @param {string[]} [o.helpers] quiénes ayudaron entonces (solo informativo)
    */
-  constructor({ dht = null, bootstrap = undefined, dhtOpts = {}, limits = {} } = {}) {
+  constructor({ dht = null, bootstrap = undefined, dhtOpts = {}, limits = {}, packages = [], helpers = [] } = {}) {
     super()
     this.injected = !!dht
     this.dht = dht
@@ -37,8 +39,9 @@ class RecoverySession extends EventEmitter {
     this.dhtOpts = dhtOpts
     this.limits = { ...LIMITS }
     for (const [k, v] of Object.entries(limits || {})) if (k in LIMITS && Number.isFinite(v) && v > 0 && v <= LIMITS[k]) this.limits[k] = v
-    this.packages = [] // partes recibidas (limpias)
-    this.helpers = [] // nombres de quienes han ayudado (informativo: nadie los puede verificar)
+    this.packages = (Array.isArray(packages) ? packages : []).map((p) => R.cleanPackage(p)).filter(Boolean).slice(0, this.limits.MAX_PKGS) // partes recibidas (limpias)
+    this.restored = this.packages.length // las que ya traía de una sesión anterior
+    this.helpers = (Array.isArray(helpers) ? helpers : []).filter((x) => typeof x === 'string').map((x) => cleanName(x)).filter(Boolean).slice(0, 16) // nombres de quienes han ayudado (informativo: nadie los puede verificar)
     this.conns = new Set()
     this.recent = []
     this.state = 'new' // new → listening → done | closed
@@ -57,6 +60,7 @@ class RecoverySession extends EventEmitter {
     this.state = 'listening'
     this.timer = setTimeout(() => this.stop('timeout'), this.limits.SESSION_MS)
     this.timer.unref?.()
+    if (this.packages.length) this._evaluate() // con lo que ya traía quizá baste
     return this.code
   }
 
@@ -92,6 +96,11 @@ class RecoverySession extends EventEmitter {
     if (!this.packages.some((p) => p.set === pkg.set && p.i === pkg.i && p.share === pkg.share && p.blob === pkg.blob)) this.packages.push(pkg)
     const name = cleanName(msg.name) || 'Alguien'
     if (!this.helpers.includes(name) && this.helpers.length < 16) this.helpers.push(name)
+    return { k: 'got', done: this._evaluate() }
+  }
+
+  /** ¿Bastan ya las partes que hay? Si sí, termina; si no, cuenta cómo va. */
+  _evaluate() {
     const r = R.openPackages(this.packages)
     this.progress = r.ok ? [] : r.progress
     if (r.ok) {
@@ -99,10 +108,10 @@ class RecoverySession extends EventEmitter {
       this.state = 'done' // ya no se acepta nada más…
       this.emit('done', r)
       setTimeout(() => this.stop('done'), 800).unref?.() // …pero la respuesta al último amigo tiene que salir antes de cerrar las conexiones
-      return { k: 'got', done: true }
+      return true
     }
     this.emit('progress', { progress: this.progress, helpers: [...this.helpers] })
-    return { k: 'got', done: false }
+    return false
   }
 
   /** Cierra la sesión (y la DHT si la creó ella). */

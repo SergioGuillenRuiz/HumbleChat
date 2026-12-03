@@ -307,13 +307,14 @@ test('dejar la recuperación: los amigos borran su parte (y el que no estaba con
   assert.equal(beto.mgr.custodyView().items.length, 0)
 })
 
-test('un reparto nuevo sustituye al anterior (el viejo se retira) y exige 3 a 7 amigos conectados con t válido', async () => {
+test('un reparto nuevo sustituye al anterior (el viejo se retira) y exige 2 a 7 amigos de la sala con t válido', async () => {
   const [ana, beto, carla, dani] = await sala(4)
-  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id] }), /entre 3 y 7/)
+  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id] }), /entre 2 y 7/)
+  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [] }), /entre 2 y 7/)
   await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, ana.id] }), /no válidos/)
   await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, 'zz'] }), /no válidos/)
-  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, 'ab'.repeat(32)] }), /no está conectado/)
-  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, dani.id], t: 3 }), /menos que el número de amigos|al menos 2/)
+  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, 'ab'.repeat(32)] }), /no es miembro/, 'alguien que no es de la sala no vale (conectado o no)')
+  await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, dani.id], t: 4 }), /no más que el número de amigos/)
   await assert.rejects(() => ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, dani.id], t: 1 }), R.RecoveryError)
   assert.equal(ana.mgr.ownerView(), null, 'los intentos fallidos no dejan nada a medias')
   await repartir(ana, [beto, carla, dani])
@@ -323,6 +324,27 @@ test('un reparto nuevo sustituye al anterior (el viejo se retira) y exige 3 a 7 
   assert.notEqual(viejo, nuevo)
   await waitFor(() => beto.mgr.custodyView().items.every((x) => x.set !== viejo), 15000, 'Beto olvida el reparto viejo')
   await waitFor(() => beto.mgr.custodyView().pending.length === 1, 15000, 'y recibe la petición del nuevo')
+})
+
+test('con poca gente: dos amigos bastan (hacen falta los dos), y un amigo desconectado al preparar recibe la petición cuando se conecta', async () => {
+  const [ana, beto, carla, dani] = await sala(4)
+  // solo dos amigos (un grupo pequeño): t = n = 2, sin margen pero posible
+  await ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id] })
+  assert.deepEqual([ana.mgr.ownerView().t, ana.mgr.ownerView().n], [2, 2])
+  for (const c of [beto, carla]) { await waitFor(() => c.mgr.custodyView().pending.length === 1, 15000, 'petición'); c.mgr.accept(ana.id, ana.mgr.ownerView().set) }
+  await waitFor(() => ana.mgr.ownerView().ready, 15000, 'listo con dos')
+  // Dani está desconectado en el momento de preparar: Ana lo elige igualmente
+  ana.peers.get(dani.id).close()
+  assert.equal(ana.peers.has(dani.id), false, 'Dani no está conectado con Ana en este momento')
+  await ana.mgr.setup({ room: 'r1', custodians: [beto.id, carla.id, dani.id] })
+  const v = ana.mgr.ownerView()
+  assert.equal(v.custodians.find((c) => c.id === dani.id).st, 'wait', 'Dani queda «esperando»')
+  assert.equal(v.ready, false)
+  await waitFor(() => ana.peers.has(dani.id) && dani.peers.has(ana.id), 40000, 'Dani vuelve')
+  await waitFor(() => dani.mgr.custodyView().pending.length === 1, 20000, 'Dani recibe la petición al conectarse')
+  dani.mgr.accept(ana.id, v.set)
+  for (const c of [beto, carla]) await waitFor(() => c.mgr.custodyView().pending.length === 1, 15000, c.identity.name + ' recibe la del reparto nuevo').then(() => c.mgr.accept(ana.id, v.set))
+  await waitFor(() => ana.mgr.ownerView().ready, 20000, 'listo con los tres')
 })
 
 test('el estado sobrevive a reiniciar la aplicación (se guarda cifrado) y un archivo dañado no rompe nada', async () => {

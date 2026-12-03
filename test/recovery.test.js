@@ -31,7 +31,7 @@ test('un paquete válido se acepta (copiado y limpio) y todo lo que no encaja EX
   assert.deepEqual(R.cleanPackage(p), p)
   assert.notEqual(R.cleanPackage(p), p, 'se devuelve una copia')
   const bad = [
-    null, undefined, 5, 'x', [], {}, { ...p, extra: 1 }, { ...p, v: 2 }, { ...p, set: 'zz' }, { ...p, set: p.set.toUpperCase() }, { ...p, i: 0 }, { ...p, i: 4 }, { ...p, i: 1.5 }, { ...p, t: 1 }, { ...p, t: 4 }, { ...p, n: 2 },
+    null, undefined, 5, 'x', [], {}, { ...p, extra: 1 }, { ...p, v: 2 }, { ...p, set: 'zz' }, { ...p, set: p.set.toUpperCase() }, { ...p, i: 0 }, { ...p, i: 4 }, { ...p, i: 1.5 }, { ...p, t: 1 }, { ...p, t: 4 }, { ...p, n: 1 },
     { ...p, n: 8 }, { ...p, share: p.share.slice(2) }, { ...p, share: 'g'.repeat(64) }, { ...p, check: 'a' }, { ...p, owner: 'ab' }, { ...p, blob: '' }, { ...p, blob: 'no es base64!' }, { ...p, blob: 'A'.repeat(R.LIMITS.MAX_BLOB_B64 + 1) },
     { ...p, at: -1 }, { ...p, at: 1.5 }, { ...p, at: '5' }, Object.create(p)
   ]
@@ -113,11 +113,11 @@ test('el reparto: límites de n y t, una parte por amigo, y la copia cifrada va 
   assert.ok(a.packages.every((p) => p.set === a.set && p.owner === a.id && p.t === 2 && p.n === 3 && p.blob === a.packages[0].blob && p.check === a.packages[0].check))
   assert.equal(new Set(a.packages.map((p) => p.share)).size, 3)
   assert.ok(a.packages.every((p) => p.share !== a.K.toString('hex')), 'ninguna parte es la clave')
-  for (const [t, n] of [[1, 3], [3, 3], [2, 2], [2, 8], [2.5, 4], [4, 3], [0, 5], ['2', 4]]) assert.throws(() => R.makePackages({ owner: a.id, t, n, blob: a.blob, K: a.K }), R.RecoveryError, `t=${t} n=${n}`)
+  for (const [t, n] of [[1, 3], [1, 2], [2, 1], [1, 1], [2, 8], [2.5, 4], [4, 3], [0, 5], ['2', 4]]) assert.throws(() => R.makePackages({ owner: a.id, t, n, blob: a.blob, K: a.K }), R.RecoveryError, `t=${t} n=${n}`)
   assert.throws(() => R.makePackages({ owner: 'x', t: 2, n: 3, blob: a.blob, K: a.K }), R.RecoveryError)
   assert.throws(() => R.makePackages({ owner: a.id, t: 2, n: 3, blob: a.blob, K: Buffer.alloc(5) }), R.RecoveryError)
   assert.throws(() => R.makePackages({ owner: a.id, t: 2, n: 3, blob: Buffer.alloc(200_000, 1), K: a.K }), /demasiado grande/)
-  for (const [t, n] of [[2, 4], [3, 5], [4, 7], [5, 7], [6, 7]]) assert.doesNotThrow(() => R.makePackages({ owner: a.id, t, n, blob: a.blob, K: a.K }), `t=${t} n=${n}`)
+  for (const [t, n] of [[2, 2], [2, 3], [3, 3], [2, 4], [3, 5], [4, 7], [5, 7], [6, 7], [7, 7]]) assert.doesNotThrow(() => R.makePackages({ owner: a.id, t, n, blob: a.blob, K: a.K }), `t=${t} n=${n}`)
 })
 
 test('con k partes se abre la cuenta (todas las combinaciones), con menos no, y sale lo guardado', () => {

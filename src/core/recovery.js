@@ -25,7 +25,7 @@ const CHECK_RE = HEX(64)
 const B64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 
 const LIMITS = Object.freeze({
-  MIN_N: 3, MAX_N: 7, // amigos que guardan una parte
+  MIN_N: 2, MAX_N: 7, // amigos que guardan una parte (con solo 2 hacen falta los dos: sin margen, pero es lo que permite un grupo pequeño)
   MAX_BLOB_B64: 175_000, // copia cifrada (~128 KB): una cuenta con decenas de salas cabe de sobra
   MAX_MSG: 262_144, // un mensaje de custodia
   MAX_TRIES: 20000, // combinaciones que se prueban al abrir (acota el trabajo si alguien manda variantes a propósito; cada una sin pasar el filtro rápido cuesta microsegundos)
@@ -124,7 +124,7 @@ const checkOf = (K, set, owner) => crypto.createHmac('sha256', K).update(`hc-rec
  * @param {object} o
  * @param {string} o.owner identidad del dueño (64 hex)
  * @param {number} o.t partes necesarias
- * @param {number} o.n amigos que guardan una (3 a 7); t entre 2 y n-1 (que falte uno no impida recuperar)
+ * @param {number} o.n amigos que guardan una (2 a 7); t entre 2 y n (con t = n hacen falta TODOS: sin margen si alguno no está)
  * @param {Buffer} o.blob copia cifrada con K (backup.createBackup con phrase = K en hexadecimal)
  * @param {Buffer} o.K clave de 32 bytes
  * @returns {{ set: string, packages: object[], at: number }}
@@ -132,7 +132,7 @@ const checkOf = (K, set, owner) => crypto.createHmac('sha256', K).update(`hc-rec
 function makePackages({ owner, t, n, blob, K, now = Date.now() }) {
   if (!ID_RE.test(owner || '')) throw new RecoveryError('config', 'Identidad no válida.')
   if (!int(n, LIMITS.MIN_N, LIMITS.MAX_N)) throw new RecoveryError('config', `Hacen falta entre ${LIMITS.MIN_N} y ${LIMITS.MAX_N} amigos.`)
-  if (!int(t, 2, n - 1)) throw new RecoveryError('config', 'Las partes necesarias deben ser al menos 2 y menos que el número de amigos (para que falte uno y aun así se pueda recuperar).')
+  if (!int(t, 2, n)) throw new RecoveryError('config', 'Las partes necesarias deben ser al menos 2 (para que un solo amigo no pueda abrir tu cuenta) y no más que el número de amigos.')
   if (!Buffer.isBuffer(K) || K.length !== 32) throw new RecoveryError('config', 'Clave no válida.')
   const b64 = blob.toString('base64')
   if (!isBlob(b64)) throw new RecoveryError('config', 'La copia de la cuenta es demasiado grande.')

@@ -3,10 +3,15 @@
 // (sin Electron); aquí solo se les da lo que el sistema tiene que poner: el DIÁLOGO NATIVO con el que un amigo entrega su parte (la
 // interfaz no puede contestarlo ni falsearlo; sin él no se entrega nada), la sesión del equipo nuevo en la pantalla de bienvenida y los
 // enganches con los nodos de las salas.
+const fs = require('fs')
+const path = require('path')
 const { safeLabel } = require('../core/rcproto')
 const { Recovery } = require('../core/recoverymgr')
 const { RecoverySession } = require('../core/recoverysession')
 const backup = require('../core/backup')
+const R = require('../core/recovery')
+
+const PENDING_TTL_MS = 7 * 24 * 3600 * 1000 // las partes que ya te dieron se conservan esto aunque cierres la aplicación (cada amigo ayuda cuando puede)
 
 const REFRESH_FIRST_MS = 30_000
 const REFRESH_EVERY_MS = 30 * 60_000
@@ -81,6 +86,20 @@ function createRecoveryMain(d) {
   let dirty = null
   function roomsChanged() { clearTimeout(dirty); dirty = setTimeout(() => { try { mgr.refresh() } catch {} }, 20_000); dirty.unref?.() }
 
+  // Las partes que ya han dado los amigos se guardan (cifradas con la clave de ESTE equipo) para no depender de que ayuden todos a la vez
+  const pendingFile = () => path.join(d.getIdentityDir(), 'recovery-pending.json')
+  function loadPending() {
+    try {
+      const x = d.getVault().readJson(pendingFile(), 'recovery-pending')
+      if (!x || x.v !== 1 || !Number.isFinite(x.at) || Date.now() - x.at > PENDING_TTL_MS) return { packages: [], helpers: [] }
+      return { packages: (Array.isArray(x.packages) ? x.packages : []).map((p) => R.cleanPackage(p)).filter(Boolean).slice(0, 64), helpers: Array.isArray(x.helpers) ? x.helpers.filter((h) => typeof h === 'string').slice(0, 16) : [] }
+    } catch { return { packages: [], helpers: [] } }
+  }
+  function savePending(s) {
+    try { fs.mkdirSync(d.getIdentityDir(), { recursive: true }); d.getVault().writeJson(pendingFile(), { v: 1, at: Date.now(), packages: s.packages, helpers: s.helpers }, 'recovery-pending') } catch (e) { log('recuperación: no se pudieron guardar las partes recibidas: ' + e.message) }
+  }
+  const clearPending = () => { try { fs.rmSync(pendingFile(), { force: true }) } catch {} }
+
   // ───────────── El equipo NUEVO (pantalla de bienvenida) ─────────────
   let session = null
   let status = { state: 'idle' }
@@ -90,20 +109,22 @@ function createRecoveryMain(d) {
 
   async function begin() {
     if (rooms.locked || rooms.list().length) throw new Error('Solo se puede recuperar desde la pantalla de bienvenida: sal de todas tus salas para llegar a ella.')
-    await cancel()
+    await stopSession() // se reinicia la sesión SIN borrar lo que los amigos ya entregaron
     const { bootstrap, dhtOpts } = d.netOpts()
     let limits
     try { limits = env.HUMBLECHAT_RECOVERY_LIMITS ? JSON.parse(env.HUMBLECHAT_RECOVERY_LIMITS) : undefined } catch { limits = undefined } // solo pruebas: plazos MÁS cortos
-    const s = new RecoverySession({ bootstrap, dhtOpts, limits })
+    const prev = loadPending()
+    const s = new RecoverySession({ bootstrap, dhtOpts, limits, packages: prev.packages, helpers: prev.helpers })
     session = s
-    status = { state: 'starting', code: null, progress: [], helpers: [] }
-    s.on('progress', (p) => { if (session === s) status = { ...status, progress: p.progress, helpers: p.helpers } })
+    status = { state: 'starting', code: null, progress: [], helpers: [...s.helpers], restored: s.restored }
+    s.on('progress', (p) => { if (session === s) { status = { ...status, progress: p.progress, helpers: p.helpers }; savePending(s) } })
     s.on('closed', (why) => { if (session === s && status.state === 'listening') status = { ...status, state: why === 'timeout' ? 'expired' : 'closed' } })
     s.on('done', (r) => {
       // Todavía NO se aplica: quien conociera el código podría haber mandado una cuenta suya con partes consistentes. La persona ve
       // de quién es y cuántas salas trae y confirma que es la suya (o la descarta).
       if (session !== s) return
       pendingResult = r
+      savePending(s) // por si se cierra la aplicación antes de confirmar
       clearTimeout(pendingTimer)
       pendingTimer = setTimeout(() => { if (status.state === 'confirm') { drop(); status = { state: 'expired' } } }, 10 * 60_000)
       pendingTimer.unref?.()
@@ -121,6 +142,7 @@ function createRecoveryMain(d) {
     const r = pendingResult
     if (!r || status.state !== 'confirm') throw new Error('No hay ninguna cuenta recuperada pendiente de confirmar.')
     drop()
+    clearPending() // ya no hacen falta
     status = { ...status, state: 'applying' }
     try {
       const done = backup.applyBackup(r.data, { identityDir: d.getIdentityDir(), store: rooms, vault: d.getVault() })
@@ -132,12 +154,19 @@ function createRecoveryMain(d) {
     return true
   }
 
-  async function cancel() {
+  /** Para la sesión conservando lo recibido (reiniciarla, cerrar la aplicación). */
+  async function stopSession() {
     const s = session
     session = null
-    drop() // descartar lo recuperado: no se guarda nada
+    drop()
     if (s) await s.stop('cancel').catch(() => {})
     if (status.state !== 'done') status = { state: 'idle' }
+  }
+
+  /** La persona cancela o descarta: se olvida TODO lo recibido (incluida una cuenta que no es la suya). */
+  async function cancel() {
+    await stopSession()
+    clearPending()
     return true
   }
 
@@ -171,11 +200,11 @@ function createRecoveryMain(d) {
   }
 
   function sessionView() {
-    const { state, code, progress, helpers, name, rooms: n, roomNames, verified, error } = status
-    return { state, ...(code ? { code } : {}), ...(progress ? { progress } : {}), ...(helpers ? { helpers } : {}), ...(name !== undefined ? { name, rooms: n, ...(roomNames ? { roomNames } : {}), ...(verified ? { verified } : {}) } : {}), ...(error ? { error } : {}) }
+    const { state, code, progress, helpers, restored, name, rooms: n, roomNames, verified, error } = status
+    return { state, ...(code ? { code } : {}), ...(restored ? { restored } : {}), ...(progress ? { progress } : {}), ...(helpers ? { helpers } : {}), ...(name !== undefined ? { name, rooms: n, ...(roomNames ? { roomNames } : {}), ...(verified ? { verified } : {}) } : {}), ...(error ? { error } : {}) }
   }
 
-  function shutdown() { for (const t of timers) { clearTimeout(t); clearInterval(t) } timers = []; clearTimeout(dirty); session?.stop('quit').catch(() => {}) }
+  function shutdown() { for (const t of timers) { clearTimeout(t); clearInterval(t) } timers = []; clearTimeout(dirty); session?.stop('quit').catch(() => {}) } // al salir se CONSERVAN las partes recibidas
 
   register(null) // los canales los registra main.js (con su comprobación de origen); aquí solo se dejan listos
   return { mgr, handlers, attach, start, roomsChanged, shutdown, begin, cancel, confirm }
