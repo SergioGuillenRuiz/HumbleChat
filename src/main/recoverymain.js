@@ -21,6 +21,7 @@ const REFRESH_EVERY_MS = 30 * 60_000
  * @param {object} d
  * @param {typeof import('electron')} d.electron
  * @param {() => import('electron').BrowserWindow|null} d.getWin
+ * @param {{ask:(spec:object) => Promise<{ok:boolean, checked:boolean}>}} d.consent ventana de confirmación (src/main/consentwin.js)
  * @param {() => any} d.getRooms RoomStore
  * @param {() => string} d.getIdentityDir
  * @param {() => import('../core/vault').Vault} d.getVault
@@ -35,7 +36,6 @@ const REFRESH_EVERY_MS = 30 * 60_000
  * @param {(m:string) => void} [d.log]
  */
 function createRecoveryMain(d) {
-  const { dialog } = d.electron
   const env = d.env || process.env
   const log = d.log || (() => {})
   const rooms = d.getRooms()
@@ -50,26 +50,26 @@ function createRecoveryMain(d) {
   try { autoLimits = env.HUMBLECHAT_RECOVERY_AUTO_MS ? JSON.parse(env.HUMBLECHAT_RECOVERY_AUTO_MS) : undefined } catch { autoLimits = undefined } // solo pruebas: plazos MÁS cortos
   const auto = new RecoveryAuto({ mgr, getRooms: () => rooms.list(), getNode: d.getNode, enabled: autoOn, limits: autoLimits })
 
-  // ───────────── Diálogo nativo: entregar mi parte ─────────────
+  // ───────────── Confirmación: entregar mi parte ─────────────
+  // Ventana propia del proceso principal (consentwin.js): la interfaz no puede contestarla ni falsearla. «Cancelar» es el foco inicial.
   mgr.confirmHelp = async (info) => {
     const win = d.getWin()
-    const parent = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() ? win : undefined
     const who = safeLabel(info.ownerName)
     try { win?.flashFrame(true) } catch {}
-    const r = await dialog.showMessageBox(parent, {
-      type: 'warning', noLink: true, title: 'Ayudar a recuperar una cuenta',
-      buttons: ['Entregar mi parte', 'Cancelar'], defaultId: 1, cancelId: 1,
-      message: `¿Ayudar a ${who} a recuperar su cuenta?`,
-      detail: `Alguien, desde un equipo nuevo, pide recuperar la cuenta de ${who}, y tú guardas una de las partes (hacen falta ${info.t} de ${info.n} amigos).\n\n` +
-        `Código de la persona: ${info.short}\n\n` +
-        `• Solo debes entregarla si ${who} te lo ha pedido a ti (por ejemplo, te ha llamado o escrito diciendo que ha cambiado de equipo). Si no te suena, cancela.\n` +
-        '• Tu parte, por sí sola, no da acceso a nada.\n' +
-        (info.inRoom ? `• Se avisará en la sala, para que ${who} lo vea si todavía tiene su equipo.\n` : '• OJO: no tienes conectada la sala de esa persona, así que no se podrá avisar en ella.\n') +
-        '• Tu equipo se conectará directamente con el equipo nuevo: quien lo use verá tu dirección IP.\n\n' +
-        'Si dudas, cancela.'
+    const r = await d.consent.ask({
+      icon: 'key', title: 'Ayudar a recuperar una cuenta',
+      question: `¿Ayudar a ${who} a recuperar su cuenta?`,
+      lead: `${who} dice haber cambiado de equipo y necesita ${info.t} de ${info.n} amigos para volver. Tú guardas una de las partes.`,
+      points: [
+        { k: 'warn', t: `Entrégala solo si ${who} te lo ha pedido a ti (te ha llamado o escrito). Si no te suena, cancela.` },
+        { k: 'ok', t: 'Tu parte, por sí sola, no da acceso a nada.' },
+        info.inRoom ? { k: 'info', t: `Se avisará en la sala, por si ${who} todavía tiene su equipo.` } : { k: 'warn', t: 'Ojo: no tienes conectada la sala de esa persona, así que no se podrá avisar en ella.' }
+      ],
+      details: [`Código de la persona: ${info.short}`, 'Tu equipo se conectará directamente con el equipo nuevo: quien lo use verá tu dirección IP.'],
+      confirm: 'Entregar mi parte', cancel: 'Cancelar'
     })
     try { win?.flashFrame(false) } catch {}
-    return r.response === 0
+    return r.ok === true
   }
 
   // ───────────── Enganches con los nodos de las salas ─────────────
@@ -82,9 +82,8 @@ function createRecoveryMain(d) {
 
   mgr.on('offer', (o) => d.send('recovery', { kind: 'offer', ...o }))
   mgr.on('helped', (o) => d.send('recovery', { kind: 'helped', ...o }))
-  mgr.on('removed', (o) => d.send('recovery', { kind: 'removed', ...o }))
   mgr.on('ready', (o) => d.send('recovery', { kind: 'ready', replaced: !!o?.replaced }))
-  mgr.on('kept', (o) => d.send('recovery', { kind: 'kept', ownerName: o.ownerName }))
+  // `kept` y `removed` NO llegan a la interfaz: quien guarda una parte no se entera hasta que le toca ayudar («a ciegas»: así no puede organizarse con otros ni sufrir presión)
   mgr.on('change', () => d.send('recovery', { kind: 'change' }))
 
   function start() {
@@ -202,8 +201,8 @@ function createRecoveryMain(d) {
     handle('recovery:decline', (_e, owner, s) => (hex(owner) && set(s) ? mgr.decline(owner, s) : false))
     handle('recovery:forget', (_e, owner, s) => (hex(owner) && set(s) ? mgr.forget(owner, s) : false))
     handle('recovery:help', async (_e, owner, s, code) => {
-      if (!hex(owner) || !set(s) || typeof code !== 'string') throw new Error('Datos no válidos.')
-      return mgr.help({ owner, set: s, code: code.slice(0, 200), myName: d.getActive()?.name || 'Alguien' })
+      if (!hex(owner) || (s != null && !set(s)) || typeof code !== 'string') throw new Error('Datos no válidos.')
+      return mgr.help({ owner, set: s ?? undefined, code: code.slice(0, 200), myName: d.getActive()?.name || 'Alguien' }) // sin `s`, la parte más nueva de esa persona
     })
     // el equipo nuevo (pantalla de bienvenida)
     handle('recovery:begin', () => begin())

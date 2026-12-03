@@ -45,6 +45,7 @@ const P = {
   image: '<path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2ZM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5Z"/>',
   gamepad: '<path d="M7 8h10a5 5 0 0 1 5 5v1.5a3 3 0 0 1-5.4 1.8L15 15H9l-1.6 1.3A3 3 0 0 1 2 14.5V13a5 5 0 0 1 5-5Z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/><path d="M8 10.8v3M6.5 12.3h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="15.6" cy="11.4" r="1.1"/><circle cx="17.8" cy="13.4" r="1.1"/>',
   music: '<path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/>',
+  server: '<path d="M4 4h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm0 9h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm2.5-6.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm0 9a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/>',
   play: '<path d="M8 5v14l11-7L8 5Z"/>',
   pause: '<path d="M6 19h4V5H6v14Zm8-14v14h4V5h-4Z"/>',
   skipNext: '<path d="M6 18l8.5-6L6 6v12ZM16 6v12h2V6h-2Z"/>',

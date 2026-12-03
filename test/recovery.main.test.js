@@ -148,9 +148,10 @@ function conAjustes(settings = {}, env = {}) {
   const vault = new Vault(crypto.randomBytes(32))
   const abiertos = []
   const store = { locked: false, list: () => [], has: () => false, add: () => ({ id: 'x' }), setKey: () => {} }
-  const dialog = { showMessageBox: async (...a) => { const opts = a[a.length - 1]; abiertos.push(opts); return dialog.respuesta } }
+  const dialog = { respuesta: { ok: false, checked: false } } // la ventana de confirmación de mentira: apunta lo que se le enseña y contesta lo que se le diga
+  const consent = { ask: async (spec) => { abiertos.push(spec); return dialog.respuesta } }
   const m = createRecoveryMain({
-    electron: { dialog }, env, getWin: () => null, getRooms: () => store, getIdentityDir: () => dir, getVault: () => vault,
+    electron: {}, consent, env, getWin: () => null, getRooms: () => store, getIdentityDir: () => dir, getVault: () => vault,
     getNode: () => null, getActive: () => null, getActiveRoomId: () => null, startAll: async () => {}, send: () => {},
     getSetting: (k) => settings[k], setSettings: (p) => Object.assign(settings, p),
     netOpts: () => ({ bootstrap: testnet.bootstrap, dhtOpts: { host: '127.0.0.1' } })
@@ -160,22 +161,27 @@ function conAjustes(settings = {}, env = {}) {
 }
 const info = { owner: 'a'.repeat(64), short: 'aaaaaaaa', ownerName: 'Ana', set: 'b'.repeat(32), t: 2, n: 3, inRoom: true }
 
-test('entregar la parte: el diálogo del sistema cancela por defecto, no pide ninguna casilla y solo «Entregar» cuenta como un sí', async () => {
+test('entregar la parte: la confirmación es breve, no pide ninguna casilla y solo «ok: true» cuenta como un sí', async () => {
   const { m, abiertos, dialog } = conAjustes()
-  dialog.respuesta = { response: 0 }
+  dialog.respuesta = { ok: true, checked: false }
   assert.equal(await m.mgr.confirmHelp(info), true)
   const o = abiertos[0]
-  assert.equal(o.type, 'warning')
-  assert.deepEqual([o.buttons[0], o.buttons[1], o.defaultId, o.cancelId], ['Entregar mi parte', 'Cancelar', 1, 1])
-  assert.equal(o.checkboxLabel, undefined, 'sin casilla: un solo gesto')
-  assert.match(o.detail, /dirección IP/)
-  assert.match(o.detail, /Se avisará en la sala/)
-  assert.match(o.detail, /Ana te lo ha pedido a ti/)
-  assert.match(o.detail, /Si no te suena, cancela/)
-  for (const r of [{ response: 1 }, { response: -1 }, { response: 2 }, {}, { response: '0' }]) {
+  assert.deepEqual([o.confirm, o.cancel, o.icon], ['Entregar mi parte', 'Cancelar', 'key'])
+  assert.equal(o.checkbox, undefined, 'sin casilla: un solo gesto')
+  assert.equal(o.warning, undefined)
+  assert.match(o.question, /Ana/)
+  assert.ok(o.points.length <= 3 && o.lead.length <= 200, 'breve: lo importante en tres frases')
+  assert.ok(o.points.some((p) => /Ana te lo ha pedido a ti/.test(p.t) && /Si no te suena, cancela/.test(p.t)))
+  assert.ok(o.points.some((p) => /Se avisará en la sala/.test(p.t)))
+  assert.ok(o.details.some((x) => /dirección IP/.test(x)) && o.details.some((x) => /Código de la persona: aaaaaaaa/.test(x)), 'lo técnico, tras «Más detalles»')
+  for (const r of [{ ok: false }, { ok: 1 }, { ok: 'true' }, {}, { ok: null }]) {
     dialog.respuesta = r
     assert.equal(await m.mgr.confirmHelp(info), false, JSON.stringify(r))
   }
+  // sin la sala de esa persona se avisa de que no se podrá avisar en ella
+  dialog.respuesta = { ok: false }
+  await m.mgr.confirmHelp({ ...info, inRoom: false })
+  assert.ok(abiertos.at(-1).points.some((p) => p.k === 'warn' && /no se podrá avisar/.test(p.t)))
 })
 
 test('lo automático lo gobiernan los ajustes (por defecto activado) y, solo para pruebas, una variable de entorno', async () => {

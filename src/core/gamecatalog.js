@@ -6,21 +6,23 @@
 // «Avanzado». El reconocimiento es por número de puerto (no se mira qué programa lo abre): si otro programa usa ese puerto, la tarjeta
 // le dará el nombre del juego, pero compartirlo sigue exigiendo el diálogo del sistema, que enseña el puerto.
 
-/** @type {ReadonlyArray<{id:string, name:string, port:number, protos:string[], tip?:string}>} */
+// `files`: nombres de archivo que delatan el servidor de ese juego dentro de una carpeta (src/core/gameplan.js); `stop`: lo que se escribe en la
+// consola del servidor para apagarlo guardando (sin él, se le manda una señal de terminar).
+/** @type {ReadonlyArray<{id:string, name:string, port:number, protos:string[], tip?:string, files?:RegExp[], stop?:string}>} */
 const GAMES = Object.freeze([
-  { id: 'minecraft', name: 'Minecraft', port: 25565, protos: ['tcp'], tip: 'En Minecraft: Multijugador → Añadir servidor → escribe «localhost» como dirección.' },
-  { id: 'terraria', name: 'Terraria', port: 7777, protos: ['tcp'] },
-  { id: 'factorio', name: 'Factorio', port: 34197, protos: ['udp'] },
-  { id: 'valheim', name: 'Valheim', port: 2456, protos: ['udp'], tip: 'Valheim usa también los puertos 2457 y 2458: si no entráis, compártelos desde «Avanzado».' },
-  { id: 'dst', name: 'Don\'t Starve Together', port: 10999, protos: ['udp'] },
-  { id: 'palworld', name: 'Palworld', port: 8211, protos: ['udp'] },
-  { id: 'rust', name: 'Rust', port: 28015, protos: ['udp'] },
-  { id: 'source', name: 'Servidor de Counter-Strike, Garry\'s Mod, Team Fortress…', port: 27015, protos: ['udp', 'tcp'] },
+  { id: 'minecraft', name: 'Minecraft', port: 25565, protos: ['tcp'], stop: 'stop', tip: 'En Minecraft: Multijugador → Añadir servidor → pega la dirección.' },
+  { id: 'terraria', name: 'Terraria', port: 7777, protos: ['tcp'], files: [/^TerrariaServer/i], stop: 'exit' },
+  { id: 'factorio', name: 'Factorio', port: 34197, protos: ['udp'], files: [/^factorio(\.exe)?$/i] },
+  { id: 'valheim', name: 'Valheim', port: 2456, protos: ['udp'], files: [/^valheim_server/i], tip: 'Valheim usa también los puertos 2457 y 2458: si no entráis, compártelos desde «Avanzado».' },
+  { id: 'dst', name: 'Don\'t Starve Together', port: 10999, protos: ['udp'], files: [/^dontstarve_dedicated_server/i] },
+  { id: 'palworld', name: 'Palworld', port: 8211, protos: ['udp'], files: [/^PalServer/i] },
+  { id: 'rust', name: 'Rust', port: 28015, protos: ['udp'], files: [/^RustDedicated/i] },
+  { id: 'source', name: 'Servidor de Counter-Strike, Garry\'s Mod, Team Fortress…', port: 27015, protos: ['udp', 'tcp'], files: [/^srcds/i] },
   { id: 'stardew', name: 'Stardew Valley', port: 24642, protos: ['udp'] },
-  { id: 'openttd', name: 'OpenTTD', port: 3979, protos: ['tcp', 'udp'] },
-  { id: 'starbound', name: 'Starbound', port: 21025, protos: ['tcp'] },
-  { id: 'mindustry', name: 'Mindustry', port: 6567, protos: ['tcp', 'udp'] },
-  { id: 'zomboid', name: 'Project Zomboid', port: 16261, protos: ['udp'], tip: 'Project Zomboid usa también el puerto 16262: si no entráis, compártelo desde «Avanzado».' }
+  { id: 'openttd', name: 'OpenTTD', port: 3979, protos: ['tcp', 'udp'], files: [/^openttd(\.exe)?$/i] },
+  { id: 'starbound', name: 'Starbound', port: 21025, protos: ['tcp'], files: [/^starbound_server/i] },
+  { id: 'mindustry', name: 'Mindustry', port: 6567, protos: ['tcp', 'udp'], files: [/^server-release\.jar$/i] },
+  { id: 'zomboid', name: 'Project Zomboid', port: 16261, protos: ['udp'], files: [/^(ProjectZomboid|start-server)/i], tip: 'Project Zomboid usa también el puerto 16262: si no entráis, compártelo desde «Avanzado».' }
 ])
 
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535

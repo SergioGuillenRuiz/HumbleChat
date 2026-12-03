@@ -10,6 +10,7 @@ import { startPerf } from './perf.js'
 import { startOverlayFeed } from './overlayfeed.js'
 import { mountTools } from './ui/tools.js'
 import { mountPorts, onPorts } from './ui/ports.js'
+import { onServerEvent } from './ui/servers.js'
 import { mountRecovery, onRecovery } from './ui/recovery.js'
 import { mountMusic } from './ui/music.js'
 import { openDigest, onNotice, onExpelled, mountEntering } from './ui/gov.js'
@@ -210,6 +211,7 @@ function onMessage(msg) {
     case 'gov-notice': return onNotice(msg.items)
     case 'xfer': return onXfer(msg.ev)
     case 'ports': return onPorts(msg.ev)
+    case 'gs': return onServerEvent(msg.ev)
     case 'recovery': return onRecovery(msg)
     case 'expelled': state.gov = { ...(state.gov || {}), expelledMe: true }; bus.emit('gov'); return onExpelled()
     case 'rooms': { // cambió la lista de salas o lo no leído de alguna
