@@ -18,7 +18,7 @@ const net = require('net')
 const os = require('os')
 const path = require('path')
 const crypto = require('crypto')
-const { spawn } = require('child_process')
+const { spawn, execFileSync } = require('child_process')
 const { GameHost } = require('../src/core/gamehost')
 const mc = require('../src/core/games/minecraft')
 const plan = require('../src/core/gameplan')
@@ -179,6 +179,15 @@ function clientCommand(info, { gameDir, name, address }) {
       fs.mkdirSync(gameDir, { recursive: true })
       const cmd = clientCommand(info, { gameDir, name, address: `127.0.0.1:${used.port}` })
       console.log(`   (${el()}) lanzando el cliente real (${info.id}) contra 127.0.0.1:${used.port}… se abrirá una ventana del juego unos segundos`)
+      // Una carpeta de juego NUEVA abre la bienvenida de accesibilidad y, mientras esté abierta, el cliente no entra a ningún servidor
+      // (medido en una captura de la ventana). Un launcher o una persona que ya abrió el juego una vez lo tiene descartado en options.txt.
+      const optFile = path.join(gameDir, 'options.txt')
+      if (!fs.existsSync(optFile)) {
+        let worldVersion = null
+        try { worldVersion = JSON.parse(execFileSync('unzip', ['-p', info.jar, 'version.json'], { encoding: 'utf8', timeout: 10_000 })).world_version } catch {}
+        if (worldVersion) fs.writeFileSync(optFile, `version:${worldVersion}\nonboardAccessibility:false\ntutorialStep:none\nskipMultiplayerWarning:true\njoinedFirstServer:true\n`)
+        else console.log('  (aviso: no pude leer la versión de datos del cliente; saldrá la bienvenida de Minecraft y habrá que pulsar «Continuar»)')
+      }
       const logFile = fs.openSync(path.join(dir, 'cliente.log'), 'w')
       // `--cliente-env=A=1,-B` pone A=1 y quita B SOLO para el cliente (p. ej. `-WAYLAND_DISPLAY` para forzar X11)
       const cenv = { ...env }
