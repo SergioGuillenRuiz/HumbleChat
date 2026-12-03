@@ -1,5 +1,5 @@
 'use strict'
-/* global document */
+/* global document, window, MutationObserver */
 // Prueba REAL de «Jugar juntos» en ESTE escritorio (Wayland o X11): abre dos instancias de Pchat (Ana aloja, Beto usa) sobre una DHT
 // local (nada sale de este equipo), con un servicio TCP de eco real, y comparte un puerto con el diálogo NATIVO del sistema (el de
 // verdad: hace falta una persona delante que pulse «Compartir»; la prueba espera hasta 10 min y avisa con una notificación).
@@ -20,7 +20,24 @@ const notify = (title, body) => { try { spawn('notify-send', ['-u', 'critical', 
 const count = (p, sel) => p.page.locator(sel).count()
 const results = []
 const check = (name, ok, extra = '') => { results.push([name, ok]); log(ok ? '✔' : '✘', name, extra) }
-const shot = async (p, name) => { try { await p.page.screenshot({ path: path.join(OUT, name + '.png'), timeout: 20000 }); log('captura', name + '.png') } catch (e) { log('(sin captura de ' + name + ': ' + e.message.split('\n')[0] + ')') } }
+// Las capturas salen de Electron (capturePage), no de page.screenshot: en Wayland una ventana tapada o sin foco no responde a esta última
+const shot = async (p, name) => {
+  try {
+    const b64 = await Promise.race([
+      p.app.evaluate(async ({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.getTitle() !== '') || BrowserWindow.getAllWindows()[0]; return (await w.webContents.capturePage()).toPNG().toString('base64') }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('tiempo agotado')), 8000))
+    ])
+    fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(b64, 'base64')); log('captura', name + '.png')
+  } catch (e) { log('(sin captura de ' + name + ': ' + e.message.split('\n')[0] + ')') }
+}
+// Los avisos duran 5 s: se anotan en cuanto salen para no perderlos si la prueba está ocupada con otra cosa
+const recordToasts = (p) => p.page.evaluate(() => {
+  window.__toasts = window.__toasts || []
+  const add = (n) => { if (n.nodeType === 1 && n.classList.contains('toast')) window.__toasts.push(n.textContent) }
+  document.querySelectorAll('.toast').forEach(add)
+  new MutationObserver((ms) => { for (const m of ms) m.addedNodes.forEach(add) }).observe(document.body, { childList: true, subtree: true })
+})
+const toasts = (p) => p.page.evaluate(() => window.__toasts || [])
 
 ;(async () => {
   const netw = await startNet()
@@ -32,6 +49,7 @@ const shot = async (p, name) => { try { await p.page.screenshot({ path: path.joi
     notify('Pchat · prueba de «Jugar juntos»', 'Se abren dos ventanas (Ana y Beto). En un momento saldrá un aviso del sistema: pulsa «Compartir».')
     const ana = await launch(netw, 'Ana', { size: [1000, 720] }); apps.push(ana)
     const beto = await launch(netw, 'Beto', { size: [1000, 720] }); apps.push(beto)
+    await recordToasts(ana); await recordToasts(beto)
     await waitFor(async () => (await count(ana, '.member:not(.offline)')) === 2 && (await count(beto, '.member:not(.offline)')) === 2, 60000, 'Ana y Beto se ven')
     log(`servicio de eco real en 127.0.0.1:${port}`)
 
@@ -77,7 +95,7 @@ const shot = async (p, name) => { try { await p.page.screenshot({ path: path.joi
     await shot(ana, '2-ana-compartiendo')
 
     // 3) Beto lo ve y lo usa; se conecta un cliente real por el túnel
-    await waitFor(async () => (await beto.page.locator('.toast').allTextContents()).some((t) => /Ana comparte «Eco de prueba»/.test(t)), 30000, 'Beto recibe la oferta')
+    await waitFor(async () => (await toasts(beto)).some((t) => /Ana comparte «Eco de prueba»/.test(t)), 30000, 'Beto recibe la oferta')
     await beto.page.locator('.sb-header').click({ force: true })
     await beto.page.locator('.ctx-item', { hasText: 'Jugar juntos' }).click({ force: true })
     await beto.page.waitForSelector('[data-ports-modal]')
@@ -89,7 +107,7 @@ const shot = async (p, name) => { try { await p.page.screenshot({ path: path.joi
     check('un cliente TCP real, por la dirección que enseña Beto, llega al servicio y vuelve', echoed === 'hola desde el túnel real', addr)
     await sleep(500)
     await shot(beto, '3-beto-usando')
-    await waitFor(async () => (await ana.page.locator('.toast').allTextContents()).some((t) => /Beto se ha conectado/.test(t)), 15000, 'aviso de conexión').then(() => check('Ana recibe el aviso de que Beto se conectó', true), () => check('Ana recibe el aviso de que Beto se conectó', false))
+    await waitFor(async () => (await toasts(ana)).some((t) => /Beto se ha conectado/.test(t)), 15000, 'aviso de conexión').then(() => check('Ana recibe el aviso de que Beto se conectó', true), () => check('Ana recibe el aviso de que Beto se conectó', false))
 
     // 4) Ana deja de compartir
     await ana.page.locator('[data-stop]').click({ force: true })
