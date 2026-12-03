@@ -20,11 +20,16 @@ const notify = (title, body) => { try { spawn('notify-send', ['-u', 'critical', 
 const count = (p, sel) => p.page.locator(sel).count()
 const results = []
 const check = (name, ok, extra = '') => { results.push([name, ok]); log(ok ? '✔' : '✘', name, extra) }
-// Las capturas salen de Electron (capturePage), no de page.screenshot: en Wayland una ventana tapada o sin foco no responde a esta última
+// Las ventanas de las pruebas nacen ocultas y una ventana oculta no se pinta (ni capturePage ni page.screenshot responden, medido en un
+// GNOME real): antes de la primera captura de cada una se enseña (show) y a partir de ahí se captura con capturePage
 const shot = async (p, name) => {
   try {
     const b64 = await Promise.race([
-      p.app.evaluate(async ({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.getTitle() !== '') || BrowserWindow.getAllWindows()[0]; return (await w.webContents.capturePage()).toPNG().toString('base64') }),
+      p.app.evaluate(async ({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && /index\.html/.test(x.webContents.getURL())) || BrowserWindow.getAllWindows()[0]
+        if (!w.isVisible()) w.show()
+        return (await w.webContents.capturePage()).toPNG().toString('base64')
+      }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('tiempo agotado')), 8000))
     ])
     fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(b64, 'base64')); log('captura', name + '.png')
