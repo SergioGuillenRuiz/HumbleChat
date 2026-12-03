@@ -37,13 +37,13 @@ test.afterEach(async () => { for (const n of nodes.splice(0)) await n.stop().cat
 test.after(async () => { for (const n of nodes) await n.stop().catch(() => {}); await testnet.destroy() })
 
 /** Una conexión de mentira: lo que le mandan queda apuntado. Con los mismos cubos que la de verdad. */
-function fakePeer(id = 'f'.repeat(64)) {
+function fakePeer(id = 'f'.repeat(64), lim = { bytesRate: 100 * 1024, bytesBurst: 512 * 1024 }) {
   const t0 = Date.now()
   const sent = []
   const p = {
     id, ready: true, limited: false, closed: false, sent, gapAsked: new Map(), strangerEv: 0,
     send: (m) => sent.push(m), close() { this.closed = true },
-    syncReq: new Bucket(2, 20, t0), syncBytes: new Bucket(100 * 1024, 512 * 1024, t0), sigBytes: new Bucket(256 * 1024, 1024 * 1024, t0)
+    syncReq: new Bucket(2, 20, t0), syncBytes: new Bucket(lim.bytesRate, lim.bytesBurst, t0), sigBytes: new Bucket(256 * 1024, 1024 * 1024, t0)
   }
   return p
 }
@@ -59,13 +59,17 @@ function stranger(n = 1, text = 'hola') {
 }
 
 test('R1: pedir el historial una y otra vez no sale gratis: tope de bytes por conexión y de peticiones', async () => {
-  const a = await spawn(newKey(), { founder: true, syncLimits: { bytesRate: 100 * 1024, bytesBurst: 512 * 1024 } })
+  // Un lote real (200 mensajes de ~3,3 KiB) pesa ~650 KiB: el presupuesto es de 2 MiB para que cada lote se cobre entero (el cobro máximo por lote es la mitad
+  // del presupuesto) y quepan justo 3; el cuarto necesita ~5 s de reposición. Con un presupuesto más pequeño el cobro de un lote sería menor que su tamaño real
+  // y el total dependería de microsegundos de reposición (la prueba salía a veces con 2 lotes y a veces con 1).
+  const lim = { bytesRate: 100 * 1024, bytesBurst: 2 * 1024 * 1024 }
+  const a = await spawn(newKey(), { founder: true, syncLimits: lim })
   const big = 'x'.repeat(3000)
-  for (let i = 0; i < 1000; i++) a.send('general', big + i) // ~3 MiB de historial
-  const peer = fakePeer()
+  for (let i = 0; i < 1000; i++) a.send('general', big + i) // ~3,3 MiB de historial: más que el presupuesto
+  const peer = fakePeer('f'.repeat(64), lim)
   for (let i = 0; i < 200; i++) a._onSync(peer, { vec: {} }) // el atacante repite la misma petición de 260 bytes
   const total = bytesOf(peer.sent)
-  assert.ok(total <= 512 * 1024 + 700 * 1024, `solo sale el presupuesto de la conexión, no el historial por petición (${(total / 1048576).toFixed(1)} MiB)`)
+  assert.ok(total <= 2 * 1024 * 1024 + 300 * 1024, `solo sale el presupuesto de la conexión, no el historial por petición (${(total / 1048576).toFixed(2)} MiB)`)
   assert.ok(total > 100 * 1024, 'pero sí se le sirve lo que cabe en el presupuesto')
   assert.ok(peer.sent.some((m) => m.t === 'more'), 'y se le dice que pida más tarde')
   assert.ok(peer.sent.length < 20 * 40, 'las peticiones por encima del ritmo ni se contestan')
