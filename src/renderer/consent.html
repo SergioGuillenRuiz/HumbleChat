@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Pchat</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+  <style>
+    :root { --brand: #5865f2; --brand-hover: #4752c4; --red: #f23f42; --red-hover: #da373c; --green: #23a559; --yellow: #f0b132; --text: #dbdee1; --head: #f2f3f5; --muted: #b5bac1; --faint: #949ba4; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #313338; color: var(--text); font: 14px/1.45 system-ui, 'Segoe UI', 'Noto Sans', sans-serif; user-select: none; -webkit-user-select: none; cursor: default; }
+    .card { padding: 26px 28px 20px; animation: in .16s ease-out; }
+    @keyframes in { from { opacity: 0; transform: translateY(6px) } }
+    .badge { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: rgba(88,101,242,.2); color: #aab1ff; }
+    .badge.warn { background: rgba(240,177,50,.18); color: var(--yellow); }
+    .badge.danger { background: rgba(242,63,66,.18); color: #ff8a8c; }
+    .badge svg { width: 28px; height: 28px; fill: currentColor; }
+    h1 { margin: 16px 0 6px; font-size: 21px; line-height: 1.25; font-weight: 700; color: var(--head); }
+    .chip { display: inline-block; margin: 0 0 10px; padding: 2px 10px; border-radius: 10px; background: rgba(88,101,242,.22); color: #c9cdfb; font-size: 12px; font-weight: 600; }
+    .chip:empty { display: none; }
+    .lead { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; }
+    .lead:empty { display: none; }
+    ul.points { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+    ul.points li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+    ul.points .dot { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; background: rgba(148,155,164,.22); color: var(--muted); }
+    ul.points .ok .dot { background: rgba(35,165,89,.22); color: #5fd48b; }
+    ul.points .warn .dot { background: rgba(240,177,50,.22); color: var(--yellow); }
+    .warning { margin: 4px 0 12px; padding: 10px 12px; border-radius: 8px; background: rgba(242,63,66,.14); border-left: 4px solid var(--red); color: #ffd3d4; font-size: 13.5px; }
+    .warning:empty { display: none; }
+    label.check { display: flex; gap: 10px; align-items: center; margin: 0 0 12px; font-size: 13.5px; color: var(--head); cursor: pointer; }
+    label.check:has(input[hidden]) { display: none; }
+    label.check input { width: 18px; height: 18px; accent-color: var(--red); cursor: pointer; }
+    details.more { margin: 0 0 14px; font-size: 13px; color: var(--faint); }
+    details.more[hidden] { display: none; }
+    details.more summary { cursor: pointer; width: max-content; padding: 2px 0; color: var(--faint); font-weight: 600; }
+    details.more summary:hover, details.more[open] summary { color: var(--muted); }
+    details.more ul { margin: 8px 0 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; color: var(--muted); user-select: text; -webkit-user-select: text; }
+    .foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+    button { height: 38px; min-width: 104px; padding: 0 20px; border: 0; border-radius: 4px; font: inherit; font-weight: 600; color: #fff; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    #cancel { background: #4e5058; } #cancel:hover { background: #6d6f78; }
+    #ok { background: var(--brand); } #ok:hover { background: var(--brand-hover); }
+    #ok.danger { background: var(--red); } #ok.danger:hover { background: var(--red-hover); }
+    #ok:disabled { opacity: .4; cursor: not-allowed; }
+    @media (prefers-reduced-motion: reduce) { .card { animation: none } }
+  </style>
+</head>
+<body>
+  <main class="card" id="card" role="alertdialog" aria-modal="true" aria-labelledby="q" aria-describedby="lead">
+    <div class="badge" id="badge" aria-hidden="true"></div>
+    <h1 id="q"></h1>
+    <div class="chip" id="chip"></div>
+    <p class="lead" id="lead"></p>
+    <ul class="points" id="points"></ul>
+    <div class="warning" id="warning"></div>
+    <label class="check" id="checkrow"><input type="checkbox" id="check" hidden><span id="checktext"></span></label>
+    <details class="more" id="more" hidden><summary>Más detalles</summary><ul id="details"></ul></details>
+    <div class="foot"><button type="button" id="cancel"></button><button type="button" id="ok"></button></div>
+  </main>
+  <script src="consent.js"></script>
+</body>
+</html>

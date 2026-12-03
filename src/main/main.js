@@ -26,6 +26,7 @@ const { createMusicPlayer } = require('./musicplayer')
 const { createRemoteControl } = require('./rcmain')
 const { createPortShare } = require('./portmain')
 const { createRecoveryMain } = require('./recoverymain')
+const { createConsent } = require('./consentwin')
 const { trayHostAvailable, createTray } = require('./tray')
 const ptt = require('./ptt')
 const { loadNetwork } = require('../core/network')
@@ -74,6 +75,7 @@ let win = null
 let node = null
 let music = null // reproductor de «Escuchar juntos» (ventana oculta y aislada)
 let rc = null // control remoto de pantalla (ver rcmain.js)
+let consent = null // ventana de confirmación de Pchat (ver consentwin.js): compartir un puerto, entregar una parte de recuperación
 let ports = null // puertos compartidos con la sala (ver portmain.js y core/portshare.js)
 let recoveryMain = null // recuperar la cuenta con amigos (ver recoverymain.js y core/recoverymgr.js)
 let overlay = null // superposición de «quién habla» sobre otras ventanas (ver overlay.js)
@@ -242,7 +244,7 @@ function createRoomNode(room) {
 
 function openHub() {
   recoveryMain = createRecoveryMain({
-    electron: require('electron'), getWin: () => win, getRooms: () => rooms, getIdentityDir: () => rooms.identityDir, getVault: () => vault,
+    electron: require('electron'), consent, getWin: () => win, getRooms: () => rooms, getIdentityDir: () => rooms.identityDir, getVault: () => vault,
     getNode: (id) => hub?.entry(id)?.node ?? null, getActive: () => node, getActiveRoomId: () => hub?.room?.id ?? null,
     startAll: () => hub.startAll(), send, log: (m) => console.log('[humblechat]', m), getSetting: (k) => settings?.get(k), setSettings: (p) => settings?.set(p),
     netOpts: () => { // la misma red que usan los nodos (la DHT pública, o la local de las pruebas)
@@ -442,13 +444,14 @@ function setupIpc() {
   }
   const handle = (name, fn) => ipcMain.handle(name, guard(fn))
 
+  consent = createConsent({ electron: require('electron'), getWin: () => win, preload: path.join(__dirname, 'consent-preload.js'), log: (m) => console.log('[humblechat]', m) })
   // Control remoto de pantalla (rcmain.js). Sus canales solo los atiende la ventana principal, nunca otra página.
   rc = createRemoteControl({
     electron: require('electron'), send, getWin: () => win, getNode: () => node, getRoom: () => hub?.room,
     screenInfo: (id) => screenMeta.get(id), getSetting: (k) => settings?.get(k), log: (m) => console.log('[humblechat]', m)
   })
   ports = createPortShare({
-    electron: require('electron'), getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
+    electron: require('electron'), consent, getWin: () => win, getNode: () => node, getEntries: () => (hub ? hub.all().map((e) => ({ room: e.room, node: e.node })) : []),
     getSetting: (k) => settings?.get(k), send, getRoomId: () => hub?.room?.id || null, log: (m) => console.log('[humblechat]', m)
   })
   const recoveryHandle = (name, fn) => ipcMain.handle(name, async (e, ...args) => {

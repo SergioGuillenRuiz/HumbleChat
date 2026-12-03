@@ -1,7 +1,7 @@
 'use strict'
 // Compartir un puerto con la sala — el cableado con Electron. La lógica y los límites viven en src/core/portshare.js (sin Electron);
-// aquí solo se le da lo que necesita de verdad el sistema: el DIÁLOGO NATIVO de confirmación (la interfaz no puede contestarlo ni
-// falsearlo: sin él no se comparte nada) y los canales que usa la ventana principal.
+// aquí solo se le da lo que necesita de verdad el sistema: la VENTANA DE CONFIRMACIÓN del proceso principal (la interfaz no puede
+// contestarla ni falsearla: sin ella no se comparte nada) y los canales que usa la ventana principal.
 const { safeLabel } = require('../core/rcproto')
 const { probeTcp } = require('../core/portshare')
 const { tighten, LIMITS } = require('../core/portproto')
@@ -15,6 +15,7 @@ const MAX_NAMES = 8 // personas que se nombran en el diálogo; el resto, «y N m
 /**
  * @param {object} d
  * @param {typeof import('electron')} d.electron
+ * @param {{ask:(spec:object) => Promise<{ok:boolean, checked:boolean}>}} d.consent ventana de confirmación (src/main/consentwin.js)
  * @param {() => import('electron').BrowserWindow|null} d.getWin
  * @param {() => import('../core/node').ChatNode|null} d.getNode nodo de la sala activa
  * @param {() => Array<{room:object, node:import('../core/node').ChatNode}>} d.getEntries todas las salas
@@ -25,7 +26,7 @@ const MAX_NAMES = 8 // personas que se nombran en el diálogo; el resto, «y N m
  * @param {(m:string) => void} [d.log]
  */
 function createPortShare(d) {
-  const { dialog, Notification } = d.electron
+  const { Notification } = d.electron
   const env = d.env || process.env
   const log = d.log || (() => {})
 
@@ -57,33 +58,41 @@ function createPortShare(d) {
 
   const protoText = (protos) => (protos.length === 2 ? 'TCP y UDP' : protos[0].toUpperCase())
 
-  /** El diálogo del sistema. Devuelve true solo si la persona aceptó (y marcó la casilla si el puerto es delicado). */
+  /**
+   * La confirmación (ventana propia de Pchat, `consentwin.js`: la interfaz no puede contestarla ni falsearla). Breve: lo importante en tres
+   * frases y el resto tras «Más detalles». Devuelve true solo si la persona aceptó (y marcó la casilla si el puerto es delicado).
+   */
   async function confirm(info, roomName) {
     const win = d.getWin()
-    const parent = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() ? win : undefined
     const names = info.people.map((p) => safeLabel(p.name))
+    const name = safeLabel(info.name, 40) || 'tu servidor'
     const who = info.all
       ? 'TODA la sala: todos los miembros de «' + safeLabel(roomName, 40) + '», los de ahora y los que entren más tarde'
       : names.slice(0, MAX_NAMES).join(', ') + (names.length > MAX_NAMES ? ` y ${names.length - MAX_NAMES} más` : '')
-    try { if (Notification.isSupported()) new Notification({ title: 'Compartir un puerto', body: 'Pchat necesita tu confirmación para compartir un puerto.' }).show() } catch {}
+    const to = info.all ? 'toda la sala' : names.length === 1 ? names[0] : `${names.length} personas`
+    try { if (Notification.isSupported()) new Notification({ title: 'Compartir con la sala', body: 'Pchat necesita tu confirmación para compartir «' + name + '».' }).show() } catch {}
     try { win?.flashFrame(true) } catch {}
-    const r = await dialog.showMessageBox(parent, {
-      type: 'warning', noLink: true, title: 'Compartir un puerto de tu equipo',
-      buttons: ['Compartir', 'Cancelar'], defaultId: 1, cancelId: 1,
-      ...(info.sensitive ? { checkboxLabel: 'Entiendo el riesgo y quiero compartirlo igualmente', checkboxChecked: false } : {}),
-      message: `¿Compartir el puerto ${info.port} (${protoText(info.protos)}) de este equipo?`,
-      detail: `Nombre: ${safeLabel(info.name, 40)}\nCon: ${who}\n\n` +
-        'Si aceptas, esas personas podrán conectarse a lo que haya funcionando en ese puerto de tu equipo (por ejemplo, un servidor de juego) a través de la conexión cifrada de Pchat. Nadie verá tu dirección IP.\n\n' +
-        '• Para el programa que escucha en ese puerto, quien se conecte llegará como si estuviera sentado en tu propio equipo: algunos programas dan permisos especiales a las conexiones locales.\n' +
-        '• Solo se comparte ESE puerto: ningún otro, ni tus archivos, ni tu pantalla.\n' +
-        '• Te avisaremos cada vez que alguien se conecte, y puedes cortarlo cuando quieras con «Dejar de compartir».\n' +
-        '• Dura hasta que lo cortes o cierres Pchat: al volver a abrirlo no se comparte nada.\n' +
-        (info.sensitive ? `\n⚠ ${info.sensitive}.\nSi no sabes lo que haces, no lo compartas.\n` : '') +
-        '\nComparte solo con gente de tu confianza. Si dudas, cancela.'
+    const r = await d.consent.ask({
+      icon: info.sensitive ? 'warn' : 'share', title: 'Compartir con la sala',
+      question: `¿Compartir «${name}» con ${to}?`,
+      chip: `Puerto ${info.port} · ${protoText(info.protos)}`,
+      lead: 'Tus amigos podrán entrar a lo que esté abierto en ese puerto de tu equipo. Nadie ve tu dirección IP: todo va por la conexión cifrada de Pchat.',
+      points: [
+        { k: 'ok', t: 'Solo se comparte este puerto: ni tus archivos ni tu pantalla.' },
+        { k: 'ok', t: 'Te avisamos cada vez que alguien entre y puedes cortarlo cuando quieras.' },
+        { k: 'info', t: 'Se corta solo al cerrar Pchat: al volver a abrirlo no queda nada compartido.' }
+      ],
+      details: [
+        `Con: ${who}.`,
+        'Para el programa que escucha en ese puerto, quien se conecte llegará como si estuviera sentado en tu propio equipo: algunos programas dan permisos especiales a las conexiones locales.',
+        'Comparte solo con gente de tu confianza.'
+      ],
+      ...(info.sensitive ? { warning: `${info.sensitive}. Si no sabes lo que haces, no lo compartas.`, checkbox: 'Entiendo el riesgo y quiero compartirlo igualmente', danger: true } : {}),
+      confirm: 'Compartir', cancel: 'Ahora no'
     })
     try { win?.flashFrame(false) } catch {}
-    if (r.response !== 0) return false
-    return info.sensitive ? r.checkboxChecked === true : true
+    if (r.ok !== true) return false
+    return info.sensitive ? r.checked === true : true
   }
 
   /** Prepara el nodo de una sala: su diálogo, sus ajustes y sus límites (los de las pruebas solo pueden ACORTAR plazos). */
