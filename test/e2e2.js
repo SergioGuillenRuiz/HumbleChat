@@ -2015,7 +2015,7 @@ async function recuperacion() {
   try {
     console.log('Recuperar la cuenta con ayuda de amigos (reparto, equipo nuevo, diálogo nativo y cuenta recuperada)')
     // plazos cortos para el planificador automático (en la vida real: un rato conectados y un turno por minuto)
-    const auto = { HUMBLECHAT_RECOVERY_AUTO_MS: JSON.stringify({ TICK_MS: 500, SETTLE_MS: 1500, GAP_MS: 1000 }) }
+    const auto = { HUMBLECHAT_RECOVERY_AUTO: 'on', HUMBLECHAT_RECOVERY_AUTO_MS: JSON.stringify({ TICK_MS: 500, SETTLE_MS: 1500, GAP_MS: 1000 }) }
     for (const name of ['Ana', 'Beto', 'Carla', 'Dani']) apps.push(await launch(net, name, { env: auto }))
     const [ana, beto, carla, dani] = apps
     for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 4, 60000, p.name + ' ve a los 4')
