@@ -11,6 +11,7 @@ const fs = require('fs')
 const path = require('path')
 const { CHANNELS, LIMITS } = require('./constants')
 const { cleanName } = require('./identity')
+const { stripBidi } = require('./bidi')
 const { verify, HEX128 } = require('./sign')
 const { cleanGov } = require('./gov')
 const { Vault } = require('./vault')
@@ -26,7 +27,7 @@ const str = (v, max) => typeof v === 'string' && v.length <= max
 
 /** Nombre de canal: los de texto en minúsculas y con guiones (como Discord); los de voz, tal cual. '' si no vale. */
 function cleanChannelName(kind, s) {
-  let n = String(s ?? '').replace(/\s+/g, ' ').trim()
+  let n = stripBidi(s ?? '').replace(/\s+/g, ' ').trim()
   if (kind === 'text') n = n.toLowerCase().replace(/\s/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '').replace(/-{2,}/g, '-').replace(/^-+|-+$/g, '')
   else n = n.replace(/\p{Cc}/gu, '')
   return n.slice(0, LIMITS.channelName)

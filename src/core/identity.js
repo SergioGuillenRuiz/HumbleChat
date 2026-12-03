@@ -2,6 +2,7 @@
 // Identidad local: una clave ed25519 persistente (su parte pública es tu "id") y
 // tu nombre. Se crea sola la primera vez; el nombre por defecto es el del usuario del SO.
 const fs = require('fs')
+const { stripBidi } = require('./bidi')
 const os = require('os')
 const path = require('path')
 const crypto = require('crypto')
@@ -17,7 +18,7 @@ function defaultName() {
 }
 
 function cleanName(s) {
-  return String(s || '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.name)
+  return stripBidi(s || '').replace(/\s+/g, ' ').trim().slice(0, LIMITS.name)
 }
 
 function loadIdentity(dir, vault = null) {

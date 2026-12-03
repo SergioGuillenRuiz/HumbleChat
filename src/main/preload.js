@@ -29,7 +29,9 @@ contextBridge.exposeInMainWorld('humble', {
   setAvatar: call('avatar:set'),
   blobFetch: call('blob:fetch'),
   blobProgress: call('blob:progress'),
-  pathOf: (file) => { try { return webUtils.getPathForFile(file) } catch { return '' } }, // ruta de un archivo soltado (para el envío directo de los grandes)
+  // Ruta de un archivo soltado (para el envío directo de los grandes). Al proceso principal se le avisa desde aquí: solo se pueden ofrecer
+  // rutas que salen de un archivo REAL del disco (`getPathForFile` devuelve '' para un File fabricado por la página).
+  pathOf: (file) => { try { const p = webUtils.getPathForFile(file); if (p) ipcRenderer.send('xfer:path', p); return p } catch { return '' } },
   xferOffer: call('xfer:offer'),
   xferAccept: call('xfer:accept'),
   xferReject: call('xfer:reject'),

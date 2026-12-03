@@ -104,9 +104,13 @@ jobs:
         run: node scripts/ensure-key.js
       - name: Empaquetar (Windows)
         if: runner.os == 'Windows'
+        env:
+          HUMBLECHAT_TESTBUILD: '1' # compilación de PRUEBA: deja usar las variables HUMBLECHAT_* (no es la que se publica)
         run: npx electron-builder --config electron-builder.config.js --win nsis portable zip --x64 --publish never
       - name: Empaquetar (Linux)
         if: runner.os == 'Linux'
+        env:
+          HUMBLECHAT_TESTBUILD: '1' # compilación de PRUEBA: deja usar las variables HUMBLECHAT_* (no es la que se publica)
         run: |
           (sudo apt-get update || true) && sudo apt-get install -y xvfb libarchive-tools
           npx electron-builder --config electron-builder.config.js --linux AppImage pacman --x64 --publish never

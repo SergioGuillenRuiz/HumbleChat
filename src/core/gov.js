@@ -22,6 +22,7 @@
 //   vote  {p,y,f?}        voto a favor o en contra de la propuesta p; f = a quién más representa mi voto (están sin conexión)
 //   epoch {p,box}         la llave nueva tras una decisión que la renueva, sellada para cada miembro que se queda
 const crypto = require('crypto')
+const { stripBidi } = require('./bidi')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
@@ -58,7 +59,7 @@ function cleanGov(e) {
       out.ms = uniqSorted(e.ms)
       return out
     case 'join': {
-      const name = typeof e.name === 'string' ? e.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) : ''
+      const name = typeof e.name === 'string' ? stripBidi(e.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32) : ''
       if (name) out.name = name
       return out
     }
