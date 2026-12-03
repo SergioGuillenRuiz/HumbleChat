@@ -121,6 +121,9 @@ class Store {
     this.file = path.join(dir, 'events.jsonl')
     this.events = new Map() // id -> evento (todos)
     this.contig = new Map() // autor -> mayor n sin huecos
+    this.counts = new Map() // autor -> cuántos eventos suyos hay (para los topes de quien no es miembro)
+    this._ns = new Map() // autor -> sus números de evento, ordenados (un n absurdo no obliga a recorrer huecos)
+    this._eff = new Map() // autor -> Map(n -> fecha efectiva): se calcula al hacer falta y se tira al llegarle un evento
     this.maxN = new Map() // autor -> mayor n visto
     this.chan = new Map(CHANNELS.filter((c) => c.type === 'text').map((c) => [c.id, []])) // msgs ordenados
     this.chans = new Map(CHANNELS.map((c) => [c.id, { def: c, k: c.type, first: null, cur: null }])) // canales: predefinidos + creados
@@ -208,6 +211,13 @@ class Store {
   _insert(ev) {
     const id = idOf(ev)
     this.events.set(id, ev)
+    this.counts.set(ev.a, (this.counts.get(ev.a) || 0) + 1)
+    this._eff.delete(ev.a)
+    const ns = this._ns.get(ev.a) || this._ns.set(ev.a, []).get(ev.a)
+    let lo = 0
+    let hi = ns.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ns[mid] < ev.n) lo = mid + 1; else hi = mid }
+    ns.splice(lo, 0, ev.n)
     if (ev.n > (this.maxN.get(ev.a) || 0)) this.maxN.set(ev.a, ev.n)
     let c = this.contig.get(ev.a) || 0
     while (this.events.has(`${ev.a}:${c + 1}`)) c++
@@ -295,6 +305,23 @@ class Store {
       out.set(last.a === me ? last.to : last.a, last)
     }
     return out
+  }
+
+  /** Fecha efectiva de un evento: la que firmó su autor, pero nunca menor que la de sus eventos anteriores (la fecha la pone él). */
+  effTs(ev) {
+    let m = this._eff.get(ev.a)
+    if (!m) {
+      m = new Map()
+      let top = -Infinity
+      for (const n of this._ns.get(ev.a) || []) {
+        const e = this.events.get(`${ev.a}:${n}`)
+        if (!e) continue
+        top = Math.max(top, e.ts)
+        m.set(n, top)
+      }
+      this._eff.set(ev.a, m)
+    }
+    return m.get(ev.n) ?? ev.ts
   }
 
   vector() {

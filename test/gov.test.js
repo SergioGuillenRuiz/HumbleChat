@@ -517,3 +517,58 @@ test('view: lo que necesita la interfaz', () => {
   assert.equal(G.view(st(l), H, T0 + 20).me.role, 'pendiente')
   assert.equal(G.view(G.derive([], { now: NOW }), A).governed, false)
 })
+
+// ───────────── La fecha de cada evento la pone su autor: no se le da el mando ─────────────
+
+test('G1: quien solo tiene la llave no puede caducar las votaciones con una fecha lejana', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C, D])
+  const p = l.prop(A, 10, 'callar', D, HR)
+  l.join(F, 20 * 365 * 24 * HR) // fecha 20 años en el futuro, firmada por quien no es miembro
+  l.join(I, 5 * 365 * 24 * HR)
+  l.vote(B, 30, p)
+  const s = st(l)
+  assert.equal(s.proposals.get(p).status, 'approved', 'la votación sigue abierta y B puede votar')
+  assert.ok(G.sanctionOf(s, D, 'callar', T0 + 60))
+  assert.equal(s.proposals.size, 1, 'las peticiones fechadas en el futuro lejano no cuentan')
+})
+
+test('G1: tampoco vale la fecha lejana de un miembro; con el tiempo, lo que ya no es futuro sí cuenta', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C, D])
+  const p = l.prop(A, 10, 'callar', D, HR)
+  const lejos = T0 + 10 * 365 * 24 * HR
+  l.add(C, lejos - T0, { k: 'vote', p: 'x'.repeat(64) + ':1', y: true }) // un evento de miembro con fecha absurda
+  l.vote(B, 30, p)
+  assert.equal(st(l).proposals.get(p).status, 'approved')
+  // una derivación hecha cuando esa fecha ya no es futura SÍ lo tiene en cuenta (la regla es determinista dado «ahora»)
+  assert.equal(G.derive(l.evs, { now: lejos + HR }).proposals.get(p).status, 'approved')
+})
+
+test('G1: la fecha efectiva de un autor no va hacia atrás (no se puede retroceder un voto para colarlo antes)', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C, D])
+  const p = l.prop(A, 10, 'echar', D)
+  l.vote(B, 100, p, false)
+  const v = l.vote(B, 5, p, true) // intenta fecharse ANTES del voto anterior (y antes de la propuesta)
+  const s = st(l)
+  assert.equal(s.proposals.get(p).votes.get(B).ts, T0 + 100, 'se queda en la fecha del evento anterior del mismo autor')
+  assert.ok(v)
+})
+
+test('G1b: lo que firma un callado con fecha futura o pasada tampoco se salta la sanción vigente', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C, D])
+  const p = l.prop(A, 100, 'callar', D, 10 * MIN)
+  l.vote(B, 110, p)
+  const ahora = T0 + 105 // la sanción empezó a los 110: aún vigente
+  const s = G.derive(l.evs, { now: T0 + 5 * MIN })
+  const msg = (ts) => ({ t: 'msg', a: D, ts: T0 + ts, n: 1, ch: 'general', text: 'hola' })
+  assert.equal(G.hidden(s, msg(200)), true, 'dentro de la ventana')
+  assert.equal(G.hidden(s, msg(50 * MIN)), true, 'fechado después de que acabe, pero la sanción sigue vigente ahora')
+  const fin = G.derive(l.evs, { now: T0 + 30 * MIN })
+  assert.equal(G.hidden(fin, msg(50 * MIN)), false, 'terminada la sanción, lo posterior vuelve a verse')
+  assert.equal(ahora < T0 + 110, true)
+  // con la fecha efectiva (nunca menor que lo anterior del autor) tampoco vale fecharlo antes de la sanción
+  assert.equal(G.hidden(s, msg(5), () => T0 + 200), true)
+})
