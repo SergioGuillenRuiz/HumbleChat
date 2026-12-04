@@ -148,7 +148,8 @@ test('Java de Mojang: se baja entero, ejecutable, sin enlaces, y se comprueba qu
   const steps = []
   const r = await ins.ensureJava({ component: 'java-runtime-delta', major: 21, runtimeDir, platform: 'linux', arch: 'x64', have: async () => null, onProgress: (p) => steps.push(p.pct), verify: async () => 21 })
   assert.equal(r.file, path.join(runtimeDir, 'java-runtime-delta', 'bin', 'java'))
-  assert.ok(fs.statSync(r.file).mode & 0o100, 'ejecutable')
+  // el bit de ejecución solo existe en sistemas POSIX (en NTFS el modo nunca lo lleva)
+  if (process.platform !== 'win32') assert.ok(fs.statSync(r.file).mode & 0o100, 'ejecutable')
   assert.ok(fs.existsSync(path.join(runtimeDir, 'java-runtime-delta', 'lib', 'modules')))
   assert.ok(!fs.existsSync(path.join(runtimeDir, 'java-runtime-delta', 'legal')), 'los enlaces no se crean')
   assert.ok(steps.at(-1) >= 99)
