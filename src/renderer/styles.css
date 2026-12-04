@@ -984,3 +984,6 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .wheel-g { transform-origin: 0 0; transition: transform 5s cubic-bezier(.12,.62,.1,1); }
 .wheel-slice { transition: opacity .5s; }
 .wheel-slice.dim { opacity: .28; }
+
+/* botones con icono: icono y texto en línea (también los pequeños y secundarios) */
+.btn:has(> svg) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
