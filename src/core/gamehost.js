@@ -25,7 +25,7 @@ const plan = require('./gameplan')
 const portscan = require('./portscan')
 const { GAMES } = require('./gamecatalog')
 
-const LIMITS = Object.freeze({ MAX_SERVERS: 5, MAX_RUNNING: 2, START_MS: 5 * 60_000, STOP_MS: 25_000, KILL_MS: 6_000, POLL_MS: 5_000, LOG_LINES: 300, LINE_MAX: 300 })
+const LIMITS = Object.freeze({ MAX_SERVERS: 5, MAX_RUNNING: 2, START_MS: 5 * 60_000, STOP_MS: 25_000, KILL_MS: 6_000, POLL_MS: 5_000, LOG_LINES: 300, LINE_MAX: 300, POLICY_MS: 10_000, MIN_MS: 60_000, RESTART_MS: 5_000, RESTART_MAX: 3 })
 const NAME_MAX = 40
 const NO_JAVA = 'Este servidor es un .jar y hace falta Java, que no encuentro en este equipo. Instálalo (por ejemplo OpenJDK 21 o más nuevo, con tu gestor de programas o desde adoptium.net) y pulsa «Reintentar».'
 
@@ -39,6 +39,28 @@ function tighten(base, over) {
 const clampInt = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : dflt)
 const cleanName = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
 const stripAnsi = (s) => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+/** Políticas de un servidor (todas apagadas por defecto: nada se hace solo sin que la persona lo pida). */
+const POLICY_DEFAULT = Object.freeze({ autoStopMin: 0, autoRestart: false, backupEveryH: 0, backupKeep: 5, backupOnStop: false })
+function cleanPolicy(p, base = POLICY_DEFAULT) {
+  const o = { ...POLICY_DEFAULT, ...base }
+  if (p && typeof p === 'object') {
+    if ('autoStopMin' in p) o.autoStopMin = clampInt(p.autoStopMin, 0, 720, o.autoStopMin) // minutos sin nadie antes de apagar (0 = nunca)
+    if ('backupEveryH' in p) o.backupEveryH = clampInt(p.backupEveryH, 0, 168, o.backupEveryH) // horas entre copias automáticas (0 = no)
+    if ('backupKeep' in p) o.backupKeep = clampInt(p.backupKeep, 1, 30, o.backupKeep)
+    for (const k of ['autoRestart', 'backupOnStop']) if (typeof p[k] === 'boolean') o[k] = p[k]
+  }
+  return o
+}
+const HEX64 = /^[0-9a-f]{64}$/
+/** Quién puede entrar de la sala: `all` = todos los miembros; `list` = solo los elegidos (el resto no ve ni la oferta). */
+function cleanAccess(a, base = { mode: 'all', allow: [] }) {
+  const o = { mode: base.mode === 'list' ? 'list' : 'all', allow: [...(base.allow || [])] }
+  if (a && typeof a === 'object') {
+    if (a.mode === 'all' || a.mode === 'list') o.mode = a.mode
+    if (Array.isArray(a.allow)) o.allow = [...new Set(a.allow.filter((x) => typeof x === 'string' && HEX64.test(x)))].slice(0, 32)
+  }
+  return o
+}
 const catalog = (id) => (typeof id === 'string' ? GAMES.find((g) => g.id === id) || null : null)
 const cleanProtos = (p, dflt) => { const a = (Array.isArray(p) ? p : []).filter((x) => x === 'tcp' || x === 'udp'); return a.length ? [...new Set(a)] : dflt }
 
@@ -101,7 +123,10 @@ class GameHost extends EventEmitter {
     this.recs = new Map()
     this.rts = new Map()
     this._pingBusy = new Set()
+    this._closing = false
     this._load()
+    this._pt = setInterval(() => { try { this._policyTick() } catch (e) { this.log('servidores: políticas: ' + e.message) } }, this.limits.POLICY_MS)
+    this._pt.unref?.()
   }
 
   // ───────────── Registro en disco ─────────────
@@ -122,7 +147,8 @@ class GameHost extends EventEmitter {
           port: clampInt(r.port, 1024, 65535, g?.port || 25565), protos: cleanProtos(r.protos, g?.protos || ['tcp']),
           ramMb: clampInt(r.ramMb, 512, 65536, defaultRamMb()), maxPlayers: clampInt(r.maxPlayers, 1, 100, 10),
           eula: r.eula === true, offline: typeof r.offline === 'boolean' ? r.offline : undefined,
-          room: typeof r.room === 'string' ? r.room.slice(0, 80) : null, open: r.open === true, consented: r.consented === true, createdAt: Number(r.createdAt) || Date.now()
+          room: typeof r.room === 'string' ? r.room.slice(0, 80) : null, open: r.open === true, consented: r.consented === true, createdAt: Number(r.createdAt) || Date.now(),
+          policy: cleanPolicy(r.policy), access: cleanAccess(r.access)
         }
         this.recs.set(rec.id, rec)
         this.rts.set(rec.id, this._newRt('stopped'))
@@ -140,7 +166,7 @@ class GameHost extends EventEmitter {
   }
 
   _newRt(status) {
-    return { status, error: null, note: null, players: new Set(), online: 0, max: 0, logs: [], child: null, exited: null, stopping: false, failWhy: null, needJava: null, startedAt: 0, timers: [], task: null }
+    return { status, error: null, note: null, players: new Set(), online: 0, max: 0, logs: [], logBase: 0, run: 0, waiters: [], pingAt: 0, emptySince: 0, everReady: false, restarts: [], child: null, exited: null, stopping: false, failWhy: null, needJava: null, startedAt: 0, timers: [], task: null }
   }
 
   _changed(id) { this.emit('change', id) }
@@ -155,8 +181,15 @@ class GameHost extends EventEmitter {
       id, kind: rec.kind, game: rec.game, gameName: g?.name || 'Servidor propio', name: rec.name, dir: rec.dir, file: path.relative(rec.dir, rec.file) || path.basename(rec.file),
       args: rec.args, port: rec.port, protos: rec.protos, ramMb: rec.ramMb, maxPlayers: rec.maxPlayers, offline: rec.offline ?? null, open: rec.open, consented: rec.consented, room: rec.room, createdAt: rec.createdAt,
       status: rt.status, error: rt.error, note: rt.note, players: [...rt.players], online: rt.online, max: rt.max || (rec.game === 'minecraft' ? rec.maxPlayers : 0), startedAt: rt.startedAt || null,
-      tip: g?.tip || null
+      tip: g?.tip || null, policy: { ...rec.policy }, access: { mode: rec.access.mode, allow: [...rec.access.allow] },
+      caps: this._caps(rec), run: rt.run
     }
+  }
+
+  /** Lo que se puede hacer con este juego (la interfaz solo enseña las pestañas y botones que valen). */
+  _caps(rec) {
+    const hook = rec.game ? this.hooks[rec.game] : null
+    return { players: !!hook?.readLists, options: !!hook?.readOptions, count: !!hook?.ping, hot: !!hook?.SNAPSHOT, quick: hook?.CAPS?.quick ? hook.CAPS.quick.map((q) => ({ id: q.id, label: q.label, cmd: q.cmd, icon: q.icon })) : [] }
   }
 
   list() { return [...this.recs.keys()].map((id) => this.view(id)) }
@@ -166,6 +199,102 @@ class GameHost extends EventEmitter {
   managedPorts() { const out = new Set(); for (const [id, rec] of this.recs) if (['starting', 'running', 'stopping'].includes(this.rts.get(id)?.status)) out.add(rec.port); return out }
 
   logs(id) { return this.rts.get(id)?.logs.slice() || [] }
+
+  /** La consola desde una posición: `{run, next, lines:[{n, l}], reset}`. Si la tanda (`run`) cambió —se volvió a encender— se manda todo desde el principio. */
+  logsSince(id, since = 0, run = null) {
+    const rt = this.rts.get(id)
+    if (!rt) return { run: 0, next: 0, lines: [], reset: true }
+    const reset = run !== rt.run
+    const from = reset ? 0 : Math.max(0, Number(since) || 0)
+    const lines = []
+    rt.logs.forEach((l, i) => { const n = rt.logBase + i + 1; if (n > from) lines.push({ n, l }) })
+    return { run: rt.run, next: rt.logBase + rt.logs.length, lines, reset }
+  }
+
+  /** Espera a que la consola diga algo (hasta `ms`): sirve para saber que el juego ya guardó antes de copiar. */
+  waitLog(id, re, ms = 8000) {
+    const rt = this.rts.get(id)
+    if (!rt) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const w = { re, resolve: (v) => { clearTimeout(w.t); rt.waiters = rt.waiters.filter((x) => x !== w); resolve(v) } }
+      w.t = setTimeout(() => w.resolve(false), ms)
+      rt.waiters.push(w)
+    })
+  }
+
+  /** Escribe una orden en la consola del servidor encendido. La orden sale de la persona (interfaz): se limita a texto de una línea. */
+  command(id, text) {
+    const rt = this.rts.get(id); const rec = this.recs.get(id)
+    if (!rt || !rec) throw new Error('Ese servidor ya no existe.')
+    if (rt.status !== 'running' && rt.status !== 'starting') throw new Error('El servidor está apagado: enciéndelo para escribirle.')
+    let t = String(text ?? '').trim()
+    if (rec.game === 'minecraft') t = t.replace(/^\/+/, '') // en la consola de Minecraft las órdenes no llevan barra
+    if (!t) throw new Error('Escribe una orden.')
+    if (t.length > 256 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(t)) throw new Error('Esa orden no vale: una sola línea y como mucho 256 caracteres.')
+    const stdin = rt.child?.stdin
+    if (!stdin || stdin.destroyed || stdin.writableEnded) throw new Error('El servidor no está escuchando órdenes ahora mismo.')
+    stdin.write(t + '\n')
+    this._push(id, rt, '› ' + t)
+    return true
+  }
+
+  /** Datos de jugadores (solo juegos que lo saben): quién está, y las listas del propio servidor. */
+  playersInfo(id) {
+    const rec = this.recs.get(id); const rt = this.rts.get(id)
+    const hook = rec?.game ? this.hooks[rec.game] : null
+    if (!rec || !hook?.readLists) return null
+    return { online: [...rt.players], ...hook.readLists(rec.dir), live: rt.status === 'running' }
+  }
+
+  /** Una acción sobre un jugador (expulsar, vetar, operador, lista blanca): se traduce a la orden del juego y se escribe en su consola. */
+  playerAction(id, action, name) {
+    const rec = this.recs.get(id)
+    const hook = rec?.game ? this.hooks[rec.game] : null
+    if (!rec || !hook?.adminCommand) throw new Error('Este juego no se puede administrar desde aquí.')
+    return this.command(id, hook.adminCommand(action, name))
+  }
+
+  options(id) {
+    const rec = this.recs.get(id)
+    const hook = rec?.game ? this.hooks[rec.game] : null
+    return hook?.readOptions ? hook.readOptions(rec.dir) : null
+  }
+
+  setOptions(id, patch) {
+    const rec = this.recs.get(id)
+    const hook = rec?.game ? this.hooks[rec.game] : null
+    if (!hook?.writeOptions) throw new Error('Este juego no tiene opciones aquí.')
+    hook.writeOptions(rec.dir, patch)
+    this._changed(id)
+    return hook.readOptions(rec.dir)
+  }
+
+  /** Ajustes de la persona sobre el servidor que se pueden cambiar sin tocar lo que se ejecuta: nombre, jugadores máximos y memoria (al reiniciar). */
+  edit(id, patch) {
+    const rec = this.recs.get(id)
+    if (!rec || !patch || typeof patch !== 'object') throw new Error('Ese servidor ya no existe.')
+    if ('name' in patch) { const n = cleanName(patch.name); if (!n) throw new Error('Ponle un nombre al servidor.'); rec.name = n }
+    if ('maxPlayers' in patch) rec.maxPlayers = clampInt(patch.maxPlayers, 1, 100, rec.maxPlayers)
+    if ('ramMb' in patch) rec.ramMb = clampInt(patch.ramMb, 512, 65536, rec.ramMb)
+    this._save(); this._changed(id)
+    return this.view(id)
+  }
+
+  setPolicy(id, patch) {
+    const rec = this.recs.get(id)
+    if (!rec) throw new Error('Ese servidor ya no existe.')
+    rec.policy = cleanPolicy(patch, rec.policy)
+    this._save(); this._changed(id)
+    return this.view(id)
+  }
+
+  setAccess(id, patch) {
+    const rec = this.recs.get(id)
+    if (!rec) throw new Error('Ese servidor ya no existe.')
+    rec.access = cleanAccess(patch, rec.access)
+    this._save(); this.emit('access', id); this._changed(id)
+    return this.view(id)
+  }
 
   /** Cambia solo lo que se permite cambiar desde fuera. */
   mark(id, patch) {
@@ -207,7 +336,8 @@ class GameHost extends EventEmitter {
     const rec = {
       id, name, game: g ? g.id : null, dir, file, kind: o.kind, args, port, protos: cleanProtos(o.protos, g?.protos || ['tcp']),
       ramMb: clampInt(o.ramMb, 512, 65536, defaultRamMb()), maxPlayers: clampInt(o.maxPlayers, 1, 100, 10), eula, offline: typeof o.offline === 'boolean' ? o.offline : undefined,
-      room: typeof o.room === 'string' ? o.room.slice(0, 80) : null, open: o.open === true, consented: false, createdAt: Date.now()
+      room: typeof o.room === 'string' ? o.room.slice(0, 80) : null, open: o.open === true, consented: false, createdAt: Date.now(),
+      policy: cleanPolicy(o.policy), access: cleanAccess(o.access)
     }
     this.recs.set(id, rec)
     this.rts.set(id, this._newRt('stopped'))
@@ -226,7 +356,7 @@ class GameHost extends EventEmitter {
     const running = [...this.rts.values()].filter((r) => r.status === 'running' || r.status === 'starting').length
     if (running >= this.limits.MAX_RUNNING) throw new Error(`Ya tienes ${running} servidores encendidos: apaga uno antes.`)
     rt.status = 'starting'; rt.error = null; rt.note = null; rt.failWhy = null; rt.needJava = null; rt.stopping = false
-    rt.players = new Set(); rt.online = 0; rt.max = 0; rt.logs = []; rt.startedAt = Date.now()
+    rt.players = new Set(); rt.online = 0; rt.max = 0; rt.logs = []; rt.logBase = 0; rt.run++; rt.everReady = false; rt.emptySince = 0; rt.pingAt = 0; rt.startedAt = Date.now()
     this._changed(id)
     rt.task = this._launch(id).catch((e) => {
       this.log(`servidor ${id}: ${e.message}`)
@@ -280,10 +410,12 @@ class GameHost extends EventEmitter {
           }[rt.failWhy] || `El servidor se cerró solo (código ${code ?? sig}). Mira el registro.`
         }
         rt.online = 0; rt.players = new Set()
+        for (const w of [...rt.waiters]) w.resolve(false)
         this.log(`servidor ${id}: terminó (${err ? err.message : code ?? sig})`)
         if (wasRunning) this.emit('down', id)
         this._changed(id)
         resolve()
+        if (rt.status === 'error' && !err && rt.everReady) this._maybeRestart(id)
       }
       child.once('error', (e) => fin(null, null, e))
       child.once('exit', (code, sig) => fin(code, sig, null))
@@ -318,9 +450,15 @@ class GameHost extends EventEmitter {
     })
   }
 
-  _onLine(id, rt, line) {
+  _push(id, rt, line) {
     rt.logs.push(line)
-    if (rt.logs.length > this.limits.LOG_LINES) rt.logs.splice(0, rt.logs.length - this.limits.LOG_LINES)
+    if (rt.logs.length > this.limits.LOG_LINES) { const n = rt.logs.length - this.limits.LOG_LINES; rt.logs.splice(0, n); rt.logBase += n }
+    this.emit('log', id)
+  }
+
+  _onLine(id, rt, line) {
+    this._push(id, rt, line)
+    for (const w of [...rt.waiters]) if (w.re.test(line)) w.resolve(true)
     const rec = this.recs.get(id)
     const ev = (rec?.game ? this.hooks[rec.game] : null)?.parseLine?.(line)
     if (!ev) return
@@ -333,7 +471,39 @@ class GameHost extends EventEmitter {
   _ready(id) {
     const rt = this.rts.get(id)
     if (rt?.status !== 'starting') return
-    rt.status = 'running'; this.emit('ready', id); this._changed(id)
+    rt.status = 'running'; rt.everReady = true; rt.emptySince = Date.now(); this.emit('ready', id); this._changed(id)
+  }
+
+  /** Política «reiniciar si se cae»: solo si ya había llegado a estar encendido, con un tope (3 en 10 minutos) para no entrar en un bucle. */
+  _maybeRestart(id) {
+    const rec = this.recs.get(id); const rt = this.rts.get(id)
+    if (!rec?.policy.autoRestart || !rt || this._closing || rt.status !== 'error') return
+    const now = Date.now()
+    rt.restarts = rt.restarts.filter((t) => now - t < 10 * 60_000)
+    if (rt.restarts.length >= this.limits.RESTART_MAX) { rt.error = (rt.error || 'El servidor se cerró solo.') + ' No lo he vuelto a encender: se ha caído demasiadas veces seguidas.'; this._changed(id); return }
+    rt.restarts.push(now)
+    this.emit('restarting', id)
+    const t = setTimeout(() => {
+      const cur = this.rts.get(id)
+      if (!this._closing && cur?.status === 'error' && this.recs.get(id)?.policy.autoRestart) this.start(id).then(() => { const r = this.rts.get(id); if (r) { r.note = 'Se cayó y Pchat lo ha vuelto a encender.'; this._changed(id) } }).catch(() => {})
+    }, this.limits.RESTART_MS)
+    t.unref?.()
+  }
+
+  /** Política «apagar si no hay nadie»: solo con juegos que saben cuánta gente hay y con datos recientes (sin datos fiables no se apaga a nadie). */
+  _policyTick() {
+    if (this._closing) return
+    const now = Date.now()
+    for (const [id, rt] of this.rts) {
+      const rec = this.recs.get(id)
+      const mins = rec?.policy.autoStopMin
+      const hook = rec?.game ? this.hooks[rec.game] : null
+      if (!mins || !hook?.ping || rt.status !== 'running' || rt.stopping) { rt.emptySince = 0; continue }
+      if (rt.online > 0 || rt.players.size > 0) { rt.emptySince = 0; continue }
+      if (now - rt.pingAt > this.limits.POLL_MS * 3 + 2000) continue
+      if (!rt.emptySince) { rt.emptySince = now; continue }
+      if (now - rt.emptySince >= mins * this.limits.MIN_MS) { rt.emptySince = 0; this.emit('autostop', id); this.stop(id).catch(() => {}) }
+    }
   }
 
   /** «Encendido» = el puerto ya está abierto. Los juegos con consola que lo avisa (Minecraft) se fían de ella; el puerto queda de respaldo. */
@@ -362,6 +532,7 @@ class GameHost extends EventEmitter {
         this._pingBusy.add(id)
         try {
           const p = await hook.ping(rec.port)
+          if (p) rt.pingAt = Date.now()
           if (p && rt.status === 'running' && (p.online !== rt.online || p.max !== rt.max)) { rt.online = p.online; rt.max = p.max; this._changed(id) }
         } catch {} finally { this._pingBusy.delete(id) }
       }
@@ -418,6 +589,8 @@ class GameHost extends EventEmitter {
 
   /** Al cerrar Pchat: apaga todos los servidores con calma (guardan el mundo) y, pasado el plazo, los corta. */
   async shutdown({ graceMs } = {}) {
+    this._closing = true
+    clearInterval(this._pt)
     const ids = [...this.rts].filter(([, rt]) => rt.child || rt.task).map(([id]) => id)
     const all = Promise.all(ids.map((id) => this.stop(id).catch(() => {})))
     if (graceMs > 0) {
@@ -427,4 +600,4 @@ class GameHost extends EventEmitter {
   }
 }
 
-module.exports = { GameHost, LIMITS, tighten, defaultRamMb, portFree, probePort, cleanName, NO_JAVA }
+module.exports = { GameHost, LIMITS, POLICY_DEFAULT, cleanPolicy, cleanAccess, tighten, defaultRamMb, portFree, probePort, cleanName, NO_JAVA }

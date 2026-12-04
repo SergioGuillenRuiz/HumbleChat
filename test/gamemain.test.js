@@ -29,7 +29,10 @@ function fakeRoom(id = 'sala1', name = 'Los de siempre') {
       created.push({ o, opts })
       return made
     },
-    stopShare(sid) { return this.shares.delete(sid) }
+    stopShare(sid) { return this.shares.delete(sid) },
+    access: [],
+    setAccess(sid, a) { this.access.push({ sid, ...a }); return this.shares.has(sid) },
+    snapshot() { return { shares: [...this.shares.values()].map((x) => ({ id: x.id, peers: this.peers || [] })) } }
   }
   return { room: { id, name }, node: { ports }, created }
 }
@@ -43,12 +46,12 @@ function serverFolder({ eula = false } = {}) {
   return dir
 }
 
-function setup({ answer = true, rooms = [fakeRoom()], active = 'sala1', folder = serverFolder(), dialog } = {}) {
+function setup({ answer = true, rooms = [fakeRoom()], active = 'sala1', folder = serverFolder(), dialog, limits = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-gm-'))
   const asked = []
   const sent = []
   const handlers = {}
-  const env = { ...process.env, HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_GAMES_LIMITS: JSON.stringify({ START_MS: 8000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200 }) }
+  const env = { ...process.env, HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_GAMES_LIMITS: JSON.stringify({ START_MS: 8000, STOP_MS: 3000, KILL_MS: 1000, POLL_MS: 200, ...limits }) }
   if (!dialog) env.HUMBLECHAT_GS_PICK_DIR = folder
   const ctl = { answer, rooms, active }
   const g = createGameMain({
@@ -170,7 +173,7 @@ test('ningún IPC puede dar el permiso ni colar rutas: gs:create ignora consente
       await assert.rejects(() => handlers['gs:remove'](bad), /no válidos/)
       await assert.rejects(() => handlers['gs:open'](bad, true), /ya no existe/)
       await assert.rejects(() => handlers['gs:folder'](bad), /ya no existe/)
-      assert.deepEqual(await handlers['gs:logs'](bad), [])
+      assert.deepEqual(await handlers['gs:logs'](bad), { run: 0, next: 0, lines: [], reset: true })
     }
     for (const bad of [null, 5, 'x', { pick: 'no-existe' }, { pick: 5 }, {}]) await assert.rejects(() => handlers['gs:create'](bad), /no válidos|Vuelve a elegir/)
     const pk = (await handlers['gs:pick']()).pick
@@ -380,4 +383,113 @@ test('instalar Minecraft: si falla la descarga no queda carpeta a medias ni «in
     assert.equal((await handlers['gs:state']()).install, null)
     await g.shutdown()
   } finally { moj.close() }
+})
+
+
+// ═════════════ administración: acceso, consola, archivos, copias, políticas ═════════════
+const HEXA = 'a'.repeat(64); const HEXB = 'b'.repeat(64)
+
+test('quién puede entrar: «solo algunos» estrecha lo abierto (nunca lo amplía), «solo yo» lo cierra y «toda la sala» lo reabre sin volver a preguntar', async () => {
+  const room = fakeRoom()
+  const { g, asked, handlers } = setup({ rooms: [room] })
+  try {
+    const v = await mk(handlers)
+    await until(() => room.created.length === 1, 12000, 'abierto')
+    assert.equal(room.created[0].o.all, true, 'siempre se abre a toda la sala (lo que se confirmó)')
+    assert.deepEqual(room.node.ports.access.at(-1), { sid: 'share1', all: true, allow: [] })
+    const v2 = await handlers['gs:access'](v.id, { mode: 'list', allow: [HEXA, 'no-valido', HEXA, 5] })
+    assert.deepEqual(v2.access, { mode: 'list', allow: [HEXA] })
+    await until(() => room.node.ports.access.some((a) => a.all === false && a.allow.length === 1 && a.allow[0] === HEXA), 4000, 'se estrecha')
+    await handlers['gs:access'](v.id, { mode: 'list', allow: [] })
+    await until(() => room.node.ports.shares.size === 0, 4000, 'nadie más: se cierra')
+    assert.equal((await handlers['gs:state']()).servers[0].shared, false)
+    await handlers['gs:access'](v.id, { mode: 'all' })
+    await until(() => room.created.length === 2, 8000, 'vuelve a abrirse')
+    assert.equal(asked.length, 1, 'sin volver a preguntar'); assert.equal(room.created[1].o.all, true)
+    await handlers['gs:access'](v.id, { mode: 'list', allow: [HEXB] })
+    await until(() => room.node.ports.access.at(-1).allow[0] === HEXB && room.node.ports.access.at(-1).all === false, 4000)
+    for (const bad of [null, 5, 'x', undefined]) await assert.rejects(() => handlers['gs:access'](v.id, bad), /no válidos/)
+    await assert.rejects(() => handlers['gs:access']('zz', { mode: 'all' }), /ya no existe/)
+  } finally { await g.shutdown() }
+})
+
+test('los IPC nuevos validan todo: ids, tipos, órdenes, rutas, opciones y nombres de copia hostiles', async () => {
+  const { g, handlers } = setup({ rooms: [fakeRoom()] })
+  try {
+    const v = await mk(handlers, { share: false })
+    await until(() => running(g, v.id), 12000, 'encendido')
+    for (const bad of [undefined, null, 5, 'x', {}, '../x', 'ZZZZZZZZZZZZ', '0123456789ab']) {
+      for (const [name, args] of [['gs:command', ['list']], ['gs:edit', [{}]], ['gs:policy', [{}]], ['gs:access', [{}]], ['gs:players', []], ['gs:player', ['kick', 'a']], ['gs:options', []], ['gs:optionsSet', [{}]], ['gs:files', ['']], ['gs:fileRead', ['a']], ['gs:worlds', []], ['gs:backups', []], ['gs:backupCreate', []], ['gs:backupDelete', ['x']], ['gs:backupFolder', []], ['gs:backupRestore', ['x']]])
+        await assert.rejects(() => handlers[name](bad, ...args), /ya no existe/, name + ' ' + JSON.stringify(bad))
+    }
+    // consola
+    assert.equal(await handlers['gs:command'](v.id, '/say hola'), true); await until(() => g.host.logs(v.id).some((l) => /\[Server\] hola/.test(l)), 4000)
+    for (const bad of [5, null, {}, '', 'a\nb', 'x'.repeat(300)]) await assert.rejects(() => handlers['gs:command'](v.id, bad), /Escribe|no vale/, JSON.stringify(bad))
+    // acciones de jugador: nombres y acciones estrictos
+    for (const [a, n] of [['kick', 'a b'], ['kick', 5], [5, 'a'], ['rm -rf', 'a'], ['kick', 'a;stop']]) await assert.rejects(() => handlers['gs:player'](v.id, a, n), /nombre|Acción|no válidos/)
+    // archivos: solo lectura y dentro de la carpeta
+    const f = await handlers['gs:files'](v.id, ''); assert.ok(f.entries.some((e) => e.name === 'server.properties'))
+    assert.ok(!JSON.stringify(f).includes(os.tmpdir()), 'sin rutas absolutas')
+    for (const bad of ['..', '../..', '/etc', 'a\\b', 'a\0b', 5, {}]) { if (typeof bad === 'string') await assert.rejects(() => handlers['gs:files'](v.id, bad), /no vale|existe/, String(bad)); await assert.rejects(() => handlers['gs:fileRead'](v.id, bad), /no vale|existe|Elige/, String(bad)) }
+    assert.equal((await handlers['gs:files'](v.id, 5)).rel, '', 'lo que no es una ruta se toma por la carpeta del servidor, nunca por otra')
+    assert.match((await handlers['gs:fileRead'](v.id, 'server.properties')).text, /motd=hola/)
+    // opciones
+    await assert.rejects(() => handlers['gs:optionsSet'](v.id, { 'server-port': 1 }), /opción/); await assert.rejects(() => handlers['gs:optionsSet'](v.id, 5), /no válido/i)
+    assert.ok((await handlers['gs:options'](v.id)).some((o) => o.k === 'pvp'))
+    // editar/política: lo que no es del tipo esperado se ignora, no se cuela
+    const e = await handlers['gs:edit'](v.id, { name: 'Otro', maxPlayers: '99', ramMb: 2048.5, port: 1, file: '/bin/sh', dir: '/' }); assert.equal(e.name, 'Otro'); assert.equal(e.maxPlayers, 10); assert.notEqual(e.ramMb, 2048.5)
+    assert.notEqual(g.host.get(v.id).file, '/bin/sh'); assert.notEqual(g.host.get(v.id).dir, '/')
+    const p = await handlers['gs:policy'](v.id, { autoRestart: true, backupKeep: 99, cmd: 'rm' }); assert.equal(p.policy.autoRestart, true); assert.equal(p.policy.backupKeep, 30); assert.ok(!('cmd' in p.policy))
+    for (const bad of [null, 5, 'x']) { await assert.rejects(() => handlers['gs:policy'](v.id, bad), /no válidos/); await assert.rejects(() => handlers['gs:edit'](v.id, bad), /no válidos|ya no existe/) }
+    // copias: nombres hostiles
+    for (const bad of ['../../x.tar.gz', 'a', 5, null, '20240101-000000-manual.tar.gz']) { await assert.rejects(() => handlers['gs:backupDelete'](v.id, bad), /no existe/, String(bad)); await assert.rejects(() => handlers['gs:backupRestore'](v.id, bad), /Apaga|no existe/, String(bad)) }
+  } finally { await g.shutdown() }
+})
+
+test('copias por IPC: crear con el servidor encendido (congela y descongela el guardado), listar, borrar, y restaurar solo apagado y tras la ventana de confirmación', async () => {
+  const folder = serverFolder({ eula: true })
+  fs.mkdirSync(path.join(folder, 'world')); fs.writeFileSync(path.join(folder, 'world', 'level.dat'), 'v1')
+  const { g, asked, handlers, sent, ctl } = setup({ rooms: [fakeRoom()], folder })
+  try {
+    const v = await mk(handlers, { share: false })
+    await until(() => running(g, v.id), 12000, 'encendido')
+    const made = await handlers['gs:backupCreate'](v.id)
+    assert.match(made.name, /-manual\.tar\.gz$/); assert.ok(made.files >= 2)
+    const logs = g.host.logs(v.id); assert.ok(logs.includes('› save-off') && logs.includes('› save-all flush') && logs.includes('› save-on'), 'copia en caliente: congela y descongela: ' + logs.join('|'))
+    assert.ok(logs.indexOf('› save-on') > logs.indexOf('› save-off'))
+    assert.ok(sent.some(([t, m]) => t === 'gs' && m.ev.kind === 'backup' && m.ev.ok))
+    const l = await handlers['gs:backups'](v.id); assert.equal(l.list.length, 1); assert.equal(l.busy, null)
+    assert.equal((await handlers['gs:state']()).servers[0].backups.count, 1)
+    fs.writeFileSync(path.join(folder, 'world', 'level.dat'), 'v2')
+    await assert.rejects(() => handlers['gs:backupRestore'](v.id, made.name), /Apaga el servidor/)
+    assert.equal(asked.filter((a) => /Restaurar/.test(a.title)).length, 0, 'ni siquiera pregunta con el servidor encendido')
+    await handlers['gs:stop'](v.id)
+    ctl.answer = (spec) => !/Restaurar/.test(spec.title)
+    await assert.rejects(() => handlers['gs:backupRestore'](v.id, made.name), /Cancelado/)
+    assert.equal(fs.readFileSync(path.join(folder, 'world', 'level.dat'), 'utf8'), 'v2', 'si la persona dice que no, no se toca nada')
+    ctl.answer = true
+    const r = await handlers['gs:backupRestore'](v.id, made.name); assert.ok(r.files >= 2)
+    assert.equal(fs.readFileSync(path.join(folder, 'world', 'level.dat'), 'utf8'), 'v1')
+    const ask = asked.find((a) => /Restaurar/.test(a.title)); assert.match(ask.question, /Nuestro mundo/); assert.equal(ask.cancel, 'Cancelar')
+    const l2 = await handlers['gs:backups'](v.id); assert.ok(l2.list.some((x) => x.kind === 'previa'), 'quedó una copia previa para deshacer')
+    await handlers['gs:backupDelete'](v.id, made.name); assert.equal((await handlers['gs:backups'](v.id)).list.some((x) => x.name === made.name), false)
+    // quitar el servidor no borra la carpeta; con {backups:true} sí borra sus copias
+    assert.equal(await handlers['gs:remove'](v.id, { backups: true }), true)
+    assert.ok(fs.existsSync(path.join(folder, 'world', 'level.dat'))); assert.ok(!fs.existsSync(path.join(g.host.dir, 'backups', v.id)))
+  } finally { await g.shutdown() }
+})
+
+test('políticas de copias: «al apagar» y «cada N horas» hacen copias solas, y se conservan solo las últimas', async () => {
+  const folder = serverFolder({ eula: true }); fs.mkdirSync(path.join(folder, 'world')); fs.writeFileSync(path.join(folder, 'world', 'level.dat'), 'v')
+  const { g, handlers } = setup({ rooms: [fakeRoom()], folder, limits: { MIN_MS: 100, POLICY_MS: 100 } })
+  try {
+    const v = await mk(handlers, { share: false })
+    await handlers['gs:policy'](v.id, { backupOnStop: true, backupEveryH: 1, backupKeep: 2 }) // 1 «hora» = 6 s con MIN_MS 100
+    await until(() => running(g, v.id), 12000, 'encendido')
+    await until(async () => (await handlers['gs:backups'](v.id)).list.filter((b) => b.kind === 'auto').length >= 1, 15000, 'primera copia automática')
+    await handlers['gs:stop'](v.id)
+    await until(async () => (await handlers['gs:backups'](v.id)).list.length >= 2, 10000, 'copia al apagar')
+    await sleep(1200)
+    assert.ok((await handlers['gs:backups'](v.id)).list.filter((b) => b.kind === 'auto').length <= 2, 'solo las 2 últimas')
+  } finally { await g.shutdown() }
 })

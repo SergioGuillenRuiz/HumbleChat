@@ -17,6 +17,8 @@ const plan = require('../core/gameplan')
 const javart = require('../core/javart')
 const { Installer, InstallError } = require('../core/gameinstall')
 const minecraft = require('../core/games/minecraft')
+const { Backups, BackupError } = require('../core/gamebackups')
+const saves = require('../core/gamesaves')
 const { safeLabel } = require('../core/rcproto')
 
 const ID = /^[0-9a-f]{12}$/
@@ -45,6 +47,9 @@ function createGameMain(d) {
   const baseDir = path.join(d.dataDir, 'gameservers')
   const runtimeDir = path.join(baseDir, 'runtime') // el Java que instala Pchat (solo si la persona pide la instalación automática y no hay uno que sirva)
   const host = new GameHost({ dir: baseDir, hooks, log, env, limits, javaDirs: [runtimeDir] })
+  const backups = new Backups({ dir: path.join(baseDir, 'backups'), log, limits })
+  const backupInfo = new Map() // servidor → { count, size, last } (se refresca al hacer, borrar o restaurar copias)
+  const backupMsg = new Map() // servidor → { state: 'working'|'error', what, error? }
   // Solo pruebas: un «Mojang» local (en una aplicación empaquetada que no es de pruebas, envguard borra estas variables)
   let mojang = {}
   try { if (env.HUMBLECHAT_MOJANG_TEST) mojang = JSON.parse(env.HUMBLECHAT_MOJANG_TEST) } catch {}
@@ -93,12 +98,22 @@ function createGameMain(d) {
     return r.ok === true
   }
 
+  /** Pasa a lo ya abierto la lista de quién puede entrar (`all` = toda la sala). Solo estrecha: nunca da más de lo confirmado. */
+  function applyAccess(sid) {
+    const rec = host.get(sid); const cur = shares.get(sid)
+    if (!rec || !cur) return
+    const all = rec.access.mode === 'all'
+    for (const x of cur.ids) { try { cur.node.ports.setAccess(x, { all, allow: rec.access.allow }) } catch {} }
+  }
+  host.on('access', (sid) => { applyAccess(sid); reconcile(sid).catch(() => {}); changed() })
+
   /** Deja el compartido de cada servidor como debe estar: abierto si está encendido y la persona lo quiere; cerrado si no. */
   async function reconcile(sid) {
     const rec = host.get(sid)
     const view = host.view(sid)
     if (!rec || !view) { closeShare(sid); shareError.delete(sid); return }
-    const want = view.status === 'running' && rec.open === true
+    const noOne = rec.access.mode === 'list' && !rec.access.allow.length // «solo yo»: no se abre a nadie
+    const want = view.status === 'running' && rec.open === true && !noOne
     const cur = shares.get(sid)
     if (!want) { if (cur) { closeShare(sid); changed() } return }
     const entry = entryOf(rec.room)
@@ -116,8 +131,10 @@ function createGameMain(d) {
         host.mark(sid, { consented: true })
       }
       if (host.view(sid)?.status !== 'running' || host.get(sid)?.open !== true) return // mientras decidía, cambió
+      // Se abre SIEMPRE a toda la sala (lo que la persona confirmó) y, si eligió «solo algunos», se restringe enseguida: el acceso solo se estrecha.
       const made = await entry.node.ports.create({ port: rec.port, name: rec.name, protos: rec.protos, all: true }, { confirmed: true })
       shares.set(sid, { node: entry.node, ids: made.map((m) => m.id), port: rec.port })
+      applyAccess(sid)
       shareError.delete(sid)
       log(`servidores: «${rec.name}» abierto a la sala (puerto ${rec.port})`)
       emit({ kind: 'shared', id: sid, name: rec.name })
@@ -145,7 +162,18 @@ function createGameMain(d) {
   const timer = setInterval(reconcileAll, 4000)
   timer.unref?.()
 
-  const decorate = (v) => ({ ...v, shared: shares.has(v.id), shareError: shareError.get(v.id) && shareError.get(v.id) !== 'noroom' ? shareError.get(v.id) : null, roomName: entryOf(v.room)?.room.name || null, roomGone: !entryOf(v.room) })
+  /** Quién está usando AHORA lo que se abrió a la sala (conexiones por Pchat, no jugadores del juego). */
+  function peersOf(sid) {
+    const cur = shares.get(sid)
+    if (!cur) return []
+    const per = new Map()
+    try {
+      for (const sh of cur.node.ports.snapshot().shares) if (cur.ids.includes(sh.id)) for (const p of sh.peers) per.set(p.id, { id: p.id, name: p.name, count: (per.get(p.id)?.count || 0) + p.count })
+    } catch {}
+    return [...per.values()]
+  }
+
+  const decorate = (v) => ({ ...v, backups: backupInfo.get(v.id) || { count: 0, size: 0, last: 0 }, backupState: backupMsg.get(v.id) || null, peers: peersOf(v.id), shared: shares.has(v.id), shareError: shareError.get(v.id) && shareError.get(v.id) !== 'noroom' ? shareError.get(v.id) : null, roomName: entryOf(v.room)?.room.name || null, roomGone: !entryOf(v.room) })
 
   function state() {
     return {
@@ -202,6 +230,89 @@ function createGameMain(d) {
     })
     return r.ok === true
   }
+
+  // ───────────── Copias de seguridad ─────────────
+  async function refreshBackupInfo(sid) {
+    try {
+      const l = await backups.list(sid)
+      backupInfo.set(sid, { count: l.length, size: l.reduce((n, b) => n + b.size, 0), last: l[0]?.at || 0 })
+    } catch {}
+    changed()
+  }
+
+  /** Hace una copia (con el servidor encendido o apagado). Una a la vez por servidor; el avance y el resultado llegan por `changed`. */
+  async function makeBackup(sid, kind) {
+    const rec = host.get(sid); const v = host.view(sid)
+    if (!rec || !v) throw new BackupError('Ese servidor ya no existe.')
+    if (backups.isBusy(sid)) throw new BackupError('Ya hay una copia en marcha: espera a que termine.')
+    const hook = rec.game ? hooks[rec.game] : null
+    const live = v.status === 'running' && hook?.SNAPSHOT
+    const snap = hook?.SNAPSHOT
+    backupMsg.set(sid, { state: 'working', what: kind === 'auto' ? 'Copia automática' : 'Copia de seguridad' }); changed()
+    try {
+      const r = await backups.create(rec, {
+        kind, keep: rec.policy.backupKeep,
+        freeze: live ? async () => { host.command(sid, snap.off); host.command(sid, snap.flush); await host.waitLog(sid, snap.done, 8000) } : undefined,
+        thaw: live ? async () => { try { host.command(sid, snap.on) } catch {} } : undefined
+      })
+      backupMsg.delete(sid)
+      emit({ kind: 'backup', id: sid, name: rec.name, auto: kind === 'auto', ok: true })
+      await refreshBackupInfo(sid)
+      return r
+    } catch (e) {
+      const msg = e instanceof BackupError ? e.message : 'No se pudo hacer la copia: ' + (e?.message || 'error')
+      backupMsg.set(sid, { state: 'error', what: 'Copia de seguridad', error: msg }); changed()
+      setTimeout(() => { if (backupMsg.get(sid)?.state === 'error') { backupMsg.delete(sid); changed() } }, 15_000).unref?.()
+      if (kind === 'auto') emit({ kind: 'backup', id: sid, name: rec.name, auto: true, ok: false, error: msg })
+      throw new BackupError(msg)
+    }
+  }
+
+  // Política de copias automáticas: cada N horas mientras el servidor está encendido, y una al apagarse si la persona lo pidió.
+  const lastAuto = new Map()
+  const hourMs = () => host.limits.MIN_MS * 60
+  const backupTimer = setInterval(async () => {
+    for (const v of host.list()) {
+      const rec = host.get(v.id)
+      if (!rec || !rec.policy.backupEveryH || v.status !== 'running' || backups.isBusy(v.id)) continue
+      if (!lastAuto.has(v.id)) lastAuto.set(v.id, Date.now()) // la primera cuenta desde que se encendió
+      if (Date.now() - lastAuto.get(v.id) < rec.policy.backupEveryH * hourMs()) continue
+      lastAuto.set(v.id, Date.now())
+      await makeBackup(v.id, 'auto').catch(() => {})
+    }
+  }, Math.min(30_000, host.limits.POLICY_MS * 3))
+  backupTimer.unref?.()
+  host.on('ready', (sid) => lastAuto.set(sid, Date.now()))
+  host.on('down', (sid) => {
+    const rec = host.get(sid)
+    if (rec?.policy.backupOnStop && host.view(sid)?.status === 'stopped') makeBackup(sid, 'auto').catch(() => {})
+  })
+  host.on('autostop', (sid) => emit({ kind: 'autostop', id: sid, name: host.get(sid)?.name }))
+  host.on('restarting', (sid) => emit({ kind: 'restarting', id: sid, name: host.get(sid)?.name }))
+  let logTimer = null
+  const logged = new Set()
+  host.on('log', (sid) => { logged.add(sid); if (!logTimer) logTimer = setTimeout(() => { logTimer = null; for (const x of logged) emit({ kind: 'log', id: x }); logged.clear() }, 120) })
+  for (const v of host.list()) refreshBackupInfo(v.id)
+
+  /** Pregunta con la ventana propia de Pchat antes de sustituir un mundo: restaurar pisa lo que hay ahora. */
+  async function askRestore(rec, b) {
+    const r = await d.consent.ask({
+      icon: 'server', title: 'Restaurar una copia',
+      question: `¿Volver «${safeLabel(rec.name, 40) || 'tu servidor'}» a la copia del ${new Date(b.at).toLocaleString('es')}?`,
+      chip: 'Se sustituye el mundo actual',
+      lead: 'El mundo y las listas de jugadores vuelven a como estaban en esa copia. Lo que hayáis hecho después se pierde… salvo que antes guardo una copia de cómo está ahora.',
+      points: [
+        { k: 'ok', t: 'Antes de nada se guarda una copia «previa» de lo de ahora: puedes deshacerlo restaurándola.' },
+        { k: 'info', t: 'El servidor tiene que estar apagado (ya lo está).' }
+      ],
+      details: ['Solo se sustituyen el mundo y los archivos de partida que trae la copia; el servidor, su programa y su configuración de Pchat no se tocan.'],
+      confirm: 'Restaurar', cancel: 'Cancelar'
+    })
+    return r.ok === true
+  }
+
+  const needServer = (sid) => { const i = id(sid); if (!i || !host.get(i)) throw new Error('Ese servidor ya no existe.'); return i }
+  const wrapFs = (e) => { throw new Error(e instanceof saves.PathError || e instanceof BackupError ? e.message : (e?.code === 'ENOENT' ? 'Ya no existe.' : 'No se pudo: ' + (e?.message || 'error'))) }
 
   function register(handle) {
     handle('gs:state', () => state())
@@ -292,8 +403,63 @@ function createGameMain(d) {
 
     handle('gs:start', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); return decorate(await host.start(i)) })
     handle('gs:stop', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); const v = await host.stop(i); return v && decorate(v) })
-    handle('gs:remove', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); closeShare(i); return host.remove(i) })
-    handle('gs:logs', (_e, sid) => { const i = id(sid); return i ? host.logs(i) : [] })
+    handle('gs:remove', async (_e, sid, opts) => {
+      const i = id(sid)
+      if (!i) throw new Error('Datos no válidos.')
+      closeShare(i)
+      const ok = await host.remove(i) // sus archivos NO se tocan; sus copias (que son de Pchat) solo se borran si la persona lo pide
+      if (ok && opts && opts.backups === true) await backups.wipe(i).catch(() => {})
+      backupInfo.delete(i); backupMsg.delete(i); lastAuto.delete(i)
+      return ok
+    })
+    handle('gs:logs', (_e, sid, since, run) => {
+      const i = id(sid)
+      return i ? host.logsSince(i, Number.isInteger(since) ? since : 0, Number.isInteger(run) ? run : null) : { run: 0, next: 0, lines: [], reset: true }
+    })
+    handle('gs:command', (_e, sid, text) => { const i = needServer(sid); return host.command(i, typeof text === 'string' ? text : '') })
+    handle('gs:edit', (_e, sid, patch) => {
+      const i = needServer(sid)
+      if (!patch || typeof patch !== 'object') throw new Error('Datos no válidos.')
+      return decorate(host.edit(i, { ...(typeof patch.name === 'string' ? { name: patch.name } : {}), ...(Number.isInteger(patch.maxPlayers) ? { maxPlayers: patch.maxPlayers } : {}), ...(Number.isInteger(patch.ramMb) ? { ramMb: patch.ramMb } : {}) }))
+    })
+    handle('gs:policy', (_e, sid, patch) => { const i = needServer(sid); if (!patch || typeof patch !== 'object') throw new Error('Datos no válidos.'); return decorate(host.setPolicy(i, patch)) })
+    handle('gs:access', (_e, sid, a) => { const i = needServer(sid); if (!a || typeof a !== 'object') throw new Error('Datos no válidos.'); return decorate(host.setAccess(i, a)) })
+
+    // ── Jugadores y opciones (los juegos que lo permiten) ──
+    handle('gs:players', (_e, sid) => host.playersInfo(needServer(sid)))
+    handle('gs:player', (_e, sid, action, name) => { const i = needServer(sid); if (typeof action !== 'string' || typeof name !== 'string') throw new Error('Datos no válidos.'); return host.playerAction(i, action, name) })
+    handle('gs:options', (_e, sid) => host.options(needServer(sid)))
+    handle('gs:optionsSet', (_e, sid, patch) => host.setOptions(needServer(sid), patch))
+
+    // ── Archivos de la carpeta del servidor (solo lectura) y mundos ──
+    handle('gs:files', async (_e, sid, rel) => { const i = needServer(sid); try { return await saves.listDir(host.get(i).dir, typeof rel === 'string' ? rel : '') } catch (e) { return wrapFs(e) } })
+    handle('gs:fileRead', async (_e, sid, rel) => { const i = needServer(sid); try { return await saves.readText(host.get(i).dir, typeof rel === 'string' ? rel : '') } catch (e) { return wrapFs(e) } })
+    handle('gs:worlds', async (_e, sid) => { const i = needServer(sid); const r = host.get(i); return saves.worlds(r.dir, r.game).catch(() => []) })
+
+    // ── Copias de seguridad ──
+    handle('gs:backups', async (_e, sid) => { const i = needServer(sid); return { list: await backups.list(i), busy: backups.isBusy(i), msg: backupMsg.get(i) || null } })
+    handle('gs:backupCreate', async (_e, sid) => { const i = needServer(sid); try { return await makeBackup(i, 'manual') } catch (e) { return wrapFs(e) } })
+    handle('gs:backupDelete', async (_e, sid, name) => { const i = needServer(sid); try { await backups.remove(i, String(name)); await refreshBackupInfo(i); return true } catch (e) { return wrapFs(e) } })
+    handle('gs:backupFolder', async (_e, sid) => {
+      const i = needServer(sid)
+      const dir = backups.folder(i)
+      require('fs').mkdirSync(dir, { recursive: true })
+      const err = await d.electron.shell.openPath(dir)
+      if (err) throw new Error('No se pudo abrir la carpeta: ' + err)
+      return true
+    })
+    handle('gs:backupRestore', async (_e, sid, name) => {
+      const i = needServer(sid)
+      const rec = host.get(i)
+      if (!['stopped', 'error'].includes(host.view(i)?.status)) throw new Error('Apaga el servidor antes de restaurar una copia.')
+      let b
+      try { b = (await backups.list(i)).find((x) => x.name === name) } catch { b = null }
+      if (!b) throw new Error('Esa copia ya no existe.')
+      if (!(await askRestore(rec, b))) throw new Error('Cancelado.')
+      if (!['stopped', 'error'].includes(host.view(i)?.status)) throw new Error('Apaga el servidor antes de restaurar una copia.') // mientras decidía, lo encendieron
+      backupMsg.set(i, { state: 'working', what: 'Restaurando la copia' }); changed()
+      try { const r = await backups.restore(rec, name); emit({ kind: 'restored', id: i, name: rec.name }); return { files: r.files } } catch (e) { return wrapFs(e) } finally { backupMsg.delete(i); await refreshBackupInfo(i) }
+    })
     handle('gs:open', (_e, sid, on) => {
       const i = id(sid)
       if (!i || !host.get(i)) throw new Error('Ese servidor ya no existe.')
@@ -319,7 +485,7 @@ function createGameMain(d) {
     busy: () => host.list().some((s) => ['running', 'starting', 'stopping'].includes(s.status)),
     reconcileAll,
     /** Al cerrar Pchat: apaga los servidores guardando el mundo. */
-    shutdown: async () => { clearInterval(timer); clearTimeout(notifyTimer); for (const sid of [...shares.keys()]) closeShare(sid); await host.shutdown({ graceMs: 30_000 }) }
+    shutdown: async () => { clearInterval(timer); clearInterval(backupTimer); clearTimeout(notifyTimer); clearTimeout(logTimer); for (const sid of [...shares.keys()]) closeShare(sid); await host.shutdown({ graceMs: 30_000 }) }
   }
 }
 

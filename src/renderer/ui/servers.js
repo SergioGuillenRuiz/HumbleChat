@@ -4,30 +4,28 @@
 // diálogo del sistema, y abrirlo a la sala lo confirma la ventana propia del proceso principal, una sola vez por servidor; aquí no hay forma de
 // dar nada por hecho. El aspecto sigue el de un panel de servidor (estado en una franja de color y un botón grande), en versión simple.
 import { h } from '../util.js'
-import { icon } from '../icons.js'
+import { oi } from '../ownicons.js'
 import { gameIcon } from '../gameicons.js'
 import { state } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
 
-const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
-const GS = { games: [], servers: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null, install: null }
-const LOGS = new Map() // servidor → líneas (solo de los que se están mirando)
-const watching = new Set() // servidores con el registro abierto
-const moreOpen = new Set() // «Más» abierto
-let removing = null // servidor cuyo borrado espera confirmación
-const hooks = { redraw: null }
+export const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
+export const GS = { games: [], servers: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null, install: null }
+export const nav = { id: null } // servidor cuyo panel está abierto (null = la lista)
+const hooks = { redraw: null, log: null }
 let timer = null
 
 export const onServersChange = (fn) => { hooks.redraw = fn }
+/** El panel de un servidor pide enterarse cuando la consola tiene líneas nuevas (sin esperar al refresco general). */
+export const onServerLog = (fn) => { hooks.log = fn }
 const redraw = () => hooks.redraw?.()
 
 export async function refreshServers() {
   try { Object.assign(GS, await window.humble.gsState()) } catch { return }
-  for (const id of watching) { try { LOGS.set(id, await window.humble.gsLogs(id)) } catch {} }
   redraw()
 }
-const refreshSoon = () => { clearTimeout(timer); timer = setTimeout(refreshServers, 120) }
+export const refreshSoon = () => { clearTimeout(timer); timer = setTimeout(refreshServers, 120) }
 
 /** Puertos de los servidores que monta Pchat y que ya están abiertos a la sala (su tarjeta ya lo cuenta: no se repiten en «Lo que compartes»). */
 export const managedSharedPorts = () => new Set(GS.servers.filter((s) => s.shared).map((s) => s.port))
@@ -38,15 +36,20 @@ export const serversInfo = () => ({ on: GS.servers.filter((s) => s.status === 'r
 /** Novedades del proceso principal. */
 export function onServerEvent(ev) {
   if (!ev || typeof ev !== 'object') return
+  if (ev.kind === 'log') return hooks.log?.(ev.id)
   if (ev.kind === 'ready') {
     toast(`«${ev.name}» ya está encendido.`, 'ok', 6000)
     if (state.notify.sounds) play('message')
   } else if (ev.kind === 'error') toast(`«${ev.name}»: ${ev.error || 'se ha parado.'}`, 'warn', 12000)
   else if (ev.kind === 'shared') toast(`Tus amigos ya pueden entrar a «${ev.name}»: les sale «Unirme».`, 'ok', 8000)
+  else if (ev.kind === 'autostop') toast(`«${ev.name}» se ha apagado solo: llevaba un rato sin nadie.`, 'info', 9000)
+  else if (ev.kind === 'restarting') toast(`«${ev.name}» se había caído: lo estoy encendiendo otra vez.`, 'warn', 9000)
+  else if (ev.kind === 'restored') toast(`«${ev.name}» ha vuelto a como estaba en la copia.`, 'ok', 8000)
+  else if (ev.kind === 'backup' && ev.auto && ev.ok === false) toast(`No se pudo hacer la copia automática de «${ev.name}»: ${ev.error || 'error'}`, 'warn', 12000)
   refreshSoon()
 }
 
-const STATUS = {
+export const STATUS = {
   starting: ['busy', 'Arrancando…'], running: ['on', 'Encendido'], stopping: ['busy', 'Apagando…'], stopped: ['', 'Apagado'], error: ['bad', 'Con problemas']
 }
 const KIND = { jar: 'Java', script: 'script', exe: 'programa' }
@@ -59,75 +62,59 @@ export function gameByPort(port, name = '') {
   return g || null
 }
 
-const addrOf = (s) => `localhost:${s.port}`
+export const addrOf = (s) => `localhost:${s.port}`
 
-function copy(text) { navigator.clipboard?.writeText(text).then(() => toast('Copiado: ' + text, 'ok', 2500)).catch(() => {}) }
+export function copy(text) { navigator.clipboard?.writeText(text).then(() => toast('Copiado: ' + text, 'ok', 2500)).catch(() => {}) }
 
-async function act(fn) { try { await fn() } catch (e) { fail(e) } refreshServers() }
+/** Ejecuta una acción de la persona: un fallo sale como aviso y la vista se refresca siempre. */
+export async function act(fn) { try { await fn() } catch (e) { fail(e) } refreshServers() }
 
-const sw = (on, attrs, onclick) => h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(!!on), ...attrs, onclick }, h('span.knob'))
+export const sw = (on, attrs, onclick) => h('button.switch' + (on ? '.on' : ''), { type: 'button', role: 'switch', 'aria-checked': String(!!on), ...attrs, onclick }, h('span.knob'))
 
-/** Un servidor: franja de estado con el botón grande (encender/apagar), y debajo lo que se necesita saber en filas. */
-function panel(s) {
+export const openPanel = (id) => { nav.id = id; redraw() }
+
+/** Una tarjeta de la lista: el estado de un vistazo, encender/apagar y la puerta al panel completo. */
+function card(s) {
   const [kind, label] = STATUS[s.status] || ['', s.status]
   const on = s.status === 'running'
   const idle = s.status === 'stopped' || s.status === 'error'
-  const busyNow = s.status === 'starting' || s.status === 'stopping'
-  const open = s.open && !s.roomGone
   const players = on ? s.players : []
-  const sub = [s.gameName, s.version ? 'versión ' + s.version : null, s.kind === 'jar' && s.file ? s.file : null].filter(Boolean)
-  const big = idle
-    ? h('button.sv-big.go', { dataset: { srvStart: s.id }, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStart(s.id)) } }, icon('power', 18), s.status === 'error' ? 'Reintentar' : 'Encender')
-    : h('button.sv-big.stop', { dataset: { srvStop: s.id }, disabled: s.status === 'stopping' || undefined, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStop(s.id)) } }, icon('stop', 16), on ? 'Apagar' : s.status === 'stopping' ? 'Apagando…' : 'Parar')
-  const row = (k, ...v) => h('div.sv-row', h('div.sv-k', k), h('div.sv-v', ...v))
-  return h('div.sv.' + (kind || 'off'), { dataset: { server: s.id, status: s.status } },
-    h('div.sv-banner',
-      gameIcon(s.game || 'other', 48),
-      h('div.sv-id', h('div.sv-name', s.name), h('div.sv-sub', sub.join(' · '))),
-      h('div.sv-state', h('i.dot'), h('span', label)),
-      big),
-    s.status === 'starting' && h('div.sv-progress', h('div.srv-bar.indet', h('i')), h('div.sv-hint', 'Algunos juegos tardan un minuto o más en arrancar.')),
-    s.status === 'error' && h('div.sv-alert', icon('warn', 16), h('span', s.error || 'Algo ha fallado.')),
-    s.note && h('div.sv-hint.pad', s.note),
-    h('div.sv-rows',
-      on && row('Dirección', h('div.srv-join', h('code', addrOf(s)), h('button.btn.secondary.small', { onclick: () => copy(addrOf(s)) }, icon('copy', 14), 'Copiar')),
-        h('div.sv-hint', s.tip || 'Para jugar tú, conéctate a esa dirección.')),
-      on && row('Jugadores', h('div.sv-count', h('b', String(s.online ?? players.length)), s.max ? h('span', ` de ${s.max} jugadores`) : h('span', s.online === 1 ? ' jugador' : ' jugadores')),
-        players.length ? h('div.sv-players', 'Dentro: ', ...players.slice(0, 8).map((n) => h('span.sv-chip', n)), players.length > 8 && h('span.muted', ` y ${players.length - 8} más`)) : h('div.sv-hint', 'Nadie dentro todavía.')),
-      !s.roomGone && row('Sala', h('div.sv-share',
-        sw(s.open, { dataset: { srvOpen: s.id }, disabled: s.status === 'stopping' || undefined }, () => act(() => window.humble.gsOpen(s.id, !s.open))),
-        h('div',
-          h('div.sv-t', s.open ? 'Abierto a la sala' : 'Solo para ti'),
-          on && s.shared ? h('div.sv-hint.ok', { dataset: { shared: s.id } }, icon('check', 13), `Abierto a «${s.roomName}»: tus amigos entran con «Unirme».`)
-            : on && s.shareError ? h('div.sv-hint.bad', 'No se pudo abrir a la sala: ' + s.shareError)
-              : on && open ? h('div.sv-hint', 'Abriéndolo a la sala…')
-                : h('div.sv-hint', s.open ? 'Se abrirá a tus amigos al encenderlo.' : 'Ábrelo para que entren tus amigos.')))),
-      s.roomGone && h('div.sv-alert', icon('warn', 16), h('span', 'La sala de este servidor ya no está: no se puede abrir a nadie.'))),
-    h('details.srv-more', { open: moreOpen.has(s.id) || undefined, ontoggle: (e) => { e.currentTarget.open ? moreOpen.add(s.id) : moreOpen.delete(s.id) } },
-      h('summary', 'Más opciones'),
-      h('div.srv-actions',
-        h('button.btn.secondary.small', { onclick: () => act(() => window.humble.gsFolder(s.id)) }, icon('folder', 14), 'Abrir la carpeta'),
-        h('button.btn.secondary.small', { onclick: () => { watching.has(s.id) ? watching.delete(s.id) : watching.add(s.id); refreshServers() } }, watching.has(s.id) ? 'Ocultar el registro' : 'Ver el registro'),
-        removing === s.id
-          ? [h('span.srv-sub', 'Pchat deja de gestionarlo. Tu carpeta y tu mundo no se tocan.'), h('button.btn.danger.small', { dataset: { srvRemoveYes: s.id }, onclick: () => { removing = null; act(() => window.humble.gsRemove(s.id)) } }, 'Quitar'), h('button.btn.secondary.small', { onclick: () => { removing = null; redraw() } }, 'No')]
-          : h('button.btn.secondary.small', { dataset: { srvRemove: s.id }, onclick: () => { removing = s.id; redraw() } }, 'Quitar de Pchat…')),
-      watching.has(s.id) && h('pre.srv-log', (LOGS.get(s.id) || []).slice(-80).join('\n') || 'Aún no hay nada en el registro.'),
-      h('div.srv-sub', `Carpeta: ${s.dir}`),
-      h('div.srv-sub', `Puerto ${s.port} (${s.protos.join(' y ').toUpperCase()})${s.kind === 'jar' ? ` · memoria ${(s.ramMb / 1024).toFixed(s.ramMb % 1024 ? 1 : 0)} GB` : ''}${s.args.length ? ` · argumentos: ${s.args.join(' ')}` : ''}`)))
+  const open = s.open && !s.roomGone
+  const btn = idle
+    ? h('button.svc-btn.go', { type: 'button', dataset: { srvStart: s.id }, onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; act(() => window.humble.gsStart(s.id)) } }, oi('power', 16), s.status === 'error' ? 'Reintentar' : 'Encender')
+    : h('button.svc-btn.stop', { type: 'button', dataset: { srvStop: s.id }, disabled: s.status === 'stopping' || undefined, onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; act(() => window.humble.gsStop(s.id)) } }, oi('stop', 15), on ? 'Apagar' : s.status === 'stopping' ? 'Apagando…' : 'Parar')
+  return h('div.svc.' + (kind || 'off'), {
+    dataset: { server: s.id, status: s.status }, tabIndex: 0, role: 'button', 'aria-label': `Administrar «${s.name}»`,
+    onclick: (e) => { if (!e.target.closest('button,.switch,code')) openPanel(s.id) },
+    onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openPanel(s.id) } }
+  },
+  h('div.svc-top', gameIcon(s.game || 'other', 50), h('div.svc-id', h('div.svc-name', { title: s.name }, s.name), h('div.svc-meta', h('span.pill.' + (kind || 'off'), h('i'), label), h('span.svc-sub', s.gameName)))),
+  h('div.svc-body',
+    s.status === 'starting' && [h('div.srv-bar.indet', h('i')), h('div.svc-hint', 'Algunos juegos tardan un minuto o más en arrancar.')],
+    s.status === 'error' && h('div.alert.bad', oi('warn', 16), h('span', s.error || 'Algo ha fallado.')),
+    on && h('div.srv-join', h('code', addrOf(s)), h('button.mini', { type: 'button', onclick: () => copy(addrOf(s)) }, oi('copy', 14), 'Copiar')),
+    on && h('div.svc-count', h('b', String(s.online ?? players.length)), s.max ? h('span', ` de ${s.max} jugadores`) : h('span', s.online === 1 ? ' jugador' : ' jugadores'),
+      players.length > 0 && h('div.svc-who', ...players.slice(0, 6).map((n) => h('span.svc-chip', n)), players.length > 6 && h('span.svc-hint', `y ${players.length - 6} más`))),
+    on && s.shared && h('div.svc-share', { dataset: { shared: s.id } }, oi('check', 14), `Abierto a «${s.roomName}»: tus amigos entran con «Unirme».`),
+    on && !s.shared && s.shareError && h('div.svc-hint.bad', 'No se pudo abrir a la sala: ' + s.shareError),
+    on && !s.shared && !s.shareError && open && h('div.svc-hint', 'Abriéndolo a la sala…'),
+    idle && s.status !== 'error' && h('div.svc-hint', s.backups?.count ? `${s.backups.count} ${s.backups.count === 1 ? 'copia' : 'copias'} de seguridad` : 'Apagado. Enciéndelo cuando quieras jugar.'),
+    s.roomGone && h('div.alert', oi('warn', 16), h('span', 'La sala de este servidor ya no está: no se puede abrir a nadie.'))),
+  h('div.svc-foot', btn, h('span.grow'), h('button.svc-btn', { type: 'button', dataset: { srvManage: s.id }, onclick: () => openPanel(s.id) }, oi('sliders', 15), 'Administrar')))
 }
 
 /** Los servidores de «Tus servidores» (y, si no hay ninguno, la invitación a crear uno). */
 export function serversSection() {
-  const newBtn = (cls = 'btn.green.big', text = 'Crear mi servidor') => h('button.' + cls, { dataset: { srvNew: '1' }, onclick: () => openCreate() }, icon('plus', 18), text)
+  const newBtn = (cls = 'btn.green.big', text = 'Crear mi servidor') => h('button.' + cls, { type: 'button', dataset: { srvNew: '1' }, onclick: () => openCreate() }, oi('plus', 18), text)
   if (!GS.servers.length) {
-    return h('div.sv-empty', { dataset: { srvEmpty: '1' } },
-      h('div.sv-empty-icons', ...['minecraft', 'terraria', 'valheim', 'factorio'].map((g) => gameIcon(g, 44))),
+    return h('div.svc-empty', { dataset: { srvEmpty: '1' } },
+      h('div.svc-empty-icons', ...['minecraft', 'terraria', 'valheim', 'factorio'].map((g) => gameIcon(g, 48))),
       h('h3', 'Enciende tu servidor desde Pchat'),
-      h('p', 'Minecraft, Terraria, Valheim… Pchat lo enciende, lo apaga y lo abre a tu sala. Puedes dejar que lo instale por ti (Minecraft) o usar la carpeta del servidor que ya tengas.'),
+      h('p', 'Minecraft, Terraria, Valheim… Pchat lo enciende, lo apaga, hace copias de seguridad y lo abre a tu sala. Puedes dejar que lo instale por ti (Minecraft) o usar la carpeta del servidor que ya tengas.'),
       newBtn())
   }
-  return h('div', h('div.sv-list', ...GS.servers.map(panel)),
-    GS.servers.length < 5 && h('div.srv-foot', newBtn('btn.secondary.small', 'Añadir otro servidor')))
+  return h('div.svc-grid', ...GS.servers.map(card),
+    GS.servers.length < 5 && h('button.svc.add', { type: 'button', dataset: { srvNew: '1' }, onclick: () => openCreate() }, oi('plus', 30), 'Añadir otro servidor'))
 }
 
 // ───────────── Crear: asistente ─────────────
@@ -174,7 +161,7 @@ export function openCreate() {
   const chooseWay = () => {
     const g = GS.games.find((x) => x.id === game)
     const canAuto = game === 'minecraft'
-    const way = (cls, ico, title, text, attrs, onclick) => h('button.wz-way' + cls, { ...attrs, onclick }, h('div.wz-way-ico', icon(ico, 22)), h('div', h('div.wz-way-t', title), h('div.wz-way-s', text)))
+    const way = (cls, ico, title, text, attrs, onclick) => h('button.wz-way' + cls, { ...attrs, onclick }, h('div.wz-way-ico', oi(ico, 22)), h('div', h('div.wz-way-t', title), h('div.wz-way-s', text)))
     box.replaceChildren(
       h('div.modal-body',
         h('div.wz-head', gameIcon(game, 48), h('div', h('h2', g ? g.name : 'Otro juego'), h('p.muted', 'Elige cómo quieres tener el servidor.'))),
@@ -301,9 +288,9 @@ function showCreate(first, chosen) {
             h('p.muted', { dataset: { srvFolder: '1' } }, view.installed ? 'Instalado por Pchat. Solo falta ponerle nombre.' : view.game ? `Reconocido en «${view.folder}».` : `No he reconocido el juego de «${view.folder}»: dime cuál es abajo.`))),
         view.candidates.length
           ? h('label.field', 'Se arranca con', h('div.row', cand, h('button.btn.secondary.small', { type: 'button', dataset: { f: 'srvPickFile' }, onclick: async () => { try { view = await window.humble.gsPickFile(view.pick); d.cand = 0; build(); sync() } catch (e) { fail(e) } } }, 'Otro archivo…')))
-          : h('div.sv-alert', { dataset: { srvNoFile: '1' } }, icon('warn', 16), h('div', 'No encuentro cómo se arranca este servidor. Elige tú el archivo (un programa, un .bat/.sh o un .jar). ',
+          : h('div.alert', { dataset: { srvNoFile: '1' } }, oi('warn', 16), h('div', 'No encuentro cómo se arranca este servidor. Elige tú el archivo (un programa, un .bat/.sh o un .jar). ',
             h('button.btn.secondary.small', { type: 'button', dataset: { f: 'srvPickFile' }, onclick: async () => { try { view = await window.humble.gsPickFile(view.pick); d.cand = 0; build(); sync() } catch (e) { fail(e) } } }, 'Elegir archivo…'))),
-        view.needsJava && jar && h('div.sv-alert', { dataset: { srvNoJava: '1' } }, icon('warn', 16), h('span', 'Este servidor es un .jar y hace falta Java, que no encuentro en tu equipo. Instálalo antes de encenderlo (por ejemplo OpenJDK 21 o más nuevo).')),
+        view.needsJava && jar && h('div.alert', { dataset: { srvNoJava: '1' } }, oi('warn', 16), h('span', 'Este servidor es un .jar y hace falta Java, que no encuentro en tu equipo. Instálalo antes de encenderlo (por ejemplo OpenJDK 21 o más nuevo).')),
         !view.game || !g ? h('label.field', 'Juego', gameSel) : null,
         h('label.field', 'Nombre', name),
         !(d.game && g) ? h('label.field', 'Puerto del servidor', port, h('span.muted.srv-note', ' El número que usa el juego (en su configuración o en su documentación).')) : null,

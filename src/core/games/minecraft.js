@@ -99,4 +99,114 @@ function ping(port, { host = '127.0.0.1', timeoutMs = 3000 } = {}) {
   })
 }
 
-module.exports = { id: 'minecraft', eulaUrl: EULA_URL, before, eulaAccepted, parseLine, ping, writeProperties }
+
+// ───────────── Administración (consola, jugadores, opciones) ─────────────
+const PLAYER = /^[A-Za-z0-9_.]{1,20}$/
+
+/** Opciones de `server.properties` que la persona puede cambiar desde Pchat. Pchat fija aparte (en cada arranque) la dirección, el puerto, rcon y las cuentas. */
+const OPTIONS = Object.freeze([
+  { k: 'gamemode', label: 'Modo de juego', hint: 'El de quien entra por primera vez.', t: 'enum', def: 'survival', values: [['survival', 'Supervivencia'], ['creative', 'Creativo'], ['adventure', 'Aventura'], ['spectator', 'Espectador']] },
+  { k: 'difficulty', label: 'Dificultad', t: 'enum', def: 'easy', values: [['peaceful', 'Pacífico'], ['easy', 'Fácil'], ['normal', 'Normal'], ['hard', 'Difícil']] },
+  { k: 'pvp', label: 'Combate entre jugadores', t: 'bool', def: true },
+  { k: 'hardcore', label: 'Modo extremo', hint: 'Quien muere queda como espectador.', t: 'bool', def: false },
+  { k: 'allow-flight', label: 'Permitir volar', hint: 'Evita que echen a quien vuela con mods o con elytras lentas.', t: 'bool', def: false },
+  { k: 'allow-nether', label: 'Permitir el Nether', t: 'bool', def: true },
+  { k: 'spawn-monsters', label: 'Monstruos', t: 'bool', def: true },
+  { k: 'spawn-animals', label: 'Animales', t: 'bool', def: true },
+  { k: 'spawn-npcs', label: 'Aldeanos', t: 'bool', def: true },
+  { k: 'enable-command-block', label: 'Bloques de comandos', t: 'bool', def: false },
+  { k: 'force-gamemode', label: 'Forzar el modo de juego', hint: 'Cada vez que entran, aunque tuvieran otro.', t: 'bool', def: false },
+  { k: 'white-list', label: 'Lista blanca', hint: 'Solo entra quien está en la lista.', t: 'bool', def: false },
+  { k: 'view-distance', label: 'Distancia de visión', hint: 'En chunks. Menos = va más fluido.', t: 'int', def: 10, min: 3, max: 32 },
+  { k: 'simulation-distance', label: 'Distancia de simulación', t: 'int', def: 10, min: 3, max: 32 },
+  { k: 'spawn-protection', label: 'Protección del inicio', hint: 'Radio en bloques donde solo los operadores construyen.', t: 'int', def: 16, min: 0, max: 64 },
+  { k: 'motd', label: 'Mensaje de la lista de servidores', t: 'text', def: '', max: 60 }
+])
+const OPTION = new Map(OPTIONS.map((o) => [o.k, o]))
+
+function readProps(dir) {
+  const m = new Map()
+  try { for (const line of fs.readFileSync(path.join(dir, 'server.properties'), 'utf8').split(/\r?\n/)) { const x = /^([^#=\s][^=]*)=(.*)$/.exec(line); if (x) m.set(x[1].trim(), x[2]) } } catch {}
+  return m
+}
+
+/** Las opciones con su valor actual (o el de fábrica si el archivo aún no existe). */
+function readOptions(dir) {
+  const p = readProps(dir)
+  return OPTIONS.map((o) => {
+    const raw = p.get(o.k)
+    let value = o.def
+    if (raw !== undefined) {
+      if (o.t === 'bool') value = raw.trim() === 'true'
+      else if (o.t === 'int') { const n = parseInt(raw, 10); value = Number.isFinite(n) ? Math.max(o.min, Math.min(o.max, n)) : o.def } else if (o.t === 'enum') value = o.values.some(([v]) => v === raw.trim()) ? raw.trim() : o.def
+      else value = raw.slice(0, o.max)
+    }
+    return { k: o.k, label: o.label, hint: o.hint || null, t: o.t, values: o.values || null, min: o.min ?? null, max: o.max ?? null, value }
+  })
+}
+
+/** Cambia opciones (solo las de la lista, con su tipo y rango) y conserva el resto del archivo tal cual. Se aplican al reiniciar el servidor. */
+function writeOptions(dir, patch) {
+  if (!patch || typeof patch !== 'object') throw new Error('Datos no válidos.')
+  const set = new Map()
+  for (const [k, v] of Object.entries(patch)) {
+    const o = OPTION.get(k)
+    if (!o) throw new Error('Esa opción no se puede cambiar desde aquí.')
+    if (o.t === 'bool') { if (typeof v !== 'boolean') throw new Error('Valor no válido.'); set.set(k, String(v)) } else if (o.t === 'int') { if (!Number.isInteger(v) || v < o.min || v > o.max) throw new Error(`«${o.label}» va de ${o.min} a ${o.max}.`); set.set(k, String(v)) } else if (o.t === 'enum') { if (!o.values.some(([x]) => x === v)) throw new Error('Valor no válido.'); set.set(k, v) } else { if (typeof v !== 'string') throw new Error('Valor no válido.'); set.set(k, v.replace(/[\u0000-\u001f\\]/g, ' ').slice(0, o.max)) }
+  }
+  const file = path.join(dir, 'server.properties')
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8') } catch {}
+  const lines = text ? text.split(/\r?\n/) : []
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
+  const seen = new Set()
+  const out = lines.map((line) => {
+    const x = /^([^#=\s][^=]*)=(.*)$/.exec(line)
+    if (x && set.has(x[1].trim())) { seen.add(x[1].trim()); return `${x[1].trim()}=${set.get(x[1].trim())}` }
+    return line
+  })
+  for (const [k, v] of set) if (!seen.has(k)) out.push(`${k}=${v}`)
+  fs.writeFileSync(file, out.join('\n') + '\n')
+  return true
+}
+
+/** Listas de jugadores que guarda el propio servidor (solo lectura): lista blanca, operadores y expulsados. */
+function readLists(dir) {
+  const rd = (name, pick) => {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8').slice(0, 2_000_000))
+      return (Array.isArray(j) ? j : []).slice(0, 500).map(pick).filter(Boolean)
+    } catch { return [] }
+  }
+  const nm = (x) => (typeof x?.name === 'string' && PLAYER.test(x.name) ? x.name : null)
+  return {
+    whitelist: rd('whitelist.json', nm),
+    ops: rd('ops.json', nm),
+    banned: rd('banned-players.json', (x) => (nm(x) ? { name: x.name, reason: typeof x.reason === 'string' ? x.reason.replace(/[\u0000-\u001f]/g, ' ').slice(0, 80) : '' } : null))
+  }
+}
+
+const ADMIN_ACTIONS = new Map([['kick', 'kick'], ['ban', 'ban'], ['pardon', 'pardon'], ['op', 'op'], ['deop', 'deop'], ['wl-add', 'whitelist add'], ['wl-remove', 'whitelist remove']])
+
+/** Una acción sobre un jugador → la orden que se escribe en la consola. Lanza si el nombre o la acción no valen. */
+function adminCommand(action, name) {
+  if (typeof name !== 'string' || !PLAYER.test(name)) throw new Error('Ese nombre de jugador no vale.')
+  const c = ADMIN_ACTIONS.get(action) // un Map: una acción como «__proto__» no puede colarse
+  if (!c) throw new Error('Acción no válida.')
+  return `${c} ${name}`
+}
+
+/** Atajos de la consola. */
+const QUICK = Object.freeze([
+  { id: 'save', label: 'Guardar el mundo', cmd: 'save-all', icon: 'save' },
+  { id: 'day', label: 'Hacer de día', cmd: 'time set day', icon: 'sun' },
+  { id: 'clear', label: 'Despejar el tiempo', cmd: 'weather clear', icon: 'cloud' },
+  { id: 'list', label: 'Quién está conectado', cmd: 'list', icon: 'users' }
+])
+
+/** Cómo congelar el guardado mientras se hace una copia en caliente. */
+const SNAPSHOT = Object.freeze({ off: 'save-off', flush: 'save-all flush', on: 'save-on', done: /Saved the (game|world)|Saved the world/ })
+
+const CAPS = Object.freeze({ players: true, options: true, count: true, quick: QUICK, snapshot: true })
+
+module.exports = { id: 'minecraft', eulaUrl: EULA_URL, before, eulaAccepted, parseLine, ping, writeProperties, OPTIONS, readOptions, writeOptions, readLists, adminCommand, PLAYER, SNAPSHOT, CAPS }
