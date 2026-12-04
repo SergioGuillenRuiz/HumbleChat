@@ -25,7 +25,7 @@ const LIMITS = {
   blobChunk: 48 * 1024
 }
 
-const PROTOCOL = 5 // 2: eventos firmados · 3: editar, reaccionar y responder · 4: canales, fijados, directos, avatares, vistas previas, archivos · 5: gobierno de la sala (votaciones, representantes, llave por épocas; rpr/rsg, presencia y señales retransmitidas, son aditivos y no cambian la versión)
+const PROTOCOL = 6 // 2: eventos firmados · 3: editar, reaccionar y responder · 4: canales, fijados, directos, avatares, vistas previas, archivos · 5: gobierno de la sala (votaciones, representantes, llave por épocas; rpr/rsg, presencia y señales retransmitidas, son aditivos y no cambian la versión) · 6: los directos nuevos llevan una etiqueta (`tag`) en vez del destinatario en claro (`to`): una versión anterior los descartaría y se le quedaría un hueco en la cadena de su autor
 
 // Servidores STUN públicos para WebRTC (voz). No hay TURN: necesitaría un servidor.
 const ICE_SERVERS = [

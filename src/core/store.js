@@ -17,6 +17,7 @@ const { cleanGov } = require('./gov')
 const { Vault } = require('./vault')
 
 const HEX64 = /^[0-9a-f]{64}$/
+const HEX32 = /^[0-9a-f]{32}$/
 const EVENT_ID = /^[0-9a-f]{64}:\d{1,10}$/
 const CHAN_ID = /^[a-z0-9-]{1,32}$/
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/
@@ -101,8 +102,16 @@ function cleanEvent(e) {
     try { if (!/^https?:$/.test(new URL(e.url).protocol)) return null } catch { return null }
     Object.assign(ev, { x: e.x, url: e.url, title: e.title, desc: e.desc, site: e.site })
   } else if (e.t === 'dm') {
-    if (!HEX64.test(e.to) || e.to === e.a || !str(e.box, 12000) || e.box.length < 40 || !B64.test(e.box)) return null
-    ev.to = e.to
+    if (!str(e.box, 12000) || e.box.length < 40 || !B64.test(e.box)) return null
+    // Destinatario en claro (`to`, versiones anteriores) o etiqueta que solo reconocen los dos extremos (`tag`): exactamente una de las dos
+    if ((e.to === undefined) === (e.tag === undefined)) return null
+    if (e.to !== undefined) {
+      if (!HEX64.test(e.to) || e.to === e.a) return null
+      ev.to = e.to
+    } else {
+      if (!HEX32.test(e.tag)) return null
+      ev.tag = e.tag
+    }
     ev.box = e.box
   } else if (e.t === 'gov') {
     const g = cleanGov(e)
@@ -130,7 +139,8 @@ class Store {
     this.chans = new Map(CHANNELS.map((c) => [c.id, { def: c, k: c.type, first: null, cur: null }])) // canales: predefinidos + creados
     this.pins = new Map() // id del mensaje -> evento pin más reciente
     this.embeds = new Map() // id del mensaje -> vista previa (la última de su autor)
-    this.dms = new Map() // "a:b" (ordenado) -> mensajes directos ordenados (cifrados)
+    this.dms = new Map() // "a:b" (ordenado) -> mensajes directos ordenados (cifrados); solo los que son de la persona (los de las demás parejas no se pueden ni ubicar)
+    this.dmTo = null // (ev) => destinatario | null: lo pone el nodo (solo él, con su clave, reconoce a quién va un directo con etiqueta)
     this.gov = [] // eventos de gobierno (se derivan en gov.js)
     this.hide = null // (ev) => bool: mensajes que no se enseñan (de quien está callado o expulsado); lo pone el nodo
     this.deleted = new Set() // ids borrados (aunque aún no haya llegado el msg)
@@ -228,12 +238,13 @@ class Store {
     else if (ev.t === 'msg') {
       if (!this.deleted.has(id)) this._place(this.chan.get(ev.ch) || this.chan.set(ev.ch, []).get(ev.ch), ev)
     } else if (ev.t === 'dm') {
-      if (!this.deleted.has(id)) this._place(this._thread(ev.a, ev.to), ev)
+      this.placeDm(ev)
     } else if (ev.t === 'del') {
       if (ev.x.startsWith(ev.a + ':')) { // solo puedes borrar lo tuyo
         this.deleted.add(ev.x)
         const target = this.events.get(ev.x)
-        const list = target && (target.t === 'msg' ? this.chan.get(target.ch) : target.t === 'dm' ? this._thread(target.a, target.to) : null)
+        const dmTo = target && target.t === 'dm' ? this.toOf(target) : null
+        const list = target && (target.t === 'msg' ? this.chan.get(target.ch) : dmTo ? this._thread(target.a, dmTo) : null)
         const i = list ? list.indexOf(target) : -1
         if (i >= 0) list.splice(i, 1)
       }
@@ -273,6 +284,21 @@ class Store {
     list.splice(i, 0, ev)
   }
 
+  /** A quién va un directo: el destinatario en claro (versiones anteriores) o, con etiqueta, lo que averigua el nodo (null si no es de la persona). */
+  toOf(ev) { return ev.to ?? (this.dmTo ? this.dmTo(ev) : null) }
+
+  /** Mete un directo en la conversación de la persona; si no se sabe (aún) a quién va, no se ubica (se vuelve a intentar con `placeDm`). */
+  placeDm(ev) {
+    const id = idOf(ev)
+    if (this.deleted.has(id)) return false
+    const to = this.toOf(ev)
+    if (!to) return false
+    const list = this._thread(ev.a, to)
+    if (list.includes(ev)) return false
+    this._place(list, ev)
+    return true
+  }
+
   _thread(x, y) {
     const k = x < y ? `${x}:${y}` : `${y}:${x}`
     return this.dms.get(k) || this.dms.set(k, []).get(k)
@@ -302,8 +328,9 @@ class Store {
     const out = new Map()
     for (const list of this.dms.values()) {
       const last = list[list.length - 1]
-      if (!last || (last.a !== me && last.to !== me)) continue
-      out.set(last.a === me ? last.to : last.a, last)
+      const to = last && this.toOf(last)
+      if (!last || (last.a !== me && to !== me)) continue
+      out.set(last.a === me ? to : last.a, last)
     }
     return out
   }
