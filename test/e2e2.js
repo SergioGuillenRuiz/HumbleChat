@@ -511,23 +511,24 @@ async function utilidades() {
 
     // Ruleta con una opción añadida a mano
     await abrir(a, 'Ruleta')
-    const chips = await a.page.locator('.modal .chip').allTextContents()
+    const chips = await a.page.locator('.util-panel .chip').allTextContents()
     if (chips.length !== 2 || !chips.includes('Ana') || !chips.includes('Beto')) throw new Error('la ruleta debería traer un hueco por cada persona de la llamada: ' + chips)
-    await a.page.fill('.modal input.text', 'Pizza'); await a.page.keyboard.press('Enter')
-    if ((await a.page.locator('.modal .chip').count()) !== 3) throw new Error('no se añadió la opción a mano')
+    await a.page.fill('.util-panel input.text', 'Pizza'); await a.page.keyboard.press('Enter')
+    if ((await a.page.locator('.util-panel .chip').count()) !== 3) throw new Error('no se añadió la opción a mano')
     await a.page.locator('[data-go="wheel"]').click()
     const [ra, rb] = [await resultado(a, 'wheel'), await resultado(b, 'wheel')]
     if (ra !== rb) throw new Error(`la ruleta no cae igual para todos: ${ra} / ${rb}`)
     if (!['Ana', 'Beto', 'Pizza'].includes(ra)) throw new Error('ganador desconocido: ' + ra)
+    for (const p of [a, b]) if ((await count(p, '.stage.util-stage .util-result')) !== 1 || (await count(p, '.modal-bg')) !== 0) throw new Error('la ruleta debe verse EN la sala (escenario de la llamada), no en una ventana flotante')
     ok(`ruleta: un hueco por persona de la llamada y una opción propia; a los dos les cae en «${ra}»`)
     await cerrar(a); await cerrar(b)
 
     // Con una sola opción no gira
     await abrir(a, 'Ruleta')
-    await a.page.locator('.modal .chip', { hasText: 'Beto' }).click()
+    await a.page.locator('.util-panel .chip', { hasText: 'Beto' }).click()
     await a.page.locator('[data-go="wheel"]').click()
     await a.page.locator('.toast', { hasText: 'al menos 2' }).waitFor({ timeout: 5000 })
-    await a.page.keyboard.press('Escape')
+    await a.page.locator('[data-util=close]').click()
     ok('con menos de 2 opciones avisa en vez de girar')
 
     // Equipos
@@ -548,7 +549,7 @@ async function utilidades() {
 
     // Dado y orden
     await abrir(a, 'Dado')
-    await a.page.selectOption('.modal select >> nth=0', '20'); await a.page.selectOption('.modal select >> nth=1', '3')
+    await a.page.selectOption('.util-panel select >> nth=0', '20'); await a.page.selectOption('.util-panel select >> nth=1', '3')
     await a.page.locator('[data-go="dice"]').click()
     const [da, db] = [await resultado(a, 'dice'), await resultado(b, 'dice')]
     if (da !== db || da.split(',').length !== 3 || da.split(',').some((x) => +x < 1 || +x > 20)) throw new Error('dado: ' + da + ' / ' + db)

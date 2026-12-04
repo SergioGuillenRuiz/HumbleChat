@@ -5,7 +5,7 @@ import { state, bus, channel } from '../state.js'
 import { voice, isMuted } from '../voice.js'
 import { openVolumeMenu } from './overlays.js'
 import { openProfile } from './popout.js'
-import { openToolsMenu } from './tools.js'
+import { openToolsMenu, utilShown, utilStage } from './tools.js'
 import { toggleMusic, musicInfo } from './music.js'
 import { boardShown, boardStage } from './board.js'
 import { attachVideo, controlButton, hostStrip, guardWatching, controlling } from './control.js'
@@ -66,7 +66,9 @@ export function render() {
   }
 
   let stage
-  if (joined && boardShown()) {
+  if (joined && utilShown()) {
+    stage = utilStage(h('div.strip', ...inside.map((m) => tile(m, true))))
+  } else if (joined && boardShown()) {
     stage = boardStage(h('div.strip', ...inside.map((m) => tile(m, true))))
   } else if (watched) {
     if (!video) { video = liveVideo('', (live) => { const w = root?.querySelector('.theater-wait'); if (w) w.classList.toggle('hidden', live) }); attachVideo(video) }
