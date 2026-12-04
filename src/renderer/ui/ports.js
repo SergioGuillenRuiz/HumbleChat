@@ -2,13 +2,14 @@
 // Todo viaja por la conexión cifrada que ya hay entre los miembros: nada de abrir puertos en el router ni de VPN, y nadie ve la IP de nadie.
 // La confirmación de COMPARTIR la da el diálogo nativo del sistema (src/main/portmain.js): esta pantalla solo pide.
 import { h, fill, fmtBytes } from '../util.js'
-import { icon } from '../icons.js'
+import { oi } from '../ownicons.js'
 import { gameIcon } from '../gameicons.js'
 import { state, bus } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
 import * as H from '../hostpicklogic.js'
-import { serversSection, refreshServers, serversInfo, managedSharedPorts, onServersChange, gameByPort } from './servers.js'
+import { serversSection, refreshServers, serversInfo, managedSharedPorts, onServersChange, gameByPort, GS } from './servers.js'
+import { serverWorkspace, closeWorkspace } from './serverpanel.js'
 
 const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
 const S = { accept: true, shares: [], offers: [], others: [] }
@@ -57,7 +58,7 @@ export function portsChip() {
   if (i.waiting) parts.push(`${i.waiting} ${i.waiting === 1 ? 'oferta' : 'ofertas'}`)
   if (i.others) parts.push(`${i.others} en otras salas`)
   return h('div.cp-ports' + (i.sharing || i.others || i.servers ? '.live' : ''), { tip: 'Abrir «Jugar juntos»', tipPos: 'top', dataset: { portsChip: '1' }, onclick: () => openPorts() },
-    icon('gamepad', 14), h('span.cp-ports-t', parts.join(' · ')))
+    oi('gamepad', 14), h('span.cp-ports-t', parts.join(' · ')))
 }
 
 /** Novedades del núcleo: una oferta, una retirada, alguien que se conecta a lo que compartes. */
@@ -94,8 +95,8 @@ export function openPorts() {
   el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
   const body = h('div.modal-body')
   let poll = null
-  const shut = () => { clearInterval(poll); render = null; close() }
-  el.addEventListener('dismiss', () => { clearInterval(poll); render = null })
+  const shut = () => { clearInterval(poll); render = null; closeWorkspace(); close() }
+  el.addEventListener('dismiss', () => { clearInterval(poll); render = null; closeWorkspace() })
   el.append(h('div.modal.wide.ports', { dataset: { portsModal: '1' } }, body,
     h('div.modal-foot', h('button.btn.brand', { onclick: shut }, 'Cerrar'))))
   render = () => { if (document.body.contains(el)) draw(body) }
@@ -106,32 +107,40 @@ export function openPorts() {
   tick()
 }
 
+/** Un apartado del cuadro: icono, título, cuántos hay y su contenido. */
+const section = (icon, title, content, count) => h('section.jj-sec', h('div.jj-h', oi(icon, 16), h('h3', title), count ? h('span.cnt', String(count)) : null), content)
+
 function draw(body) {
+  // el panel de un servidor se crea una vez y se actualiza en su sitio: no se redibuja ni se pierde lo que se está tecleando
+  const ws = serverWorkspace()
+  body.parentElement?.classList.toggle('ws-on', !!ws)
+  if (ws) {
+    if (body.firstChild !== ws || body.childNodes.length !== 1) body.replaceChildren(ws)
+    return
+  }
   const typing = document.activeElement && body.contains(document.activeElement) && ['INPUT', 'SELECT'].includes(document.activeElement.tagName)
   if (typing) return // no se pisa lo que se está escribiendo (un redibujado le quitaría el foco al campo)
   const detected = (DET?.games || []).filter((g) => !g.shared)
   const managed = managedSharedPorts()
   const own = S.shares.filter((s) => !managed.has(s.port)) // lo de los servidores de Pchat ya sale en su tarjeta
-  fill(body,
-    h('h2', 'Jugar juntos'),
-    h('p.muted', 'Juega con tus amigos sin abrir puertos ni montar una VPN: todo va cifrado entre vosotros y nadie ve la dirección de nadie. Si un amigo abre un servidor, te saldrá aquí con un botón «Unirme».'),
-    S.others.length > 0 && h('div.gov-note', 'También tienes cosas activas en otras salas: ' + S.others.map((o) => `«${o.room}»${o.shares ? ` (compartes ${o.shares})` : ''}${o.uses ? ` (usas ${o.uses})` : ''}`).join(', ') + '.'),
+  fill(body, h('div.jj',
+    h('header.jj-hero',
+      h('div.jj-hero-ico', oi('gamepad', 30)),
+      h('div', h('h2', 'Jugar juntos'),
+        h('p', 'Juega con tus amigos sin abrir puertos ni montar una VPN: todo va cifrado entre vosotros y nadie ve la dirección de nadie. Si un amigo abre un servidor, te saldrá aquí con un botón «Unirme».'))),
+    S.others.length > 0 && h('div.jj-note', 'También tienes cosas activas en otras salas: ' + S.others.map((o) => `«${o.room}»${o.shares ? ` (compartes ${o.shares})` : ''}${o.uses ? ` (usas ${o.uses})` : ''}`).join(', ') + '.'),
     // 1) lo que casi todo el mundo viene a hacer: unirse a un amigo… o montar el suyo
-    S.offers.length > 0 && h('h3', 'Te invitan a jugar'),
-    S.offers.length > 0 && offersList(),
-    h('h3', 'Tus servidores'),
-    serversSection(),
+    S.offers.length > 0 && section('globe', 'Te invitan a jugar', offersList(), S.offers.length),
+    section('server', 'Tus servidores', serversSection(), GS.servers.length),
     // 2) un servidor que la persona ya tenía abierto por su cuenta
-    detected.length > 0 && h('h3', 'Ya tienes un servidor abierto'),
-    detected.length > 0 && detectedList(),
-    own.length > 0 && h('h3', 'Lo que compartes'),
-    own.length > 0 && sharesList(own),
+    detected.length > 0 && section('bolt', 'Ya tienes un servidor abierto', detectedList()),
+    own.length > 0 && section('link', 'Lo que compartes', sharesList(own), own.length),
     !S.accept && h('p.muted', 'Tienes desactivadas las ofertas de tus amigos (Ajustes → Aplicación): no verás lo que compartan.'),
-    h('details.ports-adv', { dataset: { portsAdv: '1' }, open: draft.adv || undefined, ontoggle: (e) => { draft.adv = e.currentTarget.open } },
-      h('summary', 'Avanzado: compartir otro puerto y quién debería alojar'),
+    h('details.jj-adv', { dataset: { portsAdv: '1' }, open: draft.adv || undefined, ontoggle: (e) => { draft.adv = e.currentTarget.open } },
+      h('summary', oi('sliders', 16), 'Avanzado: compartir otro puerto y quién debería alojar', oi('chevd', 16)),
       shareForm(),
       h('h3', 'Quién debería alojar'),
-      hostPick()))
+      hostPick())))
 }
 
 // ───────────── Tu servidor (detectado) y unirse: un clic ─────────────
@@ -181,7 +190,7 @@ function detectedList() {
         h('div.pn-t', g.name, h('span.pn-tag', `${proto} · puerto ${g.port}`)),
         g.reachable
           ? h('div.pn-s', 'Lo has abierto tú por tu cuenta. Compártelo con toda la sala y tus amigos entran con «Unirme».')
-          : h('div.sv-alert', { style: { margin: '6px 0 0' } }, icon('warn', 16), h('span', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.'))),
+          : h('div.alert', oi('warn', 16), h('span', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.'))),
       btn && h('div.pn-act', btn))
   }))
 }
@@ -273,9 +282,9 @@ function offerCard(g) {
     down && h('div.pn-s', `${o.hostName} no está conectado ahora mismo: la oferta vuelve cuando se reconecte.`),
     !used.length && !down && h('div.pn-s', 'Pulsa «Unirme» y te digo a qué dirección conectarte en el juego.'),
     used.length > 0 && h('div.pn-addr.ports-addr', h('span.pn-s', 'En tu juego, conéctate a'), h('code', '127.0.0.1:' + port),
-      h('button.btn.secondary.small', { tip: 'Copiar la dirección', onclick: () => { navigator.clipboard?.writeText('127.0.0.1:' + port).then(() => toast('Copiado: 127.0.0.1:' + port, 'ok', 2500)).catch(() => {}) } }, icon('copy', 14), 'Copiar')),
+      h('button.btn.secondary.small', { tip: 'Copiar la dirección', onclick: () => { navigator.clipboard?.writeText('127.0.0.1:' + port).then(() => toast('Copiado: 127.0.0.1:' + port, 'ok', 2500)).catch(() => {}) } }, oi('copy', 14), 'Copiar')),
     used.length > 0 && o.tip && h('div.pn-s', o.tip),
-    used.some((x) => x.use.moved) && h('div.sv-alert', { style: { margin: '8px 0 0' } }, icon('warn', 16), h('span', `El puerto ${o.hint} ya estaba ocupado en tu equipo, así que se abrió otro: usa el número de arriba.`)),
+    used.some((x) => x.use.moved) && h('div.alert', oi('warn', 16), h('span', `El puerto ${o.hint} ya estaba ocupado en tu equipo, así que se abrió otro: usa el número de arriba.`)),
     used.length > 0 && h('div.pn-s', `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora · ${fmtBytes(used.reduce((n, x) => n + x.use.bytesIn + x.use.bytesOut, 0))} en total`))
   const btn = used.length
     ? h('button.btn.secondary.small', { dataset: { unuse: o.id }, onclick: async () => { for (const x of used) await window.humble.portsStopUse(x.hostId, x.id).catch(fail); refreshPorts() } }, 'Dejar de usar')
@@ -320,7 +329,7 @@ function hostPick() {
     h('div.hostpick-verdict', { dataset: { verdict: best?.id || '' } }, verdict),
     ranking.length > 1 && h('table.hostpick-table', h('thead', h('tr', h('th', 'Alojaría'), h('th', 'El que peor lo tiene'), h('th', 'Media'), h('th', 'Carga'))),
       h('tbody', ...ranking.map((r, i) => h('tr' + (best && r.id === best.id ? '.best' : ''), { dataset: { cand: r.id } },
-        h('td', (best && r.id === best.id ? '★ ' : '') + (r.id === state.me.id ? state.me.name + ' (tú)' : nameOf(r.id))),
+        h('td', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, best && r.id === best.id && oi('crown', 14), r.id === state.me.id ? state.me.name + ' (tú)' : nameOf(r.id))),
         h('td', r.complete ? h('span.' + gradeClass(r.max), msText(r.max)) : h('span.muted', 'sin datos de ' + r.missing.map(name).join(', '))),
         h('td', r.complete ? msText(r.mean) : '—'),
         h('td', r.load === null ? '—' : r.load + ' %'))))),
