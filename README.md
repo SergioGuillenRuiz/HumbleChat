@@ -61,11 +61,12 @@ La mayoría de los chats usan un **servidor central** donde pasan y se guardan t
 
 ### Votaciones: nadie manda
 
-Todos tienen el mismo rango. Se votan **admitir**, **callar** (10 min a 7 días), **silenciar** en llamadas, **echar**, **levantar** una sanción y **renovar la llave**.
+Todos tienen el mismo rango. Se votan **admitir**, **callar** (10 min a 7 días), **silenciar** en llamadas, **echar**, **levantar** una sanción, **renovar la llave** y las **reglas de la sala**.
 
 - **Mayoría**: más de la mitad de los miembros sin contar al afectado; caduca a los 7 días.
 - **Entrar**: quien llega con el código pide entrar solo y los miembros votan. Hasta ser admitido no se conecta con nadie ni recibe nada de la sala; su petición viaja firmada por un buzón de la red pública.
 - **Direcciones (IP)**: en una sala con votaciones solo se habla con miembros, así que quien no lo es (o fue echado) no obtiene ninguna conexión ni, por tanto, ninguna dirección, ni siquiera con una aplicación modificada.
+- **Reglas de la sala** (opcionales): todo está permitido hasta que se vota lo contrario. Se pueden prohibir (y volver a permitir) los adjuntos, el envío directo de archivos, compartir puertos, el control remoto de pantalla y escuchar música juntos. Panel «Votaciones» → «Reglas de la sala». Las cumplen las aplicaciones sin modificar.
 - **Representante**: solo vota por ti mientras estás desconectado; con tu aplicación abierta votas tú, y tu voto directo siempre gana. Sin cadenas.
 - **Echar**: la llave de la sala cambia sola y la reciben los miembros que se quedan; el historial se conserva porque cada mensaje va firmado por su autor.
 - **Límites**: callar y no enseñar nada a quien no es miembro lo cumplen las aplicaciones de los miembros; una aplicación modificada podría saltárselo. Quien lleva más de 30 días fuera necesita el código nuevo.

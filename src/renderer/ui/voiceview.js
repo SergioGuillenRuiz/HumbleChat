@@ -5,8 +5,8 @@ import { state, bus, channel } from '../state.js'
 import { voice, isMuted } from '../voice.js'
 import { openVolumeMenu } from './overlays.js'
 import { openProfile } from './popout.js'
-import { openToolsMenu } from './tools.js'
-import { toggleMusic, musicInfo } from './music.js'
+import { openToolsMenu, utilShown, utilStage } from './tools.js'
+import { toggleMusic, musicInfo, musicOn } from './music.js'
 import { boardShown, boardStage } from './board.js'
 import { attachVideo, controlButton, hostStrip, guardWatching, controlling } from './control.js'
 
@@ -66,7 +66,9 @@ export function render() {
   }
 
   let stage
-  if (joined && boardShown()) {
+  if (joined && utilShown()) {
+    stage = utilStage(h('div.strip', ...inside.map((m) => tile(m, true))))
+  } else if (joined && boardShown()) {
     stage = boardStage(h('div.strip', ...inside.map((m) => tile(m, true))))
   } else if (watched) {
     if (!video) { video = liveVideo('', (live) => { const w = root?.querySelector('.theater-wait'); if (w) w.classList.toggle('hidden', live) }); attachVideo(video) }
@@ -116,7 +118,7 @@ function controls() {
     h('button.round' + (v.deafened ? '.off' : ''), { tip: v.deafened ? 'Dejar de ensordecer (Ctrl+Mayús+D)' : 'Ensordecer (Ctrl+Mayús+D)', onclick: () => voice.toggleDeafen() }, icon(v.deafened ? 'headphonesOff' : 'headphones', 24)),
     h('button.round' + (v.cam ? '.on' : ''), { tip: v.cam ? 'Apagar cámara' : 'Encender cámara', onclick: () => voice.toggleCamera() }, icon(v.cam ? 'camera' : 'cameraOff', 24)),
     h('button.round' + (v.sharing ? '.on' : ''), { tip: v.sharing ? 'Dejar de compartir pantalla' : 'Compartir pantalla', onclick: () => (v.sharing ? voice.stopShare() : voice.startShare()) }, icon('screen', 24)),
-    h('button.round' + (mu.listening ? '.on' : '') + (mu.ping ? '.ping' : ''), {
+    musicOn() && h('button.round' + (mu.listening ? '.on' : '') + (mu.ping ? '.ping' : ''), {
       tip: mu.ping ? 'Hay música sonando: pulsa para escucharla juntos' : mu.listening ? 'Escuchando música juntos' : 'Escuchar música juntos (YouTube)', dataset: { music: '1' }, onclick: toggleMusic
     }, icon('music', 24)),
     h('button.round', { tip: 'Utilidades: ruleta, equipos, cara o cruz, pizarra…', dataset: { tools: '1' }, onclick: (e) => openToolsMenu(e.currentTarget, v.ch) }, icon('dice', 24)),

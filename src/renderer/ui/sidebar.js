@@ -5,7 +5,7 @@ import { state, bus, member, markRead, channel } from '../state.js'
 import { voice, isMuted } from '../voice.js'
 import { openSettings, openVolumeMenu, openContextMenu, openInvite, openChannelModal, openRoomModal, confirmModal, toast } from './overlays.js'
 import { openProfile } from './popout.js'
-import { toggleMusic, musicInfo, musicMini } from './music.js'
+import { toggleMusic, musicInfo, musicMini, musicOn } from './music.js'
 import { muteItems, isMuted as isChMuted } from './mutes.js'
 import { openPorts, portsChip } from './ports.js'
 import { recoveryMenuItems } from './recovery.js'
@@ -210,7 +210,7 @@ function callPanel() {
       h('button.cp-btn' + (v.sharing ? '.on' : ''), {
         tip: v.sharing ? 'Dejar de compartir pantalla' : 'Compartir tu pantalla', onclick: () => (v.sharing ? voice.stopShare() : voice.startShare())
       }, icon('screen', 18)),
-      h('button.cp-btn' + (mu.listening ? '.on' : '') + (mu.ping ? '.ping' : ''), {
+      musicOn() && h('button.cp-btn' + (mu.listening ? '.on' : '') + (mu.ping ? '.ping' : ''), {
         tip: mu.ping ? 'Hay música sonando: pulsa para escucharla juntos' : 'Escuchar música juntos (YouTube)', dataset: { music: '1' }, onclick: toggleMusic
       }, icon('music', 18))),
     musicMini())

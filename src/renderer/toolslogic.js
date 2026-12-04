@@ -1,7 +1,7 @@
 // Utilidades de la llamada (ruleta, equipos, moneda, dado, orden): lógica pura, sin pantalla.
 // Quien pulsa «girar» (o «lanzar»…) calcula el resultado una sola vez y lo manda a los demás de la llamada: todos ven lo mismo.
 
-export const LIMITS = { names: 30, nameLen: 40, teams: 8, dice: 10, sides: 1000 }
+export const LIMITS = { names: 30, nameLen: 40, teams: 8, dice: 10, sides: 1000, timerMin: 5 * 1000, timerMax: 3 * 3600 * 1000 }
 
 /** Entero aleatorio en [0, n) con aleatoriedad criptográfica y sin sesgo (descarta lo que desigualaría el reparto). */
 export function randomInt(n, bytes = (len) => crypto.getRandomValues(new Uint32Array(len))) {
@@ -62,6 +62,26 @@ export function randomOrder(names, rnd = randomInt) {
   return { t: 'order', list: shuffle(list, rnd) }
 }
 
+/**
+ * Temporizador: quien lo lanza manda la DURACIÓN (no la hora de fin: los relojes de cada equipo no coinciden) y cada uno empieza su
+ * cuenta atrás al recibirlo, así que la diferencia es solo lo que tarda el mensaje. `ms: 0` lo para para todos.
+ */
+export function startTimer(ms, label = '') {
+  if (!Number.isInteger(ms) || ms < LIMITS.timerMin || ms > LIMITS.timerMax) throw new RangeError('La duración debe estar entre 5 segundos y 3 horas')
+  const [l] = cleanNames([label])
+  return l ? { t: 'timer', ms, label: l } : { t: 'timer', ms }
+}
+export const stopTimer = () => ({ t: 'timer', ms: 0 })
+
+/** Cuenta atrás en «m:ss» (o «h:mm:ss» si pasa de una hora), redondeando hacia arriba como un reloj de cocina. */
+export function fmtClock(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = String(total % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
+}
+
 /** Lo que llega de otro equipo no se fía: se valida todo y se devuelve un resultado limpio, o null. */
 export function validateResult(m) {
   if (!m || typeof m !== 'object') return null
@@ -85,6 +105,13 @@ export function validateResult(m) {
       if (!Array.isArray(m.rolls) || m.rolls.length < 1 || m.rolls.length > LIMITS.dice) return null
       if (m.rolls.some((r) => !Number.isInteger(r) || r < 1 || r > m.sides)) return null
       return { t: 'dice', sides: m.sides, rolls: m.rolls.slice() }
+    }
+    case 'timer': {
+      if (m.ms === 0) return { t: 'timer', ms: 0 }
+      if (!Number.isInteger(m.ms) || m.ms < LIMITS.timerMin || m.ms > LIMITS.timerMax) return null
+      if (m.label !== undefined && typeof m.label !== 'string') return null
+      const [label] = cleanNames([m.label ?? ''])
+      return label ? { t: 'timer', ms: m.ms, label } : { t: 'timer', ms: m.ms }
     }
     case 'order': { const list = names(m.list, 2, LIMITS.names); return list ? { t: 'order', list } : null }
     default: return null

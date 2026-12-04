@@ -206,3 +206,41 @@ test('en una sala de dos nadie puede sancionar al otro', async () => {
   const { nodes: [a, b] } = await sala(2)
   assert.throws(() => a.propose({ s: 'echar', w: b.id }), /al menos dos miembros/)
 })
+
+test('reglas de la sala: votadas por la mayoría y cumplidas por los nodos (adjuntos, envío directo, puertos, control remoto)', async () => {
+  const { nodes: [a, b, c] } = await sala(3)
+  for (const n of [a, b, c]) for (const k of ['adjuntos', 'envio', 'puertos', 'control']) assert.equal(n.policy(k), true, 'de entrada todo está permitido')
+  const att = a.addBlob(Buffer.from('hola'), { name: 'a.txt', mime: 'text/plain' })
+  a.send('general', 'con adjunto antes de la regla', [att])
+
+  for (const k of ['adjuntos', 'envio', 'puertos', 'control']) {
+    a.propose({ s: 'norma', x: k, d: 0 })
+    await waitFor(() => b.govView().proposals.some((p) => p.s === 'norma' && p.x === k && p.status === 'open'), 15000, 'llega la votación ' + k)
+    b.vote(b.govView().proposals.find((p) => p.s === 'norma' && p.x === k && p.status === 'open').id, true)
+  }
+  await waitFor(() => [a, b, c].every((n) => !n.policy('adjuntos') && !n.policy('envio') && !n.policy('puertos') && !n.policy('control')), 30000, 'las cuatro reglas en vigor en todos')
+  assert.equal(c.govView().policy.adjuntos, false, 'la interfaz lo ve en govView')
+
+  // quien cumple la regla no puede hacerlo
+  assert.throws(() => a.send('general', 'otro', [att]), /no permitir adjuntos/)
+  assert.throws(() => a.sendDirect({ to: [b.id], file: __filename, ch: 'general' }), /envío directo/)
+  await assert.rejects(a.ports.create({ port: 25565, all: true }, { confirmed: true }), /puertos/)
+  assert.equal(a.rcSend(b.id, { k: 'req', rid: 'a'.repeat(32) }), false, 'ni pide control')
+  assert.equal(a.rcSend(b.id, { k: 'end' }), true, 'pero cortar una sesión que ya hubiera sí se puede')
+
+  // y una aplicación modificada que lo salte no lo hace visible: el mensaje con adjunto dado por bueno tras la regla se oculta
+  const blocked = []
+  b.on('rc', (id, d) => blocked.push(d.k))
+  const raw = a.peers.get(b.id)
+  raw.send({ t: 'rc', d: { k: 'req', rid: 'b'.repeat(32) } })
+  await new Promise((r) => setTimeout(r, 800))
+  assert.deepEqual(blocked, ['end'], 'el que recibe tampoco atiende peticiones de control (solo llegó lo de cortar)')
+  assert.ok(texts(c).includes('con adjunto antes de la regla'), 'lo anterior a la regla se sigue viendo')
+
+  // volver a permitir
+  a.propose({ s: 'norma', x: 'adjuntos', d: 1 })
+  await waitFor(() => b.govView().proposals.some((p) => p.s === 'norma' && p.x === 'adjuntos' && p.d === 1 && p.status === 'open'), 15000, 'llega')
+  b.vote(b.govView().proposals.find((p) => p.s === 'norma' && p.x === 'adjuntos' && p.d === 1 && p.status === 'open').id, true)
+  await waitFor(() => [a, b, c].every((n) => n.policy('adjuntos')), 30000, 'vuelve a permitirse')
+  assert.doesNotThrow(() => a.send('general', 'ya sí', [att]))
+})

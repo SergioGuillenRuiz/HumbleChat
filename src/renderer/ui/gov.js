@@ -38,12 +38,22 @@ export function describe(p) {
     case 'silenciar': return `Silenciar a ${who} (no podrá hablar en las llamadas)${dur}`
     case 'levantar': return `Levantar ${p.x === 'silenciar' ? 'el silencio de voz' : 'la mordaza de texto'} de ${who}`
     case 'llave': return 'Renovar la llave de la sala (la actual se da por comprometida)'
+    case 'norma': return p.d === 1 ? `Volver a permitir ${RULES[p.x]?.[0] || 'esto'} en la sala` : `No permitir ${RULES[p.x]?.[0] || 'esto'} en la sala`
     case 'admitir': {
       const twin = clashes(who, state.members, p.w)[0] // su nombre se confunde con el de alguien que ya está
       return `${who} quiere entrar en la sala` + (twin ? ` (ojo: su nombre se parece al de ${rawName(twin)})` : '')
     }
     default: return 'Propuesta'
   }
+}
+
+/** Reglas opcionales de la sala (core/gov.js POLICIES): [lo que se prohíbe, explicación]. Todo está permitido hasta que se vota lo contrario. */
+export const RULES = {
+  adjuntos: ['los adjuntos', 'Imágenes y archivos en los mensajes de los canales.'],
+  envio: ['el envío directo de archivos', 'Ofrecer archivos grandes de equipo a equipo.'],
+  puertos: ['compartir puertos (Jugar juntos)', 'Abrir servicios de un equipo a otros miembros.'],
+  control: ['el control remoto de pantalla', 'Pedir manejar el ratón y el teclado de otra persona.'],
+  musica: ['escuchar música juntos', 'La música de YouTube sincronizada en las llamadas.']
 }
 
 /** Mi voto en una propuesta, en palabras. */
@@ -102,7 +112,7 @@ function sections() {
     role === 'miembro' && representative(G),
     past.length > 0 && h('h3', 'Recientes'),
     ...past.map(pastRow),
-    ...(role === 'miembro' ? [h('h3', 'Llave de la sala'), keyBox()] : [])
+    ...(role === 'miembro' ? [h('h3', 'Reglas de la sala'), rulesBox(), h('h3', 'Llave de la sala'), keyBox()] : [])
   ].filter(Boolean)
 }
 
@@ -158,6 +168,20 @@ function keyBox() {
   return h('div.gov-rep',
     h('p.muted', 'Si crees que la llave de la sala la tiene quien no debe, propón renovarla: los miembros reciben la nueva solos y quien aún esté esperando entrar se queda fuera.'),
     h('button.btn.secondary.small', { onclick: () => propose({ s: 'llave' }, 'Renovar la llave de la sala') }, 'Proponer renovar la llave'))
+}
+
+/** Reglas de la sala: todo está permitido salvo lo que los miembros voten prohibir (y se puede volver a permitir votando). */
+function rulesBox() {
+  const pol = state.gov?.policy || {}
+  const open = new Set((state.gov?.proposals || []).filter((p) => p.s === 'norma' && p.status === 'open').map((p) => p.x))
+  return h('div.gov-rep', { dataset: { rules: '1' } },
+    h('p.muted', 'Cada sala decide qué se puede hacer en ella. Por defecto todo está permitido; cambiarlo se vota como cualquier otra cosa.'),
+    ...Object.entries(RULES).map(([k, [what, desc]]) => {
+      const allowed = pol[k] !== false
+      return h('div.gov-rule', { dataset: { rule: k, allowed: allowed ? '1' : '0' } },
+        h('div', h('b', allowed ? 'Permitido' : 'No permitido'), ' · ', what, h('div.muted', desc)),
+        h('button.btn.secondary.small', { disabled: open.has(k), onclick: () => propose({ s: 'norma', x: k, d: allowed ? 0 : 1 }, allowed ? `No permitir ${what} en la sala` : `Volver a permitir ${what} en la sala`) }, open.has(k) ? 'Votación abierta' : allowed ? 'Proponer prohibirlo' : 'Proponer permitirlo'))
+    }))
 }
 
 async function propose(f, label) {

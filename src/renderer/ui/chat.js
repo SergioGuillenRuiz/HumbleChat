@@ -648,6 +648,7 @@ async function submit() {
 async function addFiles(files) {
   for (const f of files) {
     // Lo que no cabe en un adjunto normal (y todo archivo en un mensaje directo, que no lleva adjuntos) va por envío directo: se ofrece
+    if (!isDm() && f.size <= state.limits.blob && state.gov?.policy?.adjuntos === false) { toast('Esta sala ha votado no permitir adjuntos.', 'warn'); continue }
     if (isDm() || f.size > state.limits.blob) { offerBig(f, isDm() ? { dm: cur.ch.slice(3) } : { ch: cur.ch }); continue }
     if (pending.length >= state.limits.attachments) { toast(`Máximo ${state.limits.attachments} archivos por mensaje.`, 'warn'); break }
     try { pending.push(f.type.startsWith('image/') ? await prepareImage(f) : await prepareFile(f)) } catch (e) { toast(e.message || 'No se pudo leer el archivo.', 'warn') }

@@ -42,6 +42,7 @@ const GOV_ERRORS = {
   self: 'No puedes proponer una sanción contra ti.',
   expelled: 'Esa persona ya no está en la sala.',
   nothing: 'No hay nada que levantar.',
+  same: 'La sala ya tiene esa regla.',
   quorum: 'Hacen falta al menos dos miembros más (sin contar a esa persona) para poder votar.',
   duplicate: 'Ya hay una votación igual abierta: vota en ella.',
   limit: 'Ya tienes tres votaciones abiertas.',
@@ -449,7 +450,11 @@ class ChatNode extends EventEmitter {
     return clean
   }
 
+  /** ¿Permite la sala esto? (reglas votadas, gov.js `POLICIES`). Sin votaciones, todo está permitido. */
+  policy(key) { return !this.gov?.governed || this.gov.policy[key] !== false }
+
   send(ch, text, att, re) {
+    if (att?.length && !this.policy('adjuntos')) throw new Error('Esta sala ha votado no permitir adjuntos.')
     return this._author({ t: 'msg', ch, text: String(text ?? ''), ...(att && att.length ? { att } : {}), ...(re ? { re } : {}) })
   }
 
@@ -644,6 +649,7 @@ class ChatNode extends EventEmitter {
    */
   rcSend(to, d) {
     if (this._pending()) return false
+    if (d?.k === 'req' && !this.policy('control')) return false // la sala votó no permitir el control remoto
     const p = this.peers.get(to)
     if (!p || p.closed || !p.ready || p.limited) return false
     p.send({ t: 'rc', d })
@@ -673,6 +679,7 @@ class ChatNode extends EventEmitter {
    */
   sendDirect({ to, file, ch = null, dm = null }) {
     if (this._pending()) throw new Error('Aún no te han admitido en la sala: los miembros están votando tu entrada.')
+    if (!this.policy('envio')) throw new Error('Esta sala ha votado no permitir el envío directo de archivos.')
     const r = this.xfer.offer(to, file)
     const names = r.to.map((id) => this.store.names.get(id)?.name || this.peers.get(id)?.name || 'Amigo ' + id.slice(0, 4))
     const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}` : names[0]
@@ -886,7 +893,8 @@ class ChatNode extends EventEmitter {
       case 'sync': return this._onSync(peer, m)
       case 'gsync': return this._onGovSync(peer, m)
       case 'more': return this._onMore(peer)
-      case 'xo': case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
+      case 'xo': if (!this.policy('envio')) return; return this.xfer.onMessage(peer, m) // la sala votó no permitir ofertas de archivos
+      case 'xa': case 'xn': case 'xc': case 'xe': case 'xd': return this.xfer.onMessage(peer, m)
       case 'lat': return this.lat.onMessage(peer, m) // latencias (lat.js): solo números, por la conexión directa
       case 'rcv': // recuperación de cuenta con amigos (recovery.js): solo por la conexión directa y con la identidad de la conexión
         if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= REC_LIMITS.MAX_MSG) this.emit('rcv', peer.id, m.d)
@@ -906,6 +914,7 @@ class ChatNode extends EventEmitter {
         }
         return
       case 'rc': // control remoto de pantalla (src/core/rcproto.js): solo por la conexión directa y con la identidad de la conexión
+        if (m.d?.k === 'req' && !this.policy('control')) return // la sala votó no permitir el control remoto: ni se pregunta
         if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= (m.d.k === 'cs' || m.d.k === 'cr' ? RC_CLIP_BYTES : 2048)) this.emit('rc', peer.id, m.d)
         return
       case 'typ':

@@ -511,23 +511,24 @@ async function utilidades() {
 
     // Ruleta con una opción añadida a mano
     await abrir(a, 'Ruleta')
-    const chips = await a.page.locator('.modal .chip').allTextContents()
+    const chips = await a.page.locator('.util-panel .chip').allTextContents()
     if (chips.length !== 2 || !chips.includes('Ana') || !chips.includes('Beto')) throw new Error('la ruleta debería traer un hueco por cada persona de la llamada: ' + chips)
-    await a.page.fill('.modal input.text', 'Pizza'); await a.page.keyboard.press('Enter')
-    if ((await a.page.locator('.modal .chip').count()) !== 3) throw new Error('no se añadió la opción a mano')
+    await a.page.fill('.util-panel input.text', 'Pizza'); await a.page.keyboard.press('Enter')
+    if ((await a.page.locator('.util-panel .chip').count()) !== 3) throw new Error('no se añadió la opción a mano')
     await a.page.locator('[data-go="wheel"]').click()
     const [ra, rb] = [await resultado(a, 'wheel'), await resultado(b, 'wheel')]
     if (ra !== rb) throw new Error(`la ruleta no cae igual para todos: ${ra} / ${rb}`)
     if (!['Ana', 'Beto', 'Pizza'].includes(ra)) throw new Error('ganador desconocido: ' + ra)
+    for (const p of [a, b]) if ((await count(p, '.stage.util-stage .util-result')) !== 1 || (await count(p, '.modal-bg')) !== 0) throw new Error('la ruleta debe verse EN la sala (escenario de la llamada), no en una ventana flotante')
     ok(`ruleta: un hueco por persona de la llamada y una opción propia; a los dos les cae en «${ra}»`)
     await cerrar(a); await cerrar(b)
 
     // Con una sola opción no gira
     await abrir(a, 'Ruleta')
-    await a.page.locator('.modal .chip', { hasText: 'Beto' }).click()
+    await a.page.locator('.util-panel .chip', { hasText: 'Beto' }).click()
     await a.page.locator('[data-go="wheel"]').click()
     await a.page.locator('.toast', { hasText: 'al menos 2' }).waitFor({ timeout: 5000 })
-    await a.page.keyboard.press('Escape')
+    await a.page.locator('[data-util=close]').click()
     ok('con menos de 2 opciones avisa en vez de girar')
 
     // Equipos
@@ -548,7 +549,7 @@ async function utilidades() {
 
     // Dado y orden
     await abrir(a, 'Dado')
-    await a.page.selectOption('.modal select >> nth=0', '20'); await a.page.selectOption('.modal select >> nth=1', '3')
+    await a.page.selectOption('.util-panel select >> nth=0', '20'); await a.page.selectOption('.util-panel select >> nth=1', '3')
     await a.page.locator('[data-go="dice"]').click()
     const [da, db] = [await resultado(a, 'dice'), await resultado(b, 'dice')]
     if (da !== db || da.split(',').length !== 3 || da.split(',').some((x) => +x < 1 || +x > 20)) throw new Error('dado: ' + da + ' / ' + db)
@@ -560,6 +561,30 @@ async function utilidades() {
     if (oa !== ob || !['Ana>Beto', 'Beto>Ana'].includes(oa)) throw new Error('orden: ' + oa + ' / ' + ob)
     ok('orden aleatorio: igual para los dos')
     await cerrar(a); await cerrar(b)
+
+    // Temporizador: la misma cuenta atrás para los dos (con el tiempo acelerado para probarlo), y parar es para todos
+    for (const p of [a, b]) await p.page.evaluate(() => localStorage.setItem('hc.dbg', JSON.stringify({ timerScale: 0.03 })))
+    await abrir(a, 'Temporizador')
+    await a.page.locator('[data-mins="1"]').click()
+    await a.page.fill('.util-panel input[placeholder^="Para qué"]', 'Descanso')
+    await a.page.locator('[data-go="timer"]').click()
+    for (const p of [a, b]) {
+      await p.page.locator('.util-result[data-kind="timer"] .timer-clock').waitFor({ timeout: 10000 })
+      if (!/Descanso/.test(await p.page.locator('.util-result .timer-label').textContent())) throw new Error('el temporizador debería llevar el nombre')
+      if ((await count(p, '.stage.util-stage .util-result')) !== 1 || (await count(p, '.modal-bg')) !== 0) throw new Error('el temporizador debe verse EN la sala, no en una ventana flotante')
+    }
+    for (const p of [a, b]) await resultado(p, 'timer')
+    for (const p of [a, b]) if (!/Tiempo/.test(await p.page.locator('.timer-clock').textContent())) throw new Error('al acabar debe poner «¡Tiempo!»')
+    ok('temporizador: los dos ven la misma cuenta atrás con su nombre y acaba a la vez («¡Tiempo!»)')
+    await cerrar(a); await cerrar(b)
+    await abrir(b, 'Temporizador') // lo lanza Beto y lo para Ana: parar es para todos
+    await b.page.locator('[data-mins="30"]').click()
+    await b.page.locator('[data-go="timer"]').click()
+    await a.page.locator('.util-result[data-kind="timer"] .timer-clock').waitFor({ timeout: 10000 })
+    await a.page.locator('[data-go="timerStop"]').click()
+    for (const p of [a, b]) await waitFor(async () => (await count(p, '.util-result')) === 0, 8000, 'el temporizador se para en los dos')
+    ok('temporizador: cualquiera lo puede parar y se para para todos')
+    await a.page.evaluate(() => localStorage.removeItem('hc.dbg')); await b.page.evaluate(() => localStorage.removeItem('hc.dbg'))
 
     // Pizarra compartida: dibujan los dos, deshacer es solo lo propio, quien llega tarde la ve, y borrar todo es para todos
     const tablero = (p) => p.page.locator('[data-kind=board]') // la pizarra está EN la sala (el escenario de la llamada), no en una ventana
@@ -1139,6 +1164,20 @@ async function gobierno() {
     if (seen.some((t) => t.includes('ya sin Carla en la sala'))) throw new Error('Carla no debería recibir nada tras ser echada')
     if (!seen.some((t) => t.includes('ya puedo hablar'))) throw new Error('lo que Carla ya tenía debería seguir en su equipo')
     ok('echar se vota (con el representado conectado vota él): la llave cambia sola, Ana y Beto siguen hablando y Carla se queda con lo que ya tenía, sin lo nuevo')
+
+    // Reglas de la sala: todo permitido de entrada; prohibir algo se vota y las dos aplicaciones lo cumplen
+    if ((await view(ana)).policy.musica !== true) throw new Error('de entrada todo debe estar permitido')
+    await openPanel(ana)
+    if ((await ana.page.locator('[data-rule]').count()) !== 5) throw new Error('el panel debería listar las cinco reglas')
+    await ana.page.locator('[data-rule="musica"] .btn').click()
+    await ana.page.locator('.modal .btn.brand', { hasText: 'Abrir la votación' }).click()
+    await closePanel(ana).catch(() => {})
+    await vote(beto2, 'No permitir escuchar música juntos')
+    await waitFor(async () => (await view(ana)).policy.musica === false && (await view(beto2)).policy.musica === false, 30000, 'la regla entra en vigor en los dos')
+    await openPanel(ana)
+    if ((await ana.page.locator('[data-rule="musica"]').getAttribute('data-allowed')) !== '0') throw new Error('el panel debería decir que no está permitido')
+    await closePanel(ana)
+    ok('reglas de la sala: las cinco empiezan permitidas; prohibir «escuchar juntos» se vota, entra en vigor en los dos y el panel lo refleja')
   } catch (e) {
     for (const p of apps) { // qué capas (modales) había abiertas en cada instancia: si algo tapa la interfaz, aquí se ve cuál
       try { console.error(`Capas abiertas en ${p.name}:`, JSON.stringify(await p.page.$$eval('.layer', (els) => els.map((x) => `${x.className} → ${x.textContent.trim().slice(0, 300)}`)))) } catch {}
