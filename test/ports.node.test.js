@@ -506,6 +506,38 @@ test('un puerto por debajo de 1024 no se pide (haría falta administrador): se e
   assert.ok(r.port >= 1024)
 })
 
+// ═════════════ cambiar con quién se comparte algo ya compartido (servidores de juego de Pchat) ═════════════
+
+test('setAccess: estrechar quita la oferta y corta lo abierto AL MOMENTO a quien deja de poder; ampliar vuelve a ofrecerlo; basura e ids ajenos se ignoran', async () => {
+  const svc = await listenTcp(echo)
+  const [share] = await A.ports.create({ port: svc.port, all: true, name: 'Para todos' })
+  await waitFor(() => B.ports.offers.size === 1 && C.ports.offers.size === 1, 15000, 'ofertas a los dos')
+  const { port: lb } = await B.ports.use(A.id, share.id, {})
+  const { port: lc } = await C.ports.use(A.id, share.id, {})
+  const sb = await connectLocal(lb); const sc = await connectLocal(lc)
+  sb.write('b'); sc.write('c')
+  assert.equal((await readAll(sb, 1)).toString(), 'b'); assert.equal((await readAll(sc, 1)).toString(), 'c')
+  // solo B
+  assert.equal(A.ports.setAccess(share.id, { all: false, allow: [B.id, 'no-es-un-id', 'f'.repeat(64), A.id, 5, null] }), true)
+  assert.deepEqual(A.ports.shares.get(share.id).allow, new Set([B.id]), 'solo cuenta B: lo demás no es un miembro conocido')
+  await closed(sc, 15000) // el canal de C se corta
+  await waitFor(() => !C.ports.offers.has(`${A.id}:${share.id}`), 10000, 'a C se le retira la oferta')
+  assert.equal(B.ports.offers.has(`${A.id}:${share.id}`), true, 'B conserva la suya')
+  assert.equal(sb.destroyed, false, 'y su conexión sigue viva')
+  sb.write('otra vez'); assert.equal((await readAll(sb, 8)).toString().endsWith('otra vez'), true)
+  await assert.rejects(() => C.ports.use(A.id, share.id, {}), /ya no|no existe|oferta/i)
+  // nadie más que yo
+  A.ports.setAccess(share.id, { all: false, allow: [] })
+  await closed(sb, 15000)
+  await waitFor(() => !B.ports.offers.has(`${A.id}:${share.id}`), 10000, 'a B también')
+  // y otra vez todos
+  A.ports.setAccess(share.id, { all: true })
+  await waitFor(() => B.ports.offers.has(`${A.id}:${share.id}`) && C.ports.offers.has(`${A.id}:${share.id}`), 15000, 'vuelven las ofertas')
+  assert.equal(A.ports.setAccess('no-existe', { all: true }), false)
+  A.ports.stopShare(share.id)
+  assert.equal(A.ports.setAccess(share.id, { all: true }), false, 'una oferta retirada no se puede reabrir con setAccess')
+})
+
 // ═════════════ la confirmación (el diálogo de la aplicación) ═════════════
 
 test('sin diálogo de confirmación no se comparte nada (falla cerrado), y si dicen que no, tampoco', async () => {

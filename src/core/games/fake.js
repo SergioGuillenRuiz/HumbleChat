@@ -35,8 +35,20 @@ const srv = net.createServer((c) => {
 srv.on('error', (e) => { out('FAILED TO BIND TO PORT! ' + e.code); process.exit(1) })
 out('Starting minecraft server version fake')
 srv.listen(port, '127.0.0.1', () => setTimeout(() => out('Done (' + (boot / 1000).toFixed(3) + 's)! For help, type "help"'), boot))
+const byName = (n) => { for (const [c, w] of who) if (w === n) return c; return null }
 rl.createInterface({ input: process.stdin }).on('line', (l) => {
-  if (l.trim() === 'stop') { out('Stopping the server'); srv.close(); for (const c of who.keys()) c.destroy(); setTimeout(() => process.exit(0), 150) }
+  const cmd = l.trim()
+  const [verb, ...rest] = cmd.split(/\\s+/)
+  const arg = rest.join(' ')
+  if (cmd === 'stop') { out('Stopping the server'); srv.close(); for (const c of who.keys()) c.destroy(); setTimeout(() => process.exit(0), 150); return }
+  if (verb === 'list') { out('There are ' + who.size + ' of a max of 10 players online: ' + [...who.values()].join(', ')); return }
+  if (verb === 'say') { out('[Server] ' + arg); return }
+  if (cmd === 'save-all' || cmd === 'save-all flush') { out('Saved the game'); return }
+  if (cmd === 'save-off') { out('Automatic saving is now disabled'); return }
+  if (cmd === 'save-on') { out('Automatic saving is now enabled'); return }
+  if (verb === 'kick') { const c = byName(arg); if (c) { out('Kicked ' + arg + ': Kicked by an operator'); c.destroy() } else out('No player was found'); return }
+  if (['ban', 'pardon', 'op', 'deop', 'whitelist', 'time', 'weather', 'difficulty'].includes(verb)) { out('Executed ' + cmd); return }
+  if (cmd) out('Unknown or incomplete command, see below for error')
 })
 `
 
@@ -60,6 +72,7 @@ function ping(port, { timeoutMs = 2000 } = {}) {
 module.exports = {
   id: 'minecraft', eulaUrl: mc.eulaUrl, parseLine: mc.parseLine, ping, SCRIPT,
   before: mc.before, eulaAccepted: mc.eulaAccepted,
+  OPTIONS: mc.OPTIONS, readOptions: mc.readOptions, writeOptions: mc.writeOptions, readLists: mc.readLists, adminCommand: mc.adminCommand, PLAYER: mc.PLAYER, SNAPSHOT: mc.SNAPSHOT, CAPS: mc.CAPS,
   launch(rec, { dir }) {
     const file = path.join(dir, 'fake-server.js') // en un archivo (y no con `-e`): así no hay nada que escapar en la línea de órdenes de Windows
     fs.writeFileSync(file, SCRIPT)

@@ -193,6 +193,27 @@ class Ports {
     return true
   }
 
+  /**
+   * Cambia con quién se comparte algo YA compartido (solo código del proceso principal: los servidores de juego de `gamemain.js`; el IPC
+   * `ports:*` no lo expone). Nunca AMPLÍA lo que la persona confirmó: `gamemain` solo lo usa dentro de «toda la sala», que es lo que se
+   * confirmó al abrir el servidor. Quien deja de poder usarlo pierde lo abierto y la oferta al momento (`recheck`); a quien pasa a poder se le ofrece.
+   * Con `all: false` y nadie en la lista no lo usa nadie más que yo.
+   * @param {string} id
+   * @param {{all?:boolean, allow?:string[]}} o
+   */
+  setAccess(id, o = {}) {
+    const share = this.shares.get(id)
+    if (!share || this.stopped) return false
+    const all = o.all === true
+    const allow = [...new Set(Array.isArray(o.allow) ? o.allow : [])].filter((x) => typeof x === 'string' && HEX64.test(x) && x !== this.node.id && this._isKnownMember(x)).slice(0, this.limits.MAX_ALLOW)
+    share.all = all
+    share.allow = new Set(all ? [] : allow)
+    for (const peer of this.node.peers.values()) if (this._allowed(share, peer) && !share.offered.has(peer.id)) this._offerTo(peer, share)
+    this.recheck()
+    this._changed()
+    return true
+  }
+
   _publicShare(s) {
     const per = new Map()
     for (const ch of s.active) per.set(ch.peerId, (per.get(ch.peerId) || 0) + 1)
