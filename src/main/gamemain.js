@@ -1,7 +1,8 @@
 'use strict'
 // Servidores de juego propios — el cableado con Electron. La lógica vive en src/core/gamehost.js (procesos y estado) y src/core/gameplan.js
 // (qué hay en la carpeta y cómo se lanza); aquí solo se le da lo que necesita del sistema, se eligen los archivos con el diálogo del SISTEMA
-// y se decide CUÁNDO abrir un servidor a la sala. Pchat no descarga nada: la persona trae su servidor.
+// y se decide CUÁNDO abrir un servidor a la sala. Hay dos caminos para tener un servidor: traer la carpeta (lo normal para cualquier juego) o, solo
+// para Minecraft, pedir a Pchat que lo instale (`gameinstall.js`: el servidor oficial y, si hace falta, el Java de Mojang, con su SHA-1 comprobado).
 //
 // SEGURIDAD (no la aflojes): lo único delicado de un servidor propio es abrirlo a otras personas. Eso solo ocurre aquí, en el proceso
 // principal: la primera vez que se va a abrir un servidor, se pide confirmación con la ventana propia de Pchat (`consentwin.js`, que la
@@ -14,6 +15,7 @@ const crypto = require('crypto')
 const { GameHost, defaultRamMb } = require('../core/gamehost')
 const plan = require('../core/gameplan')
 const javart = require('../core/javart')
+const { Installer, InstallError } = require('../core/gameinstall')
 const minecraft = require('../core/games/minecraft')
 const { safeLabel } = require('../core/rcproto')
 
@@ -40,7 +42,14 @@ function createGameMain(d) {
   const hooks = env.HUMBLECHAT_FAKE_GAME ? { minecraft: require('../core/games/fake') } : { minecraft }
   let limits
   try { if (env.HUMBLECHAT_GAMES_LIMITS) limits = JSON.parse(env.HUMBLECHAT_GAMES_LIMITS) } catch {}
-  const host = new GameHost({ dir: path.join(d.dataDir, 'gameservers'), hooks, log, env, limits })
+  const baseDir = path.join(d.dataDir, 'gameservers')
+  const runtimeDir = path.join(baseDir, 'runtime') // el Java que instala Pchat (solo si la persona pide la instalación automática y no hay uno que sirva)
+  const host = new GameHost({ dir: baseDir, hooks, log, env, limits, javaDirs: [runtimeDir] })
+  // Solo pruebas: un «Mojang» local (en una aplicación empaquetada que no es de pruebas, envguard borra estas variables)
+  let mojang = {}
+  try { if (env.HUMBLECHAT_MOJANG_TEST) mojang = JSON.parse(env.HUMBLECHAT_MOJANG_TEST) } catch {}
+  const installer = new Installer({ meta: typeof mojang.meta === 'string' ? mojang.meta : undefined, origins: Array.isArray(mojang.origins) ? mojang.origins.filter((x) => typeof x === 'string') : [], limits: mojang.limits, log })
+  let installing = null // { version, step, pct, ac } (una instalación a la vez)
   // Lo que la persona ha elegido en los diálogos del sistema (carpeta y archivo de arranque). La interfaz solo recibe un número y nombres
   // relativos: las rutas y lo que se ejecuta no salen de aquí hacia ella ni vuelven de ella.
   const picks = new Map()
@@ -143,7 +152,8 @@ function createGameMain(d) {
       games: host.games(),
       servers: host.list().map(decorate),
       sys: { ramDefaultMb: defaultRamMb(), totalMemMb: Math.round(os.totalmem() / 1048576), platform: process.platform },
-      roomId: d.getRoomId?.() || null
+      roomId: d.getRoomId?.() || null,
+      install: installing ? { version: installing.version, step: installing.step, pct: installing.pct } : null
     }
   }
 
@@ -156,12 +166,13 @@ function createGameMain(d) {
     const p = picks.get(pid)
     if (!p) return null
     const a = p.analysis
-    const java = a.candidates.some((c) => c.kind === 'jar') ? await javart.findJava(8, { env }).catch(() => null) : null
+    const java = a.candidates.some((c) => c.kind === 'jar') ? await javart.findJava(8, { env, extraDirs: [runtimeDir] }).catch(() => null) : null
     return {
       pick: pid, folder: a.folder, dir: a.dir,
       game: a.game ? { id: a.game.id, name: a.game.name, port: a.mc?.port || a.game.port, protos: a.game.protos, tip: a.game.tip || null } : null,
       candidates: a.candidates.map((c, n) => ({ n, rel: c.rel, kind: c.kind })),
       eula: !!a.mc?.eula, mc: a.mc ? { port: a.mc.port, maxPlayers: a.mc.maxPlayers, offline: a.mc.offline } : null,
+      installed: p.installed || null,
       java: java ? { major: java.major } : null, needsJava: a.candidates.some((c) => c.kind === 'jar') && !java
     }
   }
@@ -222,6 +233,39 @@ function createGameMain(d) {
       p.analysis.candidates = [c, ...p.analysis.candidates.filter((x) => x.abs !== abs)].slice(0, 9)
       return pickView(pid)
     })
+
+    // ── Instalación automática (solo Minecraft): la persona la pide con un botón; Pchat baja el servidor oficial y, si no hay Java que sirva, el de Mojang ──
+    handle('gs:versions', async () => {
+      try { return await installer.versions() } catch (e) { throw new Error(e instanceof InstallError ? e.message : 'No he podido consultar las versiones de Minecraft.') }
+    })
+
+    handle('gs:install', async (_e, o) => {
+      if (!o || typeof o !== 'object' || o.game !== 'minecraft' || typeof o.version !== 'string') throw new Error('Datos no válidos.')
+      if (installing) throw new Error('Ya se está instalando un servidor.')
+      const folder = path.join(baseDir, 'servers', `minecraft-${o.version.replace(/[^0-9A-Za-z._-]/g, '').slice(0, 20)}-${hex(3)}`)
+      const ac = new AbortController()
+      const cur = installing = { version: o.version, step: 'meta', pct: 1, ac }
+      const progress = (p) => { cur.step = p.step; cur.pct = Math.max(cur.pct, Math.min(99, p.pct)); changed() }
+      changed()
+      try {
+        const r = await installer.installServer({ version: o.version, dir: folder, onProgress: progress, signal: ac.signal })
+        await installer.ensureJava({
+          component: r.component, major: r.major, runtimeDir, onProgress: progress, signal: ac.signal,
+          have: () => javart.findJava(r.major, { env, extraDirs: [runtimeDir] }).catch(() => null),
+          verify: (f) => javart.probeJava(f, { env })
+        })
+        const analysis = plan.analyze(folder)
+        gc()
+        const pid = hex(8)
+        picks.set(pid, { at: Date.now(), analysis, installed: { version: o.version } })
+        log(`servidores: instalado Minecraft ${o.version} en ${folder}`)
+        return await pickView(pid)
+      } catch (e) {
+        try { require('fs').rmSync(folder, { recursive: true, force: true }) } catch {}
+        throw new Error(e instanceof InstallError ? e.message : 'No se pudo instalar: ' + (e?.message || 'error'))
+      } finally { installing = null; changed() }
+    })
+    handle('gs:installCancel', () => { installing?.ac.abort(); return true })
 
     handle('gs:create', async (_e, o) => {
       if (!o || typeof o !== 'object') throw new Error('Datos no válidos.')

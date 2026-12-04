@@ -562,7 +562,7 @@ async function utilidades() {
     await cerrar(a); await cerrar(b)
 
     // Pizarra compartida: dibujan los dos, deshacer es solo lo propio, quien llega tarde la ve, y borrar todo es para todos
-    const tablero = (p) => p.page.locator('.modal.board')
+    const tablero = (p) => p.page.locator('[data-kind=board]') // la pizarra está EN la sala (el escenario de la llamada), no en una ventana
     const trazos = async (p) => (await p.page.locator('.board-info').textContent()).trim()
     const dibujar = async (p, de, a2) => {
       const bb = await p.page.locator('.board-canvas').boundingBox()
@@ -592,7 +592,7 @@ async function utilidades() {
     if (!/^1 trazo/.test(await trazos(b))) throw new Error('deshacer solo quita lo propio: el trazo de Beto debe seguir')
     ok('pizarra: deshacer quita solo tu último trazo (el de Beto sigue ahí)')
     // Si alguien cierra la pizarra, no se le vuelve a abrir sola; pero se queda guardada
-    await b.page.locator('.board-bar .btn.brand').click()
+    await b.page.locator('[data-board=close]').click()
     await dibujar(a, [0.2, 0.8], [0.6, 0.8])
     await waitFor(async () => /^2 trazos/.test(await trazos(a)), 5000, 'Ana tiene dos')
     await sleep(1200)
@@ -2035,6 +2035,13 @@ async function servidores() {
     await p.page.waitForSelector('[data-ports-modal]')
   }
   const closeModal = (p) => p.page.locator('.modal.ports .modal-foot .btn.brand').first().click()
+  // «Crear mi servidor» → juego → «Ya tengo la carpeta» (el diálogo del sistema lo sustituye HUMBLECHAT_GS_PICK_DIR)
+  const crear = async (p, game) => {
+    await p.page.locator('[data-srv-new]').click()
+    await p.page.locator(`[data-wz-game=${game}]`).click()
+    await p.page.locator('[data-wz-folder]').click()
+    await p.page.waitForSelector('[data-srv-create]')
+  }
   // captura sin los avisos flotantes (que en la prueba se apilan y tapan la tarjeta)
   const shot = async (p, name) => {
     const st = await p.page.addStyleTag({ content: '.toast{opacity:0!important}' })
@@ -2072,12 +2079,26 @@ async function servidores() {
     await openModal(ana)
     await ana.page.waitForSelector('[data-srv-empty]')
     if (!/Enciende tu servidor desde Pchat/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío invita a elegir la carpeta del servidor')
-    if (!/No descarga nada/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío dice que no se descarga nada')
-    ok('«Jugar juntos» sin servidores propone elegir la carpeta del servidor (y dice que no descarga nada)')
+    if (!/instale por ti/.test(await ana.page.locator('[data-srv-empty]').textContent())) throw new Error('el panel vacío ofrece la instalación automática')
+    ok('«Jugar juntos» sin servidores invita a crear uno (instalado por Pchat o con tu carpeta)')
+
+    // ── El asistente da las dos opciones: instalarlo (solo Minecraft) o traer la carpeta ──
+    await ana.page.locator('[data-srv-new]').click()
+    await ana.page.waitForSelector('[data-srv-wizard]')
+    if ((await count(ana, '[data-wz-game]')) < 10) throw new Error('el asistente enseña los juegos con su emblema')
+    await ana.page.locator('[data-wz-game=terraria]').click()
+    if ((await count(ana, '[data-wz-auto]')) !== 0 || (await count(ana, '[data-wz-folder]')) !== 1) throw new Error('otros juegos solo ofrecen traer la carpeta')
+    await ana.page.locator('.wz .modal-foot .btn.secondary').click() // Atrás
+    await ana.page.locator('[data-wz-game=minecraft]').click()
+    if ((await count(ana, '[data-wz-auto]')) !== 1 || (await count(ana, '[data-wz-folder]')) !== 1) throw new Error('Minecraft ofrece las dos: instalarlo o traer la carpeta')
+    await shot(ana, 'servidores-asistente.png')
+    ok('el asistente ofrece instalar Minecraft por ti o usar tu carpeta; el resto de juegos, solo la carpeta')
+    await ana.page.locator('.wz .modal-foot .btn.secondary').click() // Atrás
+    await ana.page.locator('.wz .modal-foot .btn.secondary').click() // Cancelar
+    await waitFor(async () => (await count(ana, '[data-srv-wizard]')) === 0, 5000, 'se cierra el asistente')
 
     // ── Elegir carpeta: Pchat reconoce el juego y propone el archivo; el resto, automático ──
-    await ana.page.locator('[data-srv-new]').click()
-    await ana.page.waitForSelector('[data-srv-create]')
+    await crear(ana, 'minecraft')
     const go = ana.page.locator('[data-go=srvCreate]')
     if (!/Minecraft/.test(await ana.page.locator('[data-srv-create] h2').textContent())) throw new Error('se reconoce Minecraft por la carpeta')
     const opts = await ana.page.locator('[data-f=srvFile] option').allTextContents()
@@ -2155,8 +2176,7 @@ async function servidores() {
 
     // ── Otra carpeta que Pchat no conoce: se pregunta el juego y el puerto ──
     await ana.app.evaluate((_, d) => { process.env.HUMBLECHAT_GS_PICK_DIR = d }, otra)
-    await ana.page.locator('[data-srv-new]').click()
-    await ana.page.waitForSelector('[data-srv-create]')
+    await crear(ana, 'other')
     if (!/No he reconocido el juego/.test(await ana.page.locator('[data-srv-folder]').textContent())) throw new Error('una carpeta desconocida lo dice')
     const goOtro = ana.page.locator('[data-go=srvCreate]')
     if (!(await goOtro.isDisabled())) throw new Error('sin puerto no se puede añadir un juego desconocido')

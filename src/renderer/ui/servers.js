@@ -1,15 +1,17 @@
-// «Tus servidores» dentro de «Jugar juntos»: Pchat enciende, vigila y apaga el servidor de CUALQUIER juego que tengas en una carpeta, y lo abre
-// a tu sala. No descarga nada: tú traes el servidor. Esta pantalla solo PIDE (src/main/gamemain.js hace el trabajo): la carpeta y el archivo
-// los eliges con el diálogo del sistema, y abrirlo a la sala lo confirma la ventana propia del proceso principal, una sola vez por servidor;
-// aquí no hay forma de dar nada por hecho.
+// «Tus servidores» dentro de «Jugar juntos»: Pchat enciende, vigila y apaga el servidor de CUALQUIER juego y lo abre a tu sala. Hay dos caminos
+// para tenerlo: traer la carpeta del servidor (cualquier juego) o, solo en Minecraft, que Pchat lo instale (servidor oficial de Mojang y, si falta,
+// su Java: src/core/gameinstall.js). Esta pantalla solo PIDE (src/main/gamemain.js hace el trabajo): la carpeta y el archivo los eliges con el
+// diálogo del sistema, y abrirlo a la sala lo confirma la ventana propia del proceso principal, una sola vez por servidor; aquí no hay forma de
+// dar nada por hecho. El aspecto sigue el de un panel de servidor (estado en una franja de color y un botón grande), en versión simple.
 import { h } from '../util.js'
 import { icon } from '../icons.js'
+import { gameIcon } from '../gameicons.js'
 import { state } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
 
 const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
-const GS = { games: [], servers: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null }
+const GS = { games: [], servers: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null, install: null }
 const LOGS = new Map() // servidor → líneas (solo de los que se están mirando)
 const watching = new Set() // servidores con el registro abierto
 const moreOpen = new Set() // «Más» abierto
@@ -45,9 +47,17 @@ export function onServerEvent(ev) {
 }
 
 const STATUS = {
-  starting: ['busy', 'Arrancando'], running: ['on', 'Encendido'], stopping: ['busy', 'Apagando'], stopped: ['', 'Apagado'], error: ['bad', 'Con problemas']
+  starting: ['busy', 'Arrancando…'], running: ['on', 'Encendido'], stopping: ['busy', 'Apagando…'], stopped: ['', 'Apagado'], error: ['bad', 'Con problemas']
 }
 const KIND = { jar: 'Java', script: 'script', exe: 'programa' }
+const SHORT = { source: 'Counter-Strike, GMod…', dst: 'Don\'t Starve', zomboid: 'Zomboid' }
+export const shortName = (g) => SHORT[g.id] || g.name
+
+/** El juego del catálogo que corresponde a un puerto (para ponerle su emblema a lo que ofrece un amigo). */
+export function gameByPort(port, name = '') {
+  const g = GS.games.find((x) => x.port === port) || GS.games.find((x) => name && name.toLowerCase().includes(x.name.toLowerCase()))
+  return g || null
+}
 
 const addrOf = (s) => `localhost:${s.port}`
 
@@ -55,40 +65,48 @@ function copy(text) { navigator.clipboard?.writeText(text).then(() => toast('Cop
 
 async function act(fn) { try { await fn() } catch (e) { fail(e) } refreshServers() }
 
-function card(s) {
+const sw = (on, attrs, onclick) => h('button.switch' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(!!on), ...attrs, onclick }, h('span.knob'))
+
+/** Un servidor: franja de estado con el botón grande (encender/apagar), y debajo lo que se necesita saber en filas. */
+function panel(s) {
   const [kind, label] = STATUS[s.status] || ['', s.status]
   const on = s.status === 'running'
-  const sub = [s.gameName, s.file]
-  if (on && s.max) sub.push(`${s.online} de ${s.max} jugadores`)
-  const players = on && s.players.length ? s.players.slice(0, 6).join(', ') + (s.players.length > 6 ? ` y ${s.players.length - 6} más` : '') : ''
+  const idle = s.status === 'stopped' || s.status === 'error'
+  const busyNow = s.status === 'starting' || s.status === 'stopping'
   const open = s.open && !s.roomGone
-  const main = h('div.srv-body',
-    h('div.srv-head', h('span.srv-name', s.name), h('span.srv-chip' + (kind ? '.' + kind : ''), label)),
-    h('div.srv-sub', sub.join(' · ')),
-    players && h('div.srv-sub', 'Dentro: ' + players),
-    s.status === 'starting' && h('div.srv-prog', h('div.srv-sub', 'Arrancando… algunos juegos tardan un minuto o más.'), h('div.srv-bar.indet', h('i'))),
-    s.status === 'error' && h('div.gov-why', s.error || 'Algo ha fallado.'),
-    s.note && h('div.srv-sub', s.note),
-    on && h('div.srv-join',
-      h('span', (s.tip || 'Para jugar tú, en el juego conéctate a') + ' '),
-      h('code', addrOf(s)), ' ',
-      h('button.btn.secondary.small', { onclick: () => copy(addrOf(s)) }, 'Copiar')),
-    on && (s.shared
-      ? h('div.srv-sub.ok', { dataset: { shared: s.id } }, `✓ Abierto a «${s.roomName}»: tus amigos entran con «Unirme».`)
-      : s.shareError ? h('div.gov-why', 'No se pudo abrir a la sala: ' + s.shareError)
-        : open ? h('div.srv-sub', 'Abriéndolo a la sala…')
-          : h('div.srv-sub', 'Ahora mismo solo entras tú: ábrelo a la sala para que entren tus amigos.')),
-    s.roomGone && h('div.gov-why', 'La sala de este servidor ya no está: no se puede abrir a nadie.'),
-    h('div.srv-actions',
-      s.status === 'stopped' || s.status === 'error'
-        ? h('button.btn.green.small', { dataset: { srvStart: s.id }, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStart(s.id)) } }, s.status === 'error' ? 'Reintentar' : 'Encender')
-        : null,
-      (on || s.status === 'starting') && h('button.btn.secondary.small', { dataset: { srvStop: s.id }, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStop(s.id)) } }, on ? 'Apagar' : 'Parar'),
-      s.status !== 'stopping' && !s.roomGone && h('button.btn.secondary.small', { dataset: { srvOpen: s.id }, onclick: () => act(() => window.humble.gsOpen(s.id, !s.open)) }, s.open ? 'Cerrar a la sala' : 'Abrir a la sala')),
+  const players = on ? s.players : []
+  const sub = [s.gameName, s.version ? 'versión ' + s.version : null, s.kind === 'jar' && s.file ? s.file : null].filter(Boolean)
+  const big = idle
+    ? h('button.sv-big.go', { dataset: { srvStart: s.id }, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStart(s.id)) } }, icon('power', 18), s.status === 'error' ? 'Reintentar' : 'Encender')
+    : h('button.sv-big.stop', { dataset: { srvStop: s.id }, disabled: s.status === 'stopping' || undefined, onclick: (e) => { e.currentTarget.disabled = true; act(() => window.humble.gsStop(s.id)) } }, icon('stop', 16), on ? 'Apagar' : s.status === 'stopping' ? 'Apagando…' : 'Parar')
+  const row = (k, ...v) => h('div.sv-row', h('div.sv-k', k), h('div.sv-v', ...v))
+  return h('div.sv.' + (kind || 'off'), { dataset: { server: s.id, status: s.status } },
+    h('div.sv-banner',
+      gameIcon(s.game || 'other', 48),
+      h('div.sv-id', h('div.sv-name', s.name), h('div.sv-sub', sub.join(' · '))),
+      h('div.sv-state', h('i.dot'), h('span', label)),
+      big),
+    s.status === 'starting' && h('div.sv-progress', h('div.srv-bar.indet', h('i')), h('div.sv-hint', 'Algunos juegos tardan un minuto o más en arrancar.')),
+    s.status === 'error' && h('div.sv-alert', icon('warn', 16), h('span', s.error || 'Algo ha fallado.')),
+    s.note && h('div.sv-hint.pad', s.note),
+    h('div.sv-rows',
+      on && row('Dirección', h('div.srv-join', h('code', addrOf(s)), h('button.btn.secondary.small', { onclick: () => copy(addrOf(s)) }, icon('copy', 14), 'Copiar')),
+        h('div.sv-hint', s.tip || 'Para jugar tú, conéctate a esa dirección.')),
+      on && row('Jugadores', h('div.sv-count', h('b', String(s.online ?? players.length)), s.max ? h('span', ` de ${s.max} jugadores`) : h('span', s.online === 1 ? ' jugador' : ' jugadores')),
+        players.length ? h('div.sv-players', 'Dentro: ', ...players.slice(0, 8).map((n) => h('span.sv-chip', n)), players.length > 8 && h('span.muted', ` y ${players.length - 8} más`)) : h('div.sv-hint', 'Nadie dentro todavía.')),
+      !s.roomGone && row('Sala', h('div.sv-share',
+        sw(s.open, { dataset: { srvOpen: s.id }, disabled: s.status === 'stopping' || undefined }, () => act(() => window.humble.gsOpen(s.id, !s.open))),
+        h('div',
+          h('div.sv-t', s.open ? 'Abierto a la sala' : 'Solo para ti'),
+          on && s.shared ? h('div.sv-hint.ok', { dataset: { shared: s.id } }, icon('check', 13), `Abierto a «${s.roomName}»: tus amigos entran con «Unirme».`)
+            : on && s.shareError ? h('div.sv-hint.bad', 'No se pudo abrir a la sala: ' + s.shareError)
+              : on && open ? h('div.sv-hint', 'Abriéndolo a la sala…')
+                : h('div.sv-hint', s.open ? 'Se abrirá a tus amigos al encenderlo.' : 'Ábrelo para que entren tus amigos.')))),
+      s.roomGone && h('div.sv-alert', icon('warn', 16), h('span', 'La sala de este servidor ya no está: no se puede abrir a nadie.'))),
     h('details.srv-more', { open: moreOpen.has(s.id) || undefined, ontoggle: (e) => { e.currentTarget.open ? moreOpen.add(s.id) : moreOpen.delete(s.id) } },
-      h('summary', 'Más'),
+      h('summary', 'Más opciones'),
       h('div.srv-actions',
-        h('button.btn.secondary.small', { onclick: () => act(() => window.humble.gsFolder(s.id)) }, 'Abrir la carpeta'),
+        h('button.btn.secondary.small', { onclick: () => act(() => window.humble.gsFolder(s.id)) }, icon('folder', 14), 'Abrir la carpeta'),
         h('button.btn.secondary.small', { onclick: () => { watching.has(s.id) ? watching.delete(s.id) : watching.add(s.id); refreshServers() } }, watching.has(s.id) ? 'Ocultar el registro' : 'Ver el registro'),
         removing === s.id
           ? [h('span.srv-sub', 'Pchat deja de gestionarlo. Tu carpeta y tu mundo no se tocan.'), h('button.btn.danger.small', { dataset: { srvRemoveYes: s.id }, onclick: () => { removing = null; act(() => window.humble.gsRemove(s.id)) } }, 'Quitar'), h('button.btn.secondary.small', { onclick: () => { removing = null; redraw() } }, 'No')]
@@ -96,41 +114,139 @@ function card(s) {
       watching.has(s.id) && h('pre.srv-log', (LOGS.get(s.id) || []).slice(-80).join('\n') || 'Aún no hay nada en el registro.'),
       h('div.srv-sub', `Carpeta: ${s.dir}`),
       h('div.srv-sub', `Puerto ${s.port} (${s.protos.join(' y ').toUpperCase()})${s.kind === 'jar' ? ` · memoria ${(s.ramMb / 1024).toFixed(s.ramMb % 1024 ? 1 : 0)} GB` : ''}${s.args.length ? ` · argumentos: ${s.args.join(' ')}` : ''}`)))
-  return h('div.srv-card' + (on ? '.on' : ''), { dataset: { server: s.id, status: s.status } }, h('div.srv-ico', icon('server', 24)), main)
 }
 
-/** Las tarjetas de «Tus servidores» (y, si no hay ninguno, la invitación a añadir uno). */
+/** Los servidores de «Tus servidores» (y, si no hay ninguno, la invitación a crear uno). */
 export function serversSection() {
-  const newBtn = (cls = 'btn.brand', text = 'Elegir la carpeta de mi servidor') => h('button.' + cls, { dataset: { srvNew: '1' }, onclick: () => openCreate() }, text)
+  const newBtn = (cls = 'btn.green.big', text = 'Crear mi servidor') => h('button.' + cls, { dataset: { srvNew: '1' }, onclick: () => openCreate() }, icon('plus', 18), text)
   if (!GS.servers.length) {
-    return h('div.srv-empty', { dataset: { srvEmpty: '1' } },
-      h('div.srv-empty-ico', icon('server', 30)),
+    return h('div.sv-empty', { dataset: { srvEmpty: '1' } },
+      h('div.sv-empty-icons', ...['minecraft', 'terraria', 'valheim', 'factorio'].map((g) => gameIcon(g, 44))),
       h('h3', 'Enciende tu servidor desde Pchat'),
-      h('p.muted', 'Elige la carpeta donde tienes el servidor de tu juego (Minecraft, Terraria, Valheim…). Pchat lo enciende, lo apaga y lo abre a tu sala. No descarga nada: el servidor lo traes tú.'),
+      h('p', 'Minecraft, Terraria, Valheim… Pchat lo enciende, lo apaga y lo abre a tu sala. Puedes dejar que lo instale por ti (Minecraft) o usar la carpeta del servidor que ya tengas.'),
       newBtn())
   }
-  return h('div', h('div.srv-list', ...GS.servers.map(card)),
+  return h('div', h('div.sv-list', ...GS.servers.map(panel)),
     GS.servers.length < 5 && h('div.srv-foot', newBtn('btn.secondary.small', 'Añadir otro servidor')))
 }
 
-// ───────────── Añadir ─────────────
-/** Pide la carpeta con el diálogo del sistema y enseña lo que se ha encontrado en ella. */
-export async function openCreate() {
+// ───────────── Crear: asistente ─────────────
+const modalShell = () => {
+  const { el, close } = layer('modal-bg')
+  el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
+  return { el, close }
+}
+
+/** Paso 1: ¿qué juego? Paso 2: ¿lo instalo yo o ya tienes la carpeta? Paso 3 (solo instalar): progreso. Después, el formulario corto. */
+export function openCreate() {
+  if (document.querySelector('[data-srv-wizard],[data-srv-create]')) return
+  const { el, close } = modalShell()
+  const box = h('div.modal.wz', { dataset: { srvWizard: '1' } })
+  el.append(box)
+  let game = null // id del juego elegido ('other' = no está en la lista)
+  let version = ''
+  let versions = null
+  let installing = false
+
+  const chooseGame = () => {
+    box.replaceChildren(
+      h('div.modal-body',
+        h('h2', '¿Qué servidor quieres crear?'),
+        h('div.wz-grid', ...GS.games.map((g) => h('button.wz-game', { dataset: { wzGame: g.id }, onclick: () => { game = g.id; chooseWay() } }, gameIcon(g.id, 56), h('span', shortName(g)))),
+          h('button.wz-game', { dataset: { wzGame: 'other' }, onclick: () => { game = 'other'; chooseWay() } }, gameIcon('other', 56), h('span', 'Otro juego')))),
+      h('div.modal-foot', h('button.btn.secondary', { onclick: close }, 'Cancelar')))
+  }
+
+  const pickFolder = async () => {
+    let view
+    try { view = await window.humble.gsPick() } catch (e) { return fail(e) }
+    if (!view) return
+    close()
+    showCreate(view, game)
+  }
+
+  const loadVersions = async () => {
+    if (versions) return versions
+    try { versions = await window.humble.gsVersions(); version = versions.latest } catch (e) { fail(e); versions = null }
+    return versions
+  }
+
+  const chooseWay = () => {
+    const g = GS.games.find((x) => x.id === game)
+    const canAuto = game === 'minecraft'
+    const way = (cls, ico, title, text, attrs, onclick) => h('button.wz-way' + cls, { ...attrs, onclick }, h('div.wz-way-ico', icon(ico, 22)), h('div', h('div.wz-way-t', title), h('div.wz-way-s', text)))
+    box.replaceChildren(
+      h('div.modal-body',
+        h('div.wz-head', gameIcon(game, 48), h('div', h('h2', g ? g.name : 'Otro juego'), h('p.muted', 'Elige cómo quieres tener el servidor.'))),
+        canAuto && way('.rec', 'cloud', 'Instalarlo por mí', 'Pchat descarga el servidor oficial de Minecraft (y Java si te falta) y lo deja listo. Unos 60 MB.', { dataset: { wzAuto: '1' } }, installStep),
+        way('', 'folder', 'Ya tengo la carpeta del servidor', game === 'other' ? 'Elige la carpeta y Pchat averigua cómo arrancarlo.' : 'Elígela y Pchat reconoce el juego y cómo arrancarlo.', { dataset: { wzFolder: '1' } }, pickFolder),
+        !canAuto && h('p.muted.wz-note', 'La instalación automática solo está para Minecraft. Para este juego trae tú el servidor y Pchat se encarga del resto.')),
+      h('div.modal-foot', h('button.btn.secondary', { onclick: chooseGame }, 'Atrás')))
+  }
+
+  const installStep = async () => {
+    const v = await loadVersions()
+    if (!v) return
+    box.replaceChildren(
+      h('div.modal-body',
+        h('div.wz-head', gameIcon('minecraft', 48), h('div', h('h2', 'Instalar Minecraft'), h('p.muted', 'Pchat descarga el servidor oficial de Mojang y comprueba que está intacto.'))),
+        h('label.field', 'Versión', h('select', { dataset: { wzVersion: '1' }, onchange: (e) => { version = e.target.value } },
+          ...v.versions.map((x) => h('option', { value: x.id, selected: x.id === version }, x.id + (x.id === v.latest ? ' (la última)' : ''))))),
+        h('p.muted.wz-note', 'Al instalar descargas el servidor de Minecraft de Mojang. Antes de encenderlo te pediré aceptar su EULA.')),
+      h('div.modal-foot', h('button.btn.secondary', { onclick: chooseWay }, 'Atrás'), h('button.btn.green', { dataset: { wzInstall: '1' }, onclick: runInstall }, 'Instalar')))
+  }
+
+  const runInstall = async () => {
+    installing = true
+    const bar = h('div.srv-bar', h('i', { style: { width: '2%' } }))
+    const txt = h('div.wz-step', 'Preparando…')
+    const STEP = { meta: 'Consultando a Mojang…', server: 'Descargando el servidor de Minecraft…', 'java-meta': 'Buscando Java…', java: 'Descargando Java…' }
+    box.replaceChildren(
+      h('div.modal-body',
+        h('div.wz-head', gameIcon('minecraft', 48), h('div', h('h2', `Instalando Minecraft ${version}`), txt)),
+        bar),
+      h('div.modal-foot', h('button.btn.secondary', { dataset: { wzCancel: '1' }, onclick: () => { window.humble.gsInstallCancel().catch(() => {}) } }, 'Cancelar')))
+    const poll = setInterval(async () => {
+      await refreshServers()
+      const i = GS.install
+      if (i) { bar.firstChild.style.width = Math.max(2, i.pct) + '%'; txt.textContent = (STEP[i.step] || 'Instalando…') + ` ${i.pct} %` }
+    }, 400)
+    try {
+      const view = await window.humble.gsInstall({ game: 'minecraft', version })
+      clearInterval(poll)
+      installing = false
+      close()
+      showCreate(view, 'minecraft')
+    } catch (e) {
+      clearInterval(poll)
+      installing = false
+      if (!/Cancelado/.test(String(e?.message))) fail(e)
+      if (document.body.contains(box)) installStep()
+    }
+  }
+
+  chooseGame()
+}
+
+// ───────────── Crear: el formulario corto ─────────────
+/** Pide la carpeta con el diálogo del sistema (camino «ya tengo la carpeta» sin asistente; lo usan las pruebas y el atajo de la tarjeta de juego detectado). */
+export async function openCreateFromFolder() {
   if (document.querySelector('[data-srv-create]')) return
   let view
   try { view = await window.humble.gsPick() } catch (e) { return fail(e) }
-  if (view) showCreate(view)
+  if (view) showCreate(view, null)
 }
 
-function showCreate(first) {
+function showCreate(first, chosen) {
   let view = first
+  const gameId = view.game?.id ?? (chosen && chosen !== 'other' ? chosen : '')
+  const gcat = GS.games.find((x) => x.id === gameId)
   const d = {
-    cand: 0, game: view.game?.id ?? '', name: (view.game ? `${view.game.name} de ${state.me.name}` : `Servidor de ${state.me.name}`).slice(0, 40),
-    port: view.mc?.port ?? view.game?.port ?? '', protos: view.game?.protos ?? ['tcp'], portEdited: false, eula: false, offline: view.mc?.offline ?? false, share: true,
+    cand: 0, game: gameId, name: (gcat ? `${gcat.name} de ${state.me.name}` : `Servidor de ${state.me.name}`).slice(0, 40),
+    port: view.mc?.port ?? view.game?.port ?? gcat?.port ?? '', protos: view.game?.protos ?? gcat?.protos ?? ['tcp'], portEdited: false, eula: false, offline: view.mc?.offline ?? false, share: true,
     ramMb: GS.sys.ramDefaultMb, maxPlayers: view.mc?.maxPlayers ?? 10, args: ''
   }
-  const { el, close } = layer('modal-bg')
-  el.addEventListener('mousedown', (e) => { if (e.target === el) close() })
+  const { el, close } = modalShell()
   const box = h('div.modal.srv-create', { dataset: { srvCreate: '1' } })
   el.append(box)
 
@@ -138,7 +254,7 @@ function showCreate(first) {
   const needEula = () => d.game === 'minecraft' && !view.eula
   const portOk = () => Number.isInteger(Number(d.port)) && Number(d.port) >= 1024 && Number(d.port) <= 65535
   const valid = () => !!d.name.trim() && view.candidates.length > 0 && portOk() && (!needEula() || d.eula)
-  const go = h('button.btn.brand', { dataset: { go: 'srvCreate' }, onclick: async () => {
+  const go = h('button.btn.green', { dataset: { go: 'srvCreate' }, onclick: async () => {
     go.disabled = true
     go.textContent = 'Añadiendo…'
     try {
@@ -160,7 +276,7 @@ function showCreate(first) {
     const gameSel = h('select', { dataset: { f: 'srvGame' }, onchange: (e) => {
       d.game = e.target.value
       const gi = gameInfo()
-      if (!d.portEdited) { d.port = (d.game === 'minecraft' && view.mc?.port) || gi?.port || d.port; }
+      if (!d.portEdited) { d.port = (d.game === 'minecraft' && view.mc?.port) || gi?.port || d.port }
       if (gi) d.protos = gi.protos.slice()
       build()
     } }, h('option', { value: '', selected: !d.game }, 'Otro juego (no está en la lista)'), ...GS.games.map((x) => h('option', { value: x.id, selected: x.id === d.game }, x.name)))
@@ -176,22 +292,25 @@ function showCreate(first) {
     const ram = h('select', { dataset: { f: 'srvRam' }, onchange: (e) => { d.ramMb = Number(e.target.value) } }, ...ramOpts.map((m) => h('option', { value: m, selected: m === d.ramMb }, `${m / 1024} GB${m === GS.sys.ramDefaultMb ? ' (recomendado)' : ''}`)))
     const maxp = h('input.text', { type: 'number', min: 1, max: 100, value: d.maxPlayers, dataset: { f: 'srvMax' }, oninput: (e) => { d.maxPlayers = Number(e.target.value) || 10 } })
     const args = h('input.text', { maxLength: 300, spellcheck: false, value: d.args, placeholder: 'p. ej. -world "Mi mundo"', dataset: { f: 'srvArgs' }, oninput: (e) => { d.args = e.target.value } })
+    const opt = (input, title, text) => h('label.sc-opt', input, h('div', h('div.sc-t', title), text && h('div.sc-s', text)))
 
     box.replaceChildren(
       h('div.modal-body',
-        h('div.srv-create-head', h('div.srv-ico', icon('server', 24)),
-          h('div', h('h2', view.game ? `Servidor de ${view.game.name}` : 'Servidor propio'), h('p.muted', { dataset: { srvFolder: '1' } }, view.game ? `Reconocido en «${view.folder}».` : `No he reconocido el juego de «${view.folder}»: dime cuál es abajo.`))),
+        h('div.sc-head', gameIcon(d.game || 'other', 52),
+          h('div', h('h2', view.installed ? `Minecraft ${view.installed.version}` : view.game ? `Servidor de ${view.game.name}` : gcat ? `Servidor de ${gcat.name}` : 'Servidor propio'),
+            h('p.muted', { dataset: { srvFolder: '1' } }, view.installed ? 'Instalado por Pchat. Solo falta ponerle nombre.' : view.game ? `Reconocido en «${view.folder}».` : `No he reconocido el juego de «${view.folder}»: dime cuál es abajo.`))),
         view.candidates.length
           ? h('label.field', 'Se arranca con', h('div.row', cand, h('button.btn.secondary.small', { type: 'button', dataset: { f: 'srvPickFile' }, onclick: async () => { try { view = await window.humble.gsPickFile(view.pick); d.cand = 0; build(); sync() } catch (e) { fail(e) } } }, 'Otro archivo…')))
-          : h('div.gov-why', { dataset: { srvNoFile: '1' } }, 'No encuentro cómo se arranca este servidor. Elige tú el archivo (un programa, un .bat/.sh o un .jar).',
-            h('div', h('button.btn.secondary.small', { type: 'button', dataset: { f: 'srvPickFile' }, onclick: async () => { try { view = await window.humble.gsPickFile(view.pick); d.cand = 0; build(); sync() } catch (e) { fail(e) } } }, 'Elegir archivo…'))),
-        view.needsJava && jar && h('div.gov-why', { dataset: { srvNoJava: '1' } }, 'Este servidor es un .jar y hace falta Java, que no encuentro en tu equipo. Instálalo antes de encenderlo (por ejemplo OpenJDK 21 o más nuevo).'),
+          : h('div.sv-alert', { dataset: { srvNoFile: '1' } }, icon('warn', 16), h('div', 'No encuentro cómo se arranca este servidor. Elige tú el archivo (un programa, un .bat/.sh o un .jar). ',
+            h('button.btn.secondary.small', { type: 'button', dataset: { f: 'srvPickFile' }, onclick: async () => { try { view = await window.humble.gsPickFile(view.pick); d.cand = 0; build(); sync() } catch (e) { fail(e) } } }, 'Elegir archivo…'))),
+        view.needsJava && jar && h('div.sv-alert', { dataset: { srvNoJava: '1' } }, icon('warn', 16), h('span', 'Este servidor es un .jar y hace falta Java, que no encuentro en tu equipo. Instálalo antes de encenderlo (por ejemplo OpenJDK 21 o más nuevo).')),
         !view.game || !g ? h('label.field', 'Juego', gameSel) : null,
         h('label.field', 'Nombre', name),
         !(d.game && g) ? h('label.field', 'Puerto del servidor', port, h('span.muted.srv-note', ' El número que usa el juego (en su configuración o en su documentación).')) : null,
-        needEula() && h('label.check.srv-eula', eula, h('span', ` Acepto el EULA de Minecraft. `, h('button.btn.link.small', { type: 'button', onclick: (e) => { e.preventDefault(); window.humble.openExternal(GS.games.find((x) => x.id === 'minecraft')?.eulaUrl || 'https://aka.ms/MinecraftEULA') } }, 'Leerlo'))),
-        d.game === 'minecraft' && h('label.check', offline, h('span', ' Permitir cuentas no premium (Battly, TLauncher…)')),
-        h('label.check', share, h('span', ' Abrirlo a mi sala al encenderlo (te lo preguntaré una vez)')),
+        h('div.sc-opts',
+          needEula() && opt(eula, h('span', 'Acepto el EULA de Minecraft. ', h('button.btn.link.small', { type: 'button', onclick: (e) => { e.preventDefault(); window.humble.openExternal(GS.games.find((x) => x.id === 'minecraft')?.eulaUrl || 'https://aka.ms/MinecraftEULA') } }, 'Leerlo'))),
+          d.game === 'minecraft' && opt(offline, 'Permitir cuentas no premium', 'Para quien juega con Battly, TLauncher y similares.'),
+          opt(share, 'Abrirlo a mi sala al encenderlo', 'Tus amigos entran con «Unirme». Te lo preguntaré una vez.')),
         h('details', { dataset: { srvAdv: '1' } },
           h('summary', 'Avanzado'),
           d.game && g && h('label.field', 'Puerto', port),
