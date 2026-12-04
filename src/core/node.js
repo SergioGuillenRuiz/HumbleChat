@@ -224,8 +224,14 @@ class ChatNode extends EventEmitter {
 
   async start() {
     this.identity = loadIdentity(this.identityDir, this.vault)
+    this._dmCache = new Map() // id del directo -> a quién va (solo los que son de la persona)
+    this._dmLoose = new Set() // directos míos cuyo destinatario aún no se sabe (se averigua cuando se conoce a más gente)
+    this._dmLooseAt = -1
+    this._dmHint = null // destinatario del directo que se está escribiendo ahora mismo
     this.store = new Store(path.join(this.dir, 'log'), this.vault)
+    this.store.dmTo = (ev) => this._dmTo(ev)
     this.store.open()
+    this._relinkDms()
     this.blobs = new Blobs(path.join(this.dir, 'blobs'), this.vault)
     this.blobs.migrate().catch(() => {}) // adjuntos de antes del cifrado: se cifran en segundo plano
     this.lastTs = 0
@@ -537,13 +543,57 @@ class ChatNode extends EventEmitter {
     text = String(text ?? '')
     if (!HEX64.test(to) || to === this.id) throw new Error('Destinatario no válido.')
     if (!text.trim() || text.length > LIMITS.text) throw new Error('Mensaje no válido.')
-    return this._author({ t: 'dm', to, box: dmcrypto.seal(this.identity.keyPair.secretKey, to, text) })
+    // La sala replica el evento: ni el destinatario (solo una etiqueta que reconocen los dos extremos) ni la longitud (se rellena por tramos) se ven
+    const sk = this.identity.keyPair.secretKey
+    const box = dmcrypto.seal(sk, to, text, { pad: true })
+    if (box.length > 12000) throw new Error('El mensaje es demasiado largo.')
+    this._dmHint = to
+    try { return this._author({ t: 'dm', tag: dmcrypto.tag(sk, to, box), box }) } finally { this._dmHint = null }
+  }
+
+  /** A quién va un directo con etiqueta: a mí (si la etiqueta cuadra con su autor) o, si es mío, a quien cuadre entre la gente que conozco. null si no es de la persona. */
+  _dmTo(ev) {
+    if (!ev.tag) return null
+    const id = `${ev.a}:${ev.n}`
+    const known = this._dmCache.get(id)
+    if (known) return known
+    const sk = this.identity.keyPair.secretKey
+    let to = null
+    if (ev.a !== this.id) {
+      if (dmcrypto.tag(sk, ev.a, ev.box) === ev.tag) to = this.id
+    } else {
+      for (const c of this._dmCandidates()) if (c !== this.id && dmcrypto.tag(sk, c, ev.box) === ev.tag) { to = c; break }
+      if (!to) { this._dmLoose.add(id); return null }
+      this._dmLoose.delete(id)
+    }
+    if (to) this._dmCache.set(id, to)
+    return to
+  }
+
+  *_dmCandidates() {
+    const seen = new Set()
+    if (this._dmHint) { seen.add(this._dmHint); yield this._dmHint }
+    for (const src of [this.gov?.members?.keys() || [], this.store.names.keys(), this.store.counts.keys()]) {
+      for (const c of src) if (!seen.has(c)) { seen.add(c); yield c }
+    }
+  }
+
+  /** Vuelve a intentar ubicar los directos míos cuyo destinatario no se sabía (llegaron antes de conocer a quien los recibió). */
+  _relinkDms() {
+    if (!this._dmLoose.size) return
+    for (const id of [...this._dmLoose]) {
+      const ev = this.store.events.get(id)
+      if (!ev) { this._dmLoose.delete(id); continue }
+      if (this._dmTo(ev)) this.store.placeDm(ev)
+    }
   }
 
   /** Un mensaje directo descifrado con la forma de un mensaje de canal (ch = "dm:<otro>"), o null si no es para nosotros. */
   openDm(ev) {
-    if (ev.t !== 'dm' || (ev.a !== this.id && ev.to !== this.id)) return null
-    const peer = ev.a === this.id ? ev.to : ev.a
+    if (ev.t !== 'dm') return null
+    const to = this.store.toOf(ev)
+    if (!to || (ev.a !== this.id && to !== this.id)) return null
+    const peer = ev.a === this.id ? to : ev.a
     const text = dmcrypto.open(this.identity.keyPair.secretKey, peer, ev.box)
     return text === null ? null : { t: 'msg', ch: 'dm:' + peer, a: ev.a, n: ev.n, ts: ev.ts, text, dm: true }
   }
@@ -997,6 +1047,7 @@ class ChatNode extends EventEmitter {
       if (peer && ev.att) for (const a of ev.att) if (isAuto(a) && this._autoOk(ev.ts)) this._wantBlob(a, peer)
       if (peer && ev.t === 'prof' && ev.av) this._wantBlob({ h: ev.av, size: ev.avs }, peer)
     }
+    if (this._dmLoose.size && this.store.counts.size !== this._dmLooseAt) { this._dmLooseAt = this.store.counts.size; this._relinkDms() } // llegó gente nueva: quizá es a quien le escribí
   }
 
   // ───────────────────────── gobierno de la sala (gov.js) ─────────────────────────

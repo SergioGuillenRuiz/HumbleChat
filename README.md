@@ -123,7 +123,7 @@ Tu cuenta (identidad y llaves de sala, sin historial) se cifra con una clave ale
 Lo que se cede a cambio de no depender de nadie:
 
 - Si nadie de la sala está conectado, no recibes lo que se escribió mientras tanto.
-- Quien es echado se queda con lo que ya recibió; los mensajes directos ocultan su contenido, no su existencia.
+- Quien es echado se queda con lo que ya recibió; los mensajes directos ocultan su contenido, su longitud y a quién van, no que los escribes ni cuándo.
 - El historial, los archivos y las llaves se guardan **cifrados** en el disco (AES-256) con una clave del llavero del sistema: protege frente a copiar el disco, no frente a un programa malicioso con tu mismo usuario.
 - **Copia de seguridad de la cuenta**: Ajustes → Mi cuenta → «Guardar una copia…» crea un `.humblebackup` cifrado con una frase. Sin copia, al cambiar de equipo serías otra persona para tus amigos (o usa la recuperación con amigos).
 - El audio del sistema al compartir pantalla solo existe en Windows; en Wayland la tecla global de pulsar para hablar puede no funcionar.
