@@ -2107,7 +2107,9 @@ async function servidores() {
   fs.writeFileSync(path.join(folder, 'banned-players.json'), JSON.stringify([{ uuid: 'd', name: 'Troll', reason: 'Molestar al resto' }]))
   // otra carpeta que no es de ningún juego conocido, con un script
   const otra = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-otro-'))
-  fs.writeFileSync(path.join(otra, 'arrancar.sh'), '#!/bin/sh\nsleep 1000\n')
+  // el script de arranque que reconoce cada sistema: .sh en Linux, .cmd en Windows (allí Pchat no propone .sh)
+  const scriptOtro = process.platform === 'win32' ? 'arrancar.cmd' : 'arrancar.sh'
+  fs.writeFileSync(path.join(otra, scriptOtro), process.platform === 'win32' ? '@echo off\r\nping -n 1000 127.0.0.1 >nul\r\n' : '#!/bin/sh\nsleep 1000\n')
   try {
     console.log('Servidores de juego propios (elegir carpeta, encender, abrir a la sala, entrar, apagar y quitar)')
     const env = { HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_BOOT_MS: '2500', HUMBLECHAT_GS_PICK_DIR: folder }
@@ -2223,7 +2225,7 @@ async function servidores() {
     const goOtro = ana.page.locator('[data-go=srvCreate]')
     if (!(await goOtro.isDisabled())) throw new Error('sin puerto no se puede añadir un juego desconocido')
     const optsOtro = await ana.page.locator('[data-f=srvFile] option').allTextContents()
-    if (optsOtro.length !== 1 || !/arrancar\.sh/.test(optsOtro[0])) throw new Error('se propone el script: ' + optsOtro)
+    if (optsOtro.length !== 1 || !optsOtro[0].includes(scriptOtro)) throw new Error('se propone el script: ' + optsOtro)
     await ana.page.locator('[data-f=srvPort]').fill(String(base + 700))
     if (await goOtro.isDisabled()) throw new Error('con nombre y puerto ya se puede añadir')
     await shot(ana, 'servidores-otro-juego.png')
