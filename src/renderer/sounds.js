@@ -55,6 +55,7 @@ const SOUNDS = {
   unmute: () => note(260, 0, 0.16, 0.12, { glide: 520, ...SOFT }),
   deafen: () => { note(330, 0, 0.14, 0.12, { glide: 247, ...SOFT }); note(247, 0.12, 0.22, 0.12, { glide: 165, ...SOFT }) },
   undeafen: () => { note(165, 0, 0.14, 0.12, { glide: 247, ...SOFT }); note(247, 0.12, 0.22, 0.12, { glide: 392, ...SOFT }) },
+  timer: () => { for (let i = 0; i < 3; i++) { note(1175, i * 0.32, 0.3, 0.12, BELL); note(1568, i * 0.32 + 0.1, 0.3, 0.1, BELL) } },
   message: () => { note(1319, 0, 0.35, 0.1, BELL); note(988, 0.12, 0.5, 0.1, BELL) },
   self: () => { note(392, 0, 0.14, 0.1); note(523, 0.1, 0.14, 0.1); note(659, 0.2, 0.14, 0.1); note(784, 0.3, 0.4, 0.11) }
 }

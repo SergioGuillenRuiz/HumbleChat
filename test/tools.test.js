@@ -113,3 +113,27 @@ test('lo que llega de otro equipo se valida: formas inválidas, índices fuera d
   // un nombre más largo que el tope se recorta (no se tira un resultado legítimo por eso), pero nunca pasa entero
   assert.deepEqual(validateResult({ t: 'order', list: ['Ana', 'x'.repeat(50)] }).list, ['Ana', 'x'.repeat(40)])
 })
+
+test('temporizador: se crea con duración válida, se valida lo que llega y la cuenta atrás se escribe como un reloj', async () => {
+  const { startTimer, stopTimer, validateResult, fmtClock, LIMITS } = await load()
+  assert.deepEqual(startTimer(60000), { t: 'timer', ms: 60000 })
+  assert.deepEqual(startTimer(60000, '  Descanso\u0000  '), { t: 'timer', ms: 60000, label: 'Descanso' })
+  assert.throws(() => startTimer(1000), RangeError)
+  assert.throws(() => startTimer(LIMITS.timerMax + 1), RangeError)
+  assert.throws(() => startTimer(60000.5), RangeError)
+  assert.deepEqual(stopTimer(), { t: 'timer', ms: 0 })
+  // lo que llega de otro equipo
+  assert.deepEqual(validateResult({ t: 'timer', ms: 90000, label: 'Café' }), { t: 'timer', ms: 90000, label: 'Café' })
+  assert.deepEqual(validateResult({ t: 'timer', ms: 0 }), { t: 'timer', ms: 0 })
+  assert.deepEqual(validateResult({ t: 'timer', ms: 90000, extra: 'x' }), { t: 'timer', ms: 90000 }, 'campos de más se ignoran')
+  for (const bad of [{ t: 'timer' }, { t: 'timer', ms: -5 }, { t: 'timer', ms: 4999 }, { t: 'timer', ms: LIMITS.timerMax + 1 }, { t: 'timer', ms: '60000' }, { t: 'timer', ms: 1e9 }, { t: 'timer', ms: 60000, label: 7 }, { t: 'timer', ms: NaN }]) {
+    assert.equal(validateResult(bad), null, JSON.stringify(bad))
+  }
+  assert.equal(validateResult({ t: 'timer', ms: 60000, label: 'x'.repeat(500) }).label.length, LIMITS.nameLen)
+  assert.equal(fmtClock(65000), '1:05')
+  assert.equal(fmtClock(65001), '1:06', 'redondea hacia arriba')
+  assert.equal(fmtClock(0), '0:00')
+  assert.equal(fmtClock(-50), '0:00')
+  assert.equal(fmtClock(3600000), '1:00:00')
+  assert.equal(fmtClock(3 * 3600000), '3:00:00')
+})

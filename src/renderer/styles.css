@@ -670,6 +670,12 @@ h3.sub { margin: 28px 0 4px; font-size: 14px; color: var(--text-head); }
 .util-out { display: flex; flex-direction: column; align-items: center; gap: 16px; min-height: 120px; }
 .util-win { min-height: 48px; font-size: 26px; color: var(--text-head); text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
 .util-win-k { font-size: 11.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 2px; }
+.timer-label { font-size: 15px; font-weight: 600; color: var(--text-muted); text-align: center; }
+.timer-clock { font-size: clamp(54px, 14vh, 110px); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--text-head); line-height: 1; text-align: center; }
+.timer-bar { width: min(420px, 90%); height: 8px; border-radius: 4px; background: var(--bg-mod, #1e1f22); overflow: hidden; }
+.timer-bar-i { height: 100%; width: 0; background: var(--brand, #5865f2); }
+.timer-end .timer-clock { color: #ed4245; }
+.timer-end .timer-bar-i { background: #ed4245; }
 .coin-wrap { perspective: 600px; height: 130px; display: grid; place-items: center; }
 .coin { position: relative; width: 110px; height: 110px; transform-style: preserve-3d; }
 .coin-f { position: absolute; inset: 0; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 20px; color: #3b2f00; background: radial-gradient(circle at 35% 30%, #ffe27a, #e0a800); border: 4px solid #b98700; backface-visibility: hidden; }
@@ -773,6 +779,8 @@ h3.sub { margin: 28px 0 4px; font-size: 14px; color: var(--text-head); }
 .rec-sub { margin-top: 2px; font-size: 13px; color: var(--text); opacity: .9; }
 .gov-past { display: grid; grid-template-columns: 150px 1fr auto; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--text-muted); }
 .gov-past.ok span:first-child { color: var(--green); font-weight: 700; }
+.gov-rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.gov-rule > div { min-width: 0; }
 .gov-rep select { width: 100%; height: 36px; padding: 0 8px; border-radius: 4px; background: var(--bg-input); color: var(--text); border: 0; }
 .gov-kinds { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .gov-kinds .seg-item { flex: none; }

@@ -43,9 +43,12 @@ export function musicInfo() {
   return { present: !!cur, listening: M.listening && !!cur, ping: !!cur && !M.listening, open: M.open, title: cur?.t || '' }
 }
 
+/** ¿Permite la sala escuchar juntos? (regla votada; sin votaciones, sí) */
+export const musicOn = () => state.gov?.policy?.musica !== false
+
 /** Mini reproductor para el panel de llamada de la barra lateral (null si no suena nada). */
 export function musicMini() {
-  const cur = inCall() ? L.current(M.s) : null
+  const cur = inCall() && musicOn() ? L.current(M.s) : null
   if (!cur) return null
   return h('div.cp-music', { tip: 'Abrir «Escuchar juntos»', tipPos: 'top', onclick: toggleMusic },
     icon('music', 14), h('span.cp-music-t', cur.t),
@@ -98,7 +101,7 @@ function applyAudio() { cmd({ op: 'volume', vol: volume, mute: !!state.voice?.de
 /** Un estado de otro equipo (o la puesta al día de alguien que llega). */
 function onRemote(from, d) {
   const m = L.validateMessage(d)
-  if (!m || !inCall()) return
+  if (!m || !inCall() || !musicOn()) return // la sala votó no permitir escuchar juntos
   const before = M.s
   const r = L.merge({ state: M.s, at: M.at }, m.s, now(), M.mine, me())
   if (!r.adopted) return

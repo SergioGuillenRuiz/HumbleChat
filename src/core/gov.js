@@ -18,7 +18,7 @@
 //   join  {name}          quien no es miembro pide entrar: abre una votación de admisión (la propuesta es este mismo evento; el nombre
 //                         es lo único que los miembros saben de él: no se le manda nada de la sala hasta que lo admitan)
 //   dele  {w|null}        elijo representante (o lo quito)
-//   prop  {s,w,d,x}       propuesta: echar · callar · silenciar · levantar (callar|silenciar) · llave (renovarla)
+//   prop  {s,w,d,x}       propuesta: echar · callar · silenciar · levantar (callar|silenciar) · llave (renovarla) · norma (x = qué regla, d = 1 permitir / 0 prohibir)
 //   vote  {p,y,f?}        voto a favor o en contra de la propuesta p; f = a quién más representa mi voto (están sin conexión)
 //   epoch {p,box}         la llave nueva tras una decisión que la renueva, sellada para cada miembro que se queda
 const crypto = require('crypto')
@@ -40,7 +40,10 @@ const DEFAULTS = {
 }
 const MAX_MEMBERS = 200
 const MAX_PROXY = 100 // a cuántos puede representar un solo voto
-const SANCTIONS = new Set(['echar', 'callar', 'silenciar', 'levantar', 'llave'])
+const SANCTIONS = new Set(['echar', 'callar', 'silenciar', 'levantar', 'llave', 'norma'])
+// Reglas de la sala (opcionales): todo está permitido hasta que los miembros votan prohibirlo (y se puede volver a permitir votando).
+// Las cumplen las aplicaciones sin modificar; una modificada podría saltárselas (límite documentado en CLAUDE.md).
+const POLICIES = ['adjuntos', 'envio', 'puertos', 'control', 'musica']
 const TIMED = new Set(['callar', 'silenciar'])
 
 const idOf = (ev) => `${ev.a}:${ev.n}`
@@ -71,7 +74,7 @@ function cleanGov(e) {
     case 'prop': {
       if (!SANCTIONS.has(e.s)) return null
       out.s = e.s
-      if (e.s === 'llave') out.w = null
+      if (e.s === 'llave' || e.s === 'norma') out.w = null
       else {
         if (typeof e.w !== 'string' || !HEX64.test(e.w)) return null
         out.w = e.w
@@ -84,6 +87,11 @@ function cleanGov(e) {
       if (e.s === 'levantar') {
         if (!TIMED.has(e.x)) return null
         out.x = e.x
+      }
+      if (e.s === 'norma') {
+        if (!POLICIES.includes(e.x) || (e.d !== 0 && e.d !== 1)) return null
+        out.x = e.x
+        out.d = e.d
       }
       return out
     }
@@ -150,6 +158,8 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
     expelled: new Map(), // id -> { at, p }
     proposals: new Map(), // id -> propuesta
     sanctions: [], // callar / silenciar: { kind, w, from, until, p }
+    policy: Object.fromEntries(POLICIES.map((k) => [k, true])), // reglas de la sala vigentes (true = permitido)
+    policyLog: [], // cada cambio aprobado: { k, v, at, p }
     epochs: [],
     delegations: new Map(), // id -> { to, ts }
     now,
@@ -186,6 +196,9 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
     } else if (P.s === 'echar') {
       S.expelled.set(P.w, { at: t, p: P.id })
       P.remaining = [...S.members.keys()].filter((id) => !S.expelled.has(id))
+    } else if (P.s === 'norma') {
+      S.policy[P.x] = P.d === 1
+      S.policyLog.push({ k: P.x, v: P.d === 1, at: t, p: P.id })
     } else if (P.s === 'llave') P.remaining = [...S.members.keys()].filter((id) => !S.expelled.has(id))
     else if (TIMED.has(P.s)) S.sanctions.push({ kind: P.s, w: P.w, from: t, until: P.d ? t + P.d : Infinity, p: P.id })
     else if (P.s === 'levantar') for (const s of S.sanctions) if (s.kind === P.x && s.w === P.w && s.until > t) s.until = t
@@ -202,7 +215,10 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
   function check(a, ts, f) {
     if (!isMember(a)) return 'no-voter'
     if (!SANCTIONS.has(f.s)) return 'bad'
-    if (f.s !== 'llave') {
+    if (f.s === 'norma') {
+      if (!POLICIES.includes(f.x) || (f.d !== 0 && f.d !== 1)) return 'bad'
+      if ((f.d === 1) === S.policy[f.x]) return 'same'
+    } else if (f.s !== 'llave') {
       if (!HEX64.test(f.w || '')) return 'bad'
       if (f.w === a) return 'self'
       if (S.expelled.has(f.w)) return 'expelled'
@@ -211,11 +227,11 @@ function derive(all, { pinnedGen = null, now = Date.now(), cfg = {} } = {}) {
       if (!TIMED.has(f.x)) return 'bad'
       if (!S.sanctions.some((s) => s.kind === f.x && s.w === f.w && s.from <= ts && s.until > ts)) return 'nothing'
     }
-    if (electorate(f.w ?? null).length < C.MIN_ELECTORATE) return 'quorum'
+    if (f.s !== 'norma' && electorate(f.w ?? null).length < C.MIN_ELECTORATE) return 'quorum' // las reglas las puede votar incluso una sala de una persona
     let open = 0
     for (const P of S.proposals.values()) {
       if (P.status !== 'open' || P.s === 'admitir') continue
-      if (P.s === f.s && (P.w ?? null) === (f.w ?? null) && (P.x ?? null) === (f.x ?? null)) return 'duplicate'
+      if (P.s === f.s && (P.w ?? null) === (f.w ?? null) && (P.x ?? null) === (f.x ?? null) && (f.s !== 'norma' || P.d === f.d)) return 'duplicate'
       if (P.a === a) open++
     }
     return open >= C.MAX_OPEN ? 'limit' : null
@@ -303,6 +319,13 @@ const roleOf = (S, id) => {
   return S.members.has(id) ? 'miembro' : 'pendiente' // pendiente: tiene la llave de la sala pero aún no la han admitido
 }
 
+/** ¿Está permitido `key` en el instante t? Sin votaciones, o sin ningún cambio aprobado antes de t, sí. */
+function policyAt(S, key, t = S.now) {
+  let v = true
+  for (const c of S.policyLog) if (c.k === key && c.at <= t) v = c.v
+  return v
+}
+
 /** Sanción vigente (callar/silenciar) de `id` en el instante t: { until } o null. */
 function sanctionOf(S, id, kind, t = S.now) {
   let best = null
@@ -320,6 +343,7 @@ function hidden(S, ev, effTs = null) {
   const ts = () => (effTs ? effTs(ev) : ev.ts)
   const x = S.expelled.get(ev.a)
   if (x && ts() >= x.at) return true
+  if (ev.att && ev.att.length && !policyAt(S, 'adjuntos', ts())) return true // la sala votó no permitir adjuntos
   if (!x && !S.members.has(ev.a) && S.genesis && ts() >= S.genesis.ts) return true
   // Mientras la sanción siga vigente también se oculta lo fechado DESPUÉS de que termine: la fecha la pone el autor y, si no, le bastaría
   // fecharlo en el futuro para saltársela.
@@ -357,6 +381,7 @@ function view(S, me, now = S.now) {
   const props = [...S.proposals.values()].sort((a, b) => b.ts - a.ts).map((P) => proposalView(S, P, me))
   return {
     governed: S.governed,
+    policy: { ...S.policy },
     me: {
       role: roleOf(S, me),
       delegate: S.delegations.get(me)?.to || null,
@@ -395,4 +420,4 @@ function digest(S, me, since = 0) {
   return out.sort((a, b) => a.at - b.at)
 }
 
-module.exports = { derive, cleanGov, roleOf, sanctionOf, hidden, rank, pendingEpoch, view, digest, proposalView, DEFAULTS, MAX_MEMBERS, MAX_PROXY, SANCTIONS, TIMED, sha, idOf }
+module.exports = { derive, cleanGov, roleOf, sanctionOf, policyAt, POLICIES, hidden, rank, pendingEpoch, view, digest, proposalView, DEFAULTS, MAX_MEMBERS, MAX_PROXY, SANCTIONS, TIMED, sha, idOf }

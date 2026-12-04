@@ -95,6 +95,7 @@ class Ports {
     if (id === n.id || n.banned.has(id)) return false
     const S = n.gov
     if (S?.governed && (!S.members.has(id) || S.expelled.has(id))) return false
+    if (!n.policy('puertos')) return false // la sala votó no permitir compartir puertos: lo ya abierto se cierra en `recheck`
     return share.all || share.allow.has(id)
   }
 
@@ -121,6 +122,7 @@ class Ports {
     const n = this.node
     if (this.stopped) throw new Error('La sala está cerrada.')
     if (n._pending()) throw new Error('Aún no te han admitido en la sala: los miembros están votando tu entrada.')
+    if (!n.policy('puertos')) throw new Error('Esta sala ha votado no permitir compartir puertos.')
     const port = o.port
     if (!P.isPort(port)) throw new Error('El puerto debe ser un número entre 1 y 65535.')
     const protos = [...new Set(Array.isArray(o.protos) && o.protos.length ? o.protos : ['tcp'])]
@@ -285,7 +287,7 @@ class Ports {
   // ───────────── CLIENTE: lo que me ofrecen y lo que uso ─────────────
 
   _onOffer(peer, m) {
-    if (!this.acceptOffers) return
+    if (!this.acceptOffers || !this.node.policy('puertos')) return
     const key = `${peer.id}:${m.id}`
     const had = this.offers.get(key)
     if (had) {

@@ -1,7 +1,8 @@
 // Utilidades de la llamada: ruleta, equipos, cara o cruz, dado y orden aleatorio.
 // Todo se ve EN la sala (en el escenario de la llamada, como la pizarra), nunca en una ventana flotante.
 // Quien pulsa calcula el resultado una vez (toolslogic.js) y se lo manda a los demás de la llamada: todos ven lo mismo, con la misma animación.
-import { h } from '../util.js'
+import { h, store } from '../util.js'
+import { play } from '../sounds.js'
 import { state, bus } from '../state.js'
 import { utilBus, sendToCall } from '../voice.js'
 import { toast, openContextMenu } from './overlays.js'
@@ -21,7 +22,7 @@ const panel = (cls, title, ico, by, body, foot, attrs = {}) => h('div.util-panel
   h('div.util-head', icon(ico, 22), h('div', h('div.util-title', title), by && h('div.util-by', by)),
     h('button.icon-btn', { type: 'button', tip: 'Cerrar', dataset: { util: 'close' }, onclick: closeUtil }, icon('close', 20))),
   h('div.util-body', body), foot && h('div.util-foot', foot))
-const ICON = { wheel: 'wheel', teams: 'people', order: 'shuffle', coin: 'coin', dice: 'dice' }
+const ICON = { wheel: 'wheel', teams: 'people', order: 'shuffle', coin: 'coin', dice: 'dice', timer: 'timer' }
 
 const nameOf = (id) => state.byId.get(id)?.name || 'Alguien'
 
@@ -39,12 +40,13 @@ const participants = (ch) => state.members.filter((m) => m.online && m.voice?.ch
 export function openToolsMenu(anchor, ch) {
   const r = anchor.getBoundingClientRect()
   const x = Math.min(r.left, window.innerWidth - 240)
-  openContextMenu(x, Math.max(8, r.top - 6 - 6 * 36), [
+  openContextMenu(x, Math.max(8, r.top - 6 - 7 * 36), [
     { label: 'Ruleta', icon: 'wheel', onclick: () => openChooser({ ch, kind: 'wheel' }) },
     { label: 'Equipos aleatorios', icon: 'people', onclick: () => openChooser({ ch, kind: 'teams' }) },
     { label: 'Cara o cruz', icon: 'coin', onclick: () => run(T.flipCoin()) },
     { label: 'Dado', icon: 'dice', onclick: () => openDice() },
     { label: 'Orden aleatorio', icon: 'shuffle', onclick: () => openChooser({ ch, kind: 'order' }) },
+    { label: 'Temporizador', icon: 'timer', onclick: () => openTimer() },
     { label: 'Pizarra', icon: 'pencil', onclick: () => { closeUtil(); openBoard() } }
   ])
 }
@@ -115,8 +117,54 @@ function openDice() {
       h('button.btn.brand', { dataset: { go: 'dice' }, onclick: () => run(T.rollDice(Number(sides.value), Number(n.value))) }, 'Tirar')]))
 }
 
-// ───────────── Resultado (lo ven todos) ─────────────
-const RESULT_TITLE = { wheel: 'Ruleta', teams: 'Equipos aleatorios', coin: 'Cara o cruz', dice: 'Dado', order: 'Orden aleatorio' }
+/** Temporizador: duración y nombre opcional; lo ven y lo cuentan todos los de la llamada. */
+function openTimer() {
+  if (!state.voice) { toast('Las utilidades son para los de una llamada: únete a una.', 'warn'); return }
+  let mins = 5
+  const custom = h('input.text', { type: 'number', min: 1, max: 180, step: 1, placeholder: 'Otro (min)', dataset: { timerCustom: '' } })
+  const label = h('input.text', { placeholder: 'Para qué es (opcional): descanso, turno…', maxLength: 40, spellcheck: false })
+  const chips = h('div.chips')
+  const draw = () => chips.replaceChildren(...[1, 5, 10, 15, 30].map((n) => h('button.chip' + (n === mins && !custom.value ? '.on' : ''), {
+    type: 'button', dataset: { mins: n }, onclick: () => { mins = n; custom.value = ''; draw() }
+  }, n + ' min')))
+  custom.addEventListener('input', draw)
+  const go = () => {
+    try { run(T.startTimer(Math.round((custom.value ? Number(custom.value) : mins) * 60000), label.value)) } catch (e) { toast(e.message, 'warn') }
+  }
+  present(panel('.util-form', 'Temporizador', ICON.timer, null,
+    [h('p.muted', 'Empieza para todos a la vez. Cualquiera de la llamada puede pararlo.'), chips, h('label.field', 'Duración personalizada', custom), h('label.field', 'Nombre', label)],
+    [h('button.btn.secondary', { type: 'button', onclick: closeUtil }, 'Cancelar'),
+      h('button.btn.brand', { onclick: go, dataset: { go: 'timer' } }, 'Empezar')]))
+  draw()
+}
+
+/** Cuenta atrás en el panel. `timerScale` (hc.dbg) solo existe para probarla en segundos. */
+function timerOut(r, out, done) {
+  const scale = Number(store('dbg')?.timerScale) > 0 ? Number(store('dbg').timerScale) : 1
+  const total = r.ms * scale
+  const t0 = performance.now()
+  const clock = h('div.timer-clock', T.fmtClock(r.ms))
+  const bar = h('div.timer-bar-i')
+  out.append(r.label && h('div.timer-label', r.label), clock, h('div.timer-bar', bar))
+  let id = 0
+  const tick = () => {
+    const left = Math.max(0, total - (performance.now() - t0))
+    clock.textContent = T.fmtClock(left / scale)
+    bar.style.width = (100 * (1 - left / total)).toFixed(1) + '%'
+    if (left > 0) return
+    clearInterval(id)
+    out.closest('.util-panel')?.classList.add('timer-end')
+    clock.textContent = '¡Tiempo!'
+    play('timer')
+    done('fin')
+  }
+  id = setInterval(tick, 250)
+  tick()
+  return () => clearInterval(id)
+}
+
+// ───────────── Resultado (lo ven todos) ───────────── ─────────────
+const RESULT_TITLE = { wheel: 'Ruleta', teams: 'Equipos aleatorios', coin: 'Cara o cruz', dice: 'Dado', order: 'Orden aleatorio', timer: 'Temporizador' }
 const SVG = 'http://www.w3.org/2000/svg'
 
 function wheelSvg(items) {
@@ -175,9 +223,16 @@ function tween(ms, ease, step, finish) {
 const easeOut = (k) => 1 - Math.pow(1 - k, 4)
 
 function showResult(r, by, mine = false) {
+  if (r.t === 'timer' && r.ms === 0) { // parado para todos
+    if (cur?.el.dataset.kind === 'timer') closeUtil()
+    if (!mine) toast(by + ' ha parado el temporizador')
+    return
+  }
   const out = h('div.util-out')
   const box = panel('.util-result', RESULT_TITLE[r.t], ICON[r.t], (mine ? 'Tú' : by) + ' lo ha lanzado', out,
-    h('button.btn.brand', { onclick: closeUtil }, 'Cerrar'), { dataset: { kind: r.t, done: '' } })
+    r.t === 'timer'
+      ? [h('button.btn.secondary', { type: 'button', dataset: { go: 'timerStop' }, onclick: () => run(T.stopTimer()) }, 'Parar para todos'), h('button.btn.brand', { onclick: closeUtil }, 'Cerrar')]
+      : h('button.btn.brand', { onclick: closeUtil }, 'Cerrar'), { dataset: { kind: r.t, done: '' } })
   const done = (summary) => { box.dataset.done = '1'; box.dataset.result = summary }
   let cancel = null
 
@@ -210,6 +265,8 @@ function showResult(r, by, mine = false) {
     out.append(h('div.teams', ...r.teams.map((t, i) => h('div.team', { style: { borderColor: PALETTE[i % PALETTE.length] } },
       h('div.team-h', { style: { color: PALETTE[i % PALETTE.length] } }, 'Equipo ' + (i + 1)), ...t.map((n) => h('div.team-n', n))))))
     done(r.teams.map((t) => t.join('+')).join('|'))
+  } else if (r.t === 'timer') {
+    cancel = timerOut(r, out, done)
   } else if (r.t === 'order') {
     out.append(h('ol.order', ...r.list.map((n) => h('li', n))))
     done(r.list.join('>'))

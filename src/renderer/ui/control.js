@@ -84,7 +84,7 @@ export function controlButton(hostId) {
       h('button.lb-btn.rc-clip', { onclick: getClip, tip: 'Trae el texto que ha copiado la otra persona a tu portapapeles' }, 'Traer el suyo'))
   }
   if (c.state === 'asking' && c.host === hostId) return h('button.lb-btn', { onclick: releaseControl }, 'Esperando permiso… (cancelar)')
-  if (c.state !== 'idle' || hostId === state.me.id || !state.rcAvail.get(hostId)) return null
+  if (c.state !== 'idle' || hostId === state.me.id || !state.rcAvail.get(hostId) || state.gov?.policy?.control === false) return null
   return h('button.lb-btn.rc-ask', { onclick: () => requestControl(hostId), tip: 'Pide a esta persona que te deje manejar su pantalla. Ella tendrá que aceptarlo' }, 'Pedir control')
 }
 

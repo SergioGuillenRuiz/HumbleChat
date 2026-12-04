@@ -572,3 +572,90 @@ test('G1b: lo que firma un callado con fecha futura o pasada tampoco se salta la
   // con la fecha efectiva (nunca menor que lo anterior del autor) tampoco vale fecharlo antes de la sanción
   assert.equal(G.hidden(s, msg(5), () => T0 + 200), true)
 })
+
+// ───────────── Reglas de la sala (propuesta «norma») ─────────────
+
+test('reglas: cleanGov acepta solo reglas conocidas con d = 0|1', () => {
+  assert.deepEqual(G.cleanGov({ k: 'prop', s: 'norma', x: 'adjuntos', d: 0 }), { k: 'prop', s: 'norma', w: null, d: 0, x: 'adjuntos' })
+  assert.deepEqual(G.cleanGov({ k: 'prop', s: 'norma', x: 'musica', d: 1, w: A }), { k: 'prop', s: 'norma', w: null, d: 1, x: 'musica' }, 'no apunta a nadie')
+  assert.equal(G.cleanGov({ k: 'prop', s: 'norma', x: 'inventada', d: 0 }), null)
+  assert.equal(G.cleanGov({ k: 'prop', s: 'norma', x: 'adjuntos', d: 5 }), null)
+  assert.equal(G.cleanGov({ k: 'prop', s: 'norma', x: 'adjuntos' }), null, 'falta decir permitir o prohibir')
+  assert.equal(G.cleanGov({ k: 'prop', s: 'norma', d: 0 }), null)
+  for (const k of G.POLICIES) assert.ok(G.cleanGov({ k: 'prop', s: 'norma', x: k, d: 0 }), k)
+})
+
+test('reglas: todo está permitido de entrada; se prohíbe y se vuelve a permitir votando (mayoría absoluta)', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C])
+  assert.deepEqual(Object.values(st(l).policy), [true, true, true, true, true])
+  const p = l.prop(A, MIN, 'norma', null, 0, 'puertos')
+  let S = st(l)
+  assert.equal(S.policy.puertos, true, 'con un solo voto de tres aún no')
+  assert.deepEqual([S.proposals.get(p).need, S.proposals.get(p).E.length], [2, 3], 'vota todo el mundo (no hay afectado)')
+  l.vote(B, 2 * MIN, p, true)
+  S = st(l)
+  assert.equal(S.policy.puertos, false)
+  assert.equal(S.policy.adjuntos, true, 'las demás reglas no cambian')
+  assert.equal(G.policyAt(S, 'puertos', T0 + MIN), true, 'antes de aprobarse estaba permitido')
+  assert.equal(G.policyAt(S, 'puertos', T0 + 2 * MIN), false)
+  assert.equal(G.view(S, A, NOW).policy.puertos, false)
+  // volver a permitirlo
+  const q = l.prop(C, 3 * MIN, 'norma', null, 1, 'puertos')
+  l.vote(A, 4 * MIN, q, true)
+  S = st(l)
+  assert.equal(S.policy.puertos, true)
+  assert.equal(G.policyAt(S, 'puertos', T0 + 3.5 * MIN), false, 'entre medias estuvo prohibido')
+})
+
+test('reglas: no se propone lo que ya está así, ni dos votaciones iguales, y una sala de uno sí puede fijar sus reglas', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C])
+  assert.equal(st(l).check(A, T0 + MIN, { s: 'norma', x: 'musica', d: 1 }), 'same', 'ya está permitido')
+  assert.equal(st(l).check(A, T0 + MIN, { s: 'norma', x: 'musica', d: 0 }), null)
+  assert.equal(st(l).check(A, T0 + MIN, { s: 'norma', x: 'inventada', d: 0 }), 'bad')
+  l.prop(A, MIN, 'norma', null, 0, 'musica')
+  assert.equal(st(l).check(B, T0 + 2 * MIN, { s: 'norma', x: 'musica', d: 0 }), 'duplicate')
+  assert.equal(st(l).check(B, T0 + 2 * MIN, { s: 'norma', x: 'control', d: 0 }), null, 'otra regla sí')
+  const solo = log()
+  solo.gen(A, 0, [A])
+  const p = solo.prop(A, MIN, 'norma', null, 0, 'adjuntos')
+  assert.equal(G.derive(solo.evs, { now: NOW }).policy.adjuntos, false, 'quien está solo decide solo (a diferencia de sancionar a otro)')
+  assert.ok(p)
+})
+
+test('reglas: un no miembro o un expulsado no puede proponerlas ni votarlas, y caducan como cualquier propuesta', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C])
+  assert.equal(st(l).check(D, T0 + MIN, { s: 'norma', x: 'musica', d: 0 }), 'no-voter')
+  const p = l.prop(A, MIN, 'norma', null, 0, 'musica')
+  l.vote(D, 2 * MIN, p, true) // ajeno
+  assert.equal(st(l).policy.musica, true)
+  assert.equal(G.derive(l.evs, { now: T0 + 8 * 24 * HR }).proposals.get(p).status, 'expired')
+})
+
+test('reglas: los adjuntos de mensajes escritos con la regla vigente se ocultan (y los de antes no)', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C])
+  const p = l.prop(A, 10 * MIN, 'norma', null, 0, 'adjuntos')
+  l.vote(B, 11 * MIN, p, true)
+  const S = st(l)
+  const con = (ts, att) => ({ t: 'msg', a: B, n: 99, ts: T0 + ts, ch: 'general', text: 'hola', ...(att ? { att: [{ h: 'x' }] } : {}) })
+  assert.equal(G.hidden(S, con(5 * MIN, true)), false, 'antes de la regla se ve')
+  assert.equal(G.hidden(S, con(20 * MIN, true)), true, 'después, no')
+  assert.equal(G.hidden(S, con(20 * MIN, false)), false, 'un mensaje de texto sigue viéndose')
+})
+
+test('reglas: el resultado no depende del orden en que llegan los eventos', () => {
+  const l = log()
+  l.gen(A, 0, [A, B, C])
+  const p = l.prop(A, MIN, 'norma', null, 0, 'control')
+  l.vote(B, 2 * MIN, p, true)
+  const q = l.prop(C, 3 * MIN, 'norma', null, 0, 'envio')
+  l.vote(A, 4 * MIN, q, false)
+  const want = JSON.stringify(st(l).policy)
+  for (let i = 0; i < 30; i++) {
+    const evs = [...l.evs].sort(() => Math.random() - 0.5)
+    assert.equal(JSON.stringify(G.derive(evs, { now: NOW }).policy), want)
+  }
+})
