@@ -310,3 +310,74 @@ test('gs:state enseña el catálogo de juegos, el ajuste de memoria y los servid
   assert.ok(s.sys.ramDefaultMb >= 1024); assert.deepEqual(s.servers, []); assert.equal(s.roomId, 'sala1')
   await g.shutdown()
 })
+
+// ───────────── Instalación automática (un «Mojang» local) ─────────────
+const http = require('node:http')
+const crypto = require('node:crypto')
+const sha1 = (b) => crypto.createHash('sha1').update(b).digest('hex')
+
+/** Un Mojang de mentira con una versión «1.99» cuyo servidor es un .jar con las marcas de un servidor de Minecraft y un Java que dice ser 99. */
+async function fakeMojang({ javaBody } = {}) {
+  const routes = {}
+  const srv = http.createServer((q, r) => { const f = routes[q.url]; if (!f) { r.statusCode = 404; return r.end() } r.end(f) })
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res))
+  const origin = `http://127.0.0.1:${srv.address().port}`
+  // un zip mínimo con net/minecraft/bundler/x: lo justo para que Pchat lo reconozca como servidor de Minecraft
+  const name = Buffer.from('net/minecraft/bundler/Main.class')
+  const lf = Buffer.alloc(30); lf.writeUInt32LE(0x04034b50, 0); lf.writeUInt16LE(20, 4); lf.writeUInt16LE(name.length, 26)
+  const cd = Buffer.alloc(46); cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(20, 6); cd.writeUInt16LE(name.length, 28)
+  const eocd = Buffer.alloc(22); eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10)
+  const cdOff = lf.length + name.length
+  eocd.writeUInt32LE(cd.length + name.length, 12); eocd.writeUInt32LE(cdOff, 16)
+  const jar = Buffer.concat([lf, name, cd, name, eocd])
+  const java = javaBody || Buffer.from('#!/bin/sh\necho \'openjdk version "99.0.3"\' >&2\n')
+  const man = Buffer.from(JSON.stringify({ files: { bin: { type: 'directory' }, 'bin/java': { type: 'file', executable: true, downloads: { raw: { sha1: sha1(java), size: java.length, url: origin + '/d/java' } } } } }))
+  const vj = Buffer.from(JSON.stringify({ downloads: { server: { sha1: sha1(jar), size: jar.length, url: origin + '/d/server.jar' } }, javaVersion: { component: 'java-runtime-delta', majorVersion: 99 } })) // «99»: ningún Java del equipo de pruebas sirve, así que se instala el de mentira
+  routes['/d/server.jar'] = jar; routes['/d/java'] = java; routes['/m.json'] = man; routes['/vj.json'] = vj
+  routes['/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json'] = JSON.stringify({ linux: { 'java-runtime-delta': [{ manifest: { sha1: sha1(man), size: man.length, url: origin + '/m.json' } }] }, 'windows-x64': { 'java-runtime-delta': [{ manifest: { sha1: sha1(man), size: man.length, url: origin + '/m.json' } }] } })
+  routes['/mc/game/version_manifest_v2.json'] = JSON.stringify({ latest: { release: '1.99' }, versions: [{ id: '1.99', type: 'release', url: origin + '/vj.json', sha1: sha1(vj) }] })
+  return { origin, close: () => srv.close() }
+}
+
+test('instalar Minecraft: versiones → baja servidor y Java → la carpeta queda lista como si la hubiera traído la persona', { skip: process.platform === 'win32' }, async () => {
+  const moj = await fakeMojang()
+  try {
+    const t = setup({ folder: serverFolder() })
+    // setup() ya creó un gamemain con su env; se rehace uno con el Mojang falso y SIN Java en el equipo
+    const env = { ...t.env, HUMBLECHAT_MOJANG_TEST: JSON.stringify({ meta: moj.origin, origins: [moj.origin] }), PATH: '/nonexistent', JAVA_HOME: '' }
+    const handlers = {}
+    const g = createGameMain({ electron: { shell: { openPath: async () => '' } }, consent: { ask: async () => ({ ok: true }) }, dataDir: t.dataDir, env, getEntries: () => t.ctl.rooms, getRoomId: () => 'sala1', send: (ty, m) => t.sent.push([ty, m]), log: () => {} })
+    g.register((name, fn) => { handlers[name] = async (...a) => fn({}, ...a) })
+    const v = await handlers['gs:versions']()
+    assert.equal(v.latest, '1.99')
+    await assert.rejects(handlers['gs:install']({ game: 'terraria', version: '1.99' }), /no válidos/)
+    await assert.rejects(handlers['gs:install']({ game: 'minecraft', version: '../x' }), /Versión/)
+    const view = await handlers['gs:install']({ game: 'minecraft', version: '1.99' })
+    assert.equal(view.game.id, 'minecraft')
+    assert.deepEqual(view.installed, { version: '1.99' })
+    assert.equal(view.candidates[0].rel, 'server.jar')
+    assert.equal(view.java?.major, 99, 'encuentra el Java que acaba de instalar')
+    assert.ok(!JSON.stringify(view.candidates).includes(t.dataDir), 'los candidatos solo traen nombres relativos')
+    assert.ok(fs.existsSync(path.join(t.dataDir, 'gameservers', 'runtime', 'java-runtime-delta', 'bin', 'java')))
+    assert.equal((await handlers['gs:state']()).install, null)
+    // sigue como cualquier carpeta: se puede crear el servidor con esa elección
+    const made = await handlers['gs:create']({ pick: view.pick, cand: 0, name: 'Instalado', eula: true, port: await freePort(), share: false })
+    assert.equal(made.gameName, 'Minecraft')
+    await g.shutdown()
+  } finally { moj.close() }
+})
+
+test('instalar Minecraft: si falla la descarga no queda carpeta a medias ni «instalando»', { skip: process.platform === 'win32' }, async () => {
+  const moj = await fakeMojang()
+  try {
+    const t = setup()
+    const handlers = {}
+    const g = createGameMain({ electron: { shell: { openPath: async () => '' } }, consent: { ask: async () => ({ ok: true }) }, dataDir: t.dataDir, env: { ...t.env, HUMBLECHAT_MOJANG_TEST: JSON.stringify({ meta: moj.origin + '/roto', origins: [moj.origin] }) }, getEntries: () => t.ctl.rooms, getRoomId: () => 'sala1', send: () => {}, log: () => {} })
+    g.register((name, fn) => { handlers[name] = async (...a) => fn({}, ...a) })
+    await assert.rejects(handlers['gs:install']({ game: 'minecraft', version: '1.99' }), /Mojang/)
+    const dir = path.join(t.dataDir, 'gameservers', 'servers')
+    assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], [])
+    assert.equal((await handlers['gs:state']()).install, null)
+    await g.shutdown()
+  } finally { moj.close() }
+})

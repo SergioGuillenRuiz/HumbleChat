@@ -84,6 +84,7 @@ class GameHost extends EventEmitter {
    * @param {object} [o.env]
    * @param {object} [o.limits] solo pruebas: acorta plazos
    * @param {Function} [o.findJava]
+   * @param {string[]} [o.javaDirs] carpetas extra donde buscar Java (la del que instala Pchat)
    * @param {Function} [o.spawn]
    */
   constructor(o) {
@@ -93,7 +94,8 @@ class GameHost extends EventEmitter {
     this.log = o.log || (() => {})
     this.env = o.env || process.env
     this.limits = tighten(LIMITS, o.limits)
-    this._findJava = o.findJava || ((min) => javart.findJava(min, { env: this.env }))
+    this.javaDirs = Array.isArray(o.javaDirs) ? o.javaDirs : []
+    this._findJava = o.findJava || ((min) => javart.findJava(min, { env: this.env, extraDirs: this.javaDirs }))
     this._spawn = o.spawn || nodeSpawn
     this._listening = o.listening || portscan.listening
     this.recs = new Map()

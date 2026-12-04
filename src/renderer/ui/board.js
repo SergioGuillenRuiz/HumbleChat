@@ -3,7 +3,7 @@
 import { h } from '../util.js'
 import { state, bus } from '../state.js'
 import { sendToCall, sendToPeer } from '../voice.js'
-import { layer, toast } from './overlays.js'
+import { toast } from './overlays.js'
 import { icon } from '../icons.js'
 import { Board, BOARD, cleanOp, toBoard } from '../boardlogic.js'
 
@@ -15,14 +15,15 @@ const BG = '#1e1f22'
 const nameOf = (id) => state.byId.get(id)?.name || 'Alguien'
 
 const board = new Board()
-let open = null // { el, close, canvas, ctx, redraw }
+let shown = false // la pizarra está a la vista en la sala (en el escenario de la llamada, no en una ventana)
+let ui = null // el lienzo y sus manejadores: se crean una vez por llamada y se reutilizan en cada redibujado de la vista
 let dismissed = false // la persona cerró la pizarra en esta llamada: no se le vuelve a abrir sola
 let lastNotice = 0
 let tool = { color: 0, width: 1 }
 
 /** Al salir de la llamada, todo se olvida. */
 export function mountBoard() {
-  bus.on('voice', () => { if (!state.voice) { board.reset(); dismissed = false; open?.close(); open = null } })
+  bus.on('voice', () => { if (!state.voice) { board.reset(); dismissed = false; shown = false; ui = null } })
 }
 
 /** Lo que llega de otra persona de la llamada. Devuelve true si era de la pizarra (se haya aceptado o no). */
@@ -31,8 +32,8 @@ export function onBoardMessage(fromId, m) {
   const op = cleanOp(m)
   if (!op) return true
   if (!board.apply(fromId, op)) return true
-  if (open) open.redraw()
-  else if (!dismissed) openBoard()
+  if (shown) ui?.redraw()
+  else if (!dismissed) showBoard(true)
   else if (Date.now() - lastNotice > 60000) { lastNotice = Date.now(); toast(`${nameOf(fromId)} está dibujando en la pizarra (Utilidades → Pizarra).`, 'info', 4000) }
   return true
 }
@@ -61,21 +62,34 @@ function paint(ctx) {
   for (const s of board.visible()) drawStroke(ctx, s)
 }
 
-/** Abre la pizarra (la de verdad: lo que ya hay dibujado se ve al instante). */
+/** ¿Está la pizarra a la vista? (la vista de la llamada la pone en el escenario) */
+export const boardShown = () => shown && !!state.voice
+
+/** Pone o quita la pizarra del escenario de la llamada y la vista se redibuja. */
+function showBoard(on) {
+  shown = on
+  if (on) dismissed = false
+  bus.emit('voice')
+}
+
+/** Abre la pizarra (la de verdad: lo que ya hay dibujado se ve al instante). Se ve en la propia sala, con la gente de la llamada debajo. */
 export function openBoard() {
-  if (open) return
   if (!state.voice) { toast('La pizarra es para los de una llamada: únete a una.', 'warn'); return }
-  const { el, close } = layer('modal-bg')
+  if (shown) return
+  showBoard(true)
+}
+
+const closeBoard = () => { dismissed = true; showBoard(false) }
+
+/** El lienzo y su dibujo a mano alzada. Se crea una sola vez por llamada (la vista se redibuja a menudo y no puede perder lo que hay pintado). */
+function makeUi() {
   const canvas = h('canvas.board-canvas', { width: BOARD.w, height: BOARD.h })
   const ctx = canvas.getContext('2d')
-  const redraw = () => { paint(ctx); status() }
-  const info = h('span.muted.board-info')
+  const info = h('span.board-info')
   const status = () => { info.textContent = board.isEmpty ? 'Pizarra vacía. Cualquiera de la llamada puede dibujar.' : `${board.count} ${board.count === 1 ? 'trazo' : 'trazos'}` }
-  const closeAll = () => { dismissed = true; open = null; close() }
-  el.addEventListener('dismiss', () => { dismissed = true; open = null })
+  const redraw = () => { paint(ctx); status() }
 
-  // ── Dibujo ──
-  let cur = null // trazo en curso: { pts, last }
+  let cur = null // trazo en curso: { pts, pid }
   const at = (e) => toBoard(canvas.getBoundingClientRect(), e.clientX, e.clientY)
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || cur) return
@@ -105,8 +119,13 @@ export function openBoard() {
   }
   canvas.addEventListener('pointerup', end)
   canvas.addEventListener('pointercancel', end)
+  return { canvas, ctx, info, redraw }
+}
 
-  // ── Herramientas ──
+/** El escenario de la pizarra para la vista de la llamada: barra de herramientas, lienzo y, debajo, la gente de la llamada. */
+export function boardStage(strip) {
+  if (!ui) { ui = makeUi(); ui.redraw() }
+  const { canvas, info, redraw } = ui
   const swatches = COLORS.map((c, i) => h('button.sw' + (i === tool.color ? '.on' : ''), { type: 'button', style: { background: c }, tip: COLOR_NAMES[i], 'aria-label': 'Color ' + COLOR_NAMES[i], dataset: { color: i }, onclick: () => { tool.color = i; mark() } }))
   const widths = WIDTHS.map((w, i) => h('button.wd' + (i === tool.width ? '.on' : ''), { type: 'button', tip: 'Trazo ' + WIDTH_NAMES[i], 'aria-label': 'Trazo ' + WIDTH_NAMES[i], dataset: { width: i }, onclick: () => { tool.width = i; mark() } }, h('i', { style: { width: Math.max(3, w * 0.7) + 'px', height: Math.max(3, w * 0.7) + 'px' } })))
   const mark = () => { swatches.forEach((b, i) => b.classList.toggle('on', i === tool.color)); widths.forEach((b, i) => b.classList.toggle('on', i === tool.width)) }
@@ -127,27 +146,23 @@ export function openBoard() {
     board.apply(state.me.id, op)
     send(op)
     redraw()
-  } }, 'Borrar todo')
+  } }, icon('eraser', 14), 'Borrar todo')
   const save = () => canvas.toBlob((b) => {
     if (!b) return
     const a = h('a', { href: URL.createObjectURL(b), download: 'pizarra.png' })
     document.body.append(a); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(a.href), 10000)
   }, 'image/png')
-
-  const box = h('div.modal.board', { dataset: { kind: 'board' } },
+  redraw()
+  return h('div.stage.board-stage', { dataset: { kind: 'board' } },
     h('div.board-bar',
-      h('b', 'Pizarra'),
       h('div.board-tools', ...swatches, h('span.board-sep'), ...widths),
       h('div.board-actions',
-        h('button.btn.secondary.small', { type: 'button', dataset: { board: 'undo' }, tip: 'Quita tu último trazo', onclick: undo }, 'Deshacer'),
+        h('button.btn.secondary.small', { type: 'button', dataset: { board: 'undo' }, tip: 'Quita tu último trazo', onclick: undo }, icon('undo', 14), 'Deshacer'),
         wipe,
-        h('button.btn.secondary.small', { type: 'button', dataset: { board: 'save' }, tip: 'Guarda la pizarra como imagen', onclick: save }, icon('download', 16), 'Guardar'),
-        h('button.btn.brand.small', { type: 'button', onclick: closeAll }, 'Cerrar'))),
+        h('button.btn.secondary.small', { type: 'button', dataset: { board: 'save' }, tip: 'Guarda la pizarra como imagen', onclick: save }, icon('download', 14), 'Guardar'),
+        h('button.btn.brand.small', { type: 'button', dataset: { board: 'close' }, tip: 'Vuelve a ver a la gente de la llamada', onclick: closeBoard }, 'Cerrar pizarra'))),
     h('div.board-wrap', canvas),
-    h('div.board-foot', info))
-  el.append(box)
-  el.addEventListener('mousedown', (e) => { if (e.target === el) closeAll() })
-  open = { el, close, canvas, ctx, redraw }
-  redraw()
+    h('div.board-foot', info),
+    strip)
 }

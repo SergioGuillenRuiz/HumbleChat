@@ -3,11 +3,12 @@
 // La confirmación de COMPARTIR la da el diálogo nativo del sistema (src/main/portmain.js): esta pantalla solo pide.
 import { h, fill, fmtBytes } from '../util.js'
 import { icon } from '../icons.js'
+import { gameIcon } from '../gameicons.js'
 import { state, bus } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
 import * as H from '../hostpicklogic.js'
-import { serversSection, refreshServers, serversInfo, managedSharedPorts, onServersChange } from './servers.js'
+import { serversSection, refreshServers, serversInfo, managedSharedPorts, onServersChange, gameByPort } from './servers.js'
 
 const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
 const S = { accept: true, shares: [], offers: [], others: [] }
@@ -168,39 +169,41 @@ function detectedList() {
   return h('div.ports-list', ...open.map((g) => {
     const proto = g.protos.map(PROTO).join(' + ')
     const btn = g.reachable
-      ? h('button.btn.brand.small', { dataset: { game: g.id }, onclick: async (e) => {
+      ? h('button.btn.green.pn-big', { dataset: { game: g.id }, onclick: async (e) => {
         e.currentTarget.disabled = true
         e.currentTarget.textContent = 'Esperando tu confirmación…'
         await shareGame(g)
       } }, 'Compartir con la sala')
       : null
-    return h('div.ports-card.ports-game', { dataset: { detected: g.id } },
-      h('div.ports-main',
-        h('div.ports-title', h('b', g.name), h('span.ports-tag', `${proto} · puerto ${g.port}`)),
+    return h('div.pn.game', { dataset: { detected: g.id } },
+      gameIcon(g.id, 48),
+      h('div.pn-main',
+        h('div.pn-t', g.name, h('span.pn-tag', `${proto} · puerto ${g.port}`)),
         g.reachable
-          ? h('div.muted', 'Lo has abierto tú por tu cuenta. Compártelo con toda la sala y tus amigos entran con «Unirme».')
-          : h('div.gov-why', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.')),
-      btn)
+          ? h('div.pn-s', 'Lo has abierto tú por tu cuenta. Compártelo con toda la sala y tus amigos entran con «Unirme».')
+          : h('div.sv-alert', { style: { margin: '6px 0 0' } }, icon('warn', 16), h('span', 'Este servidor solo escucha en una dirección concreta de tu red (algo como «server-ip» en su configuración): Pchat no puede llegar a él. Déjala vacía y reinícialo.'))),
+      btn && h('div.pn-act', btn))
   }))
 }
 
 const whoText = (s) => (s.all ? 'toda la sala' : s.allow.map(nameOf).slice(0, 3).join(', ') + (s.allow.length > 3 ? ` y ${s.allow.length - 3} más` : ''))
 
 function sharesList(list) {
-  // un «TCP y UDP» se enseña como una sola tarjeta
+  // un «TCP y UDP» se enseña como una sola fila
   const groups = new Map()
   for (const s of list) { const k = `${s.name}|${s.port}|${s.at}`; (groups.get(k) || groups.set(k, []).get(k)).push(s) }
   return h('div.ports-list', ...[...groups.values()].map((g) => {
     const s = g[0]
     const conns = g.reduce((n, x) => n + x.conns, 0)
     const who = [...new Set(g.flatMap((x) => x.peers.map((p) => p.name)))]
-    return h('div.ports-card', { dataset: { share: s.id } },
-      h('div.ports-main',
-        h('div.ports-title', h('b', s.name), h('span.ports-tag', g.map((x) => PROTO(x.proto)).join(' + ') + ' · puerto ' + s.port)),
-        h('div.muted', 'Con: ' + whoText(s)),
-        h('div.muted', conns ? `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora (${who.join(', ')}) · ${fmtBytes(g.reduce((n, x) => n + x.bytesIn + x.bytesOut, 0))} en total`
+    return h('div.pn', { dataset: { share: s.id } },
+      gameIcon(gameByPort(s.port, s.name)?.id || 'other', 48),
+      h('div.pn-main',
+        h('div.pn-t', s.name, h('span.pn-tag', g.map((x) => PROTO(x.proto)).join(' + ') + ' · puerto ' + s.port)),
+        h('div.pn-s', 'Con: ' + whoText(s)),
+        h('div.pn-s', conns ? `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora (${who.join(', ')}) · ${fmtBytes(g.reduce((n, x) => n + x.bytesIn + x.bytesOut, 0))} en total`
           : 'Nadie conectado ahora')),
-      h('button.btn.secondary.small', { dataset: { stop: s.id }, onclick: async () => { for (const x of g) await window.humble.portsStop(x.id).catch(fail); refreshPorts() } }, 'Dejar de compartir'))
+      h('div.pn-act', h('button.btn.secondary.small', { dataset: { stop: s.id }, onclick: async () => { for (const x of g) await window.humble.portsStop(x.id).catch(fail); refreshPorts() } }, 'Dejar de compartir')))
   }))
 }
 
@@ -265,22 +268,23 @@ function offerCard(g) {
   const down = g.every((x) => x.down)
   const port = used[0]?.use.port
   const conns = used.reduce((n, x) => n + x.use.conns, 0)
-  const main = h('div.ports-main',
-    h('div.ports-title', h('b', o.name), h('span.ports-tag', g.map((x) => PROTO(x.proto)).join(' + ')), h('span.muted', ` · de ${o.hostName}`)),
-    down && h('div.muted', `${o.hostName} no está conectado ahora mismo: la oferta vuelve cuando se reconecte.`),
-    used.length > 0 && h('div.ports-addr', 'En tu juego o programa, conéctate a ', h('code', '127.0.0.1:' + port), ' ',
-      h('button.btn.secondary.small', { tip: 'Copiar la dirección', onclick: () => { navigator.clipboard?.writeText('127.0.0.1:' + port).then(() => toast('Copiado: 127.0.0.1:' + port, 'ok', 2500)).catch(() => {}) } }, 'Copiar')),
-    used.length > 0 && o.tip && h('div.muted', o.tip),
-    used.some((x) => x.use.moved) && h('div.gov-why', `El puerto ${o.hint} ya estaba ocupado en tu equipo, así que se abrió otro: usa el número de arriba.`),
-    used.length > 0 && h('div.muted', `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora · ${fmtBytes(used.reduce((n, x) => n + x.use.bytesIn + x.use.bytesOut, 0))} en total`))
+  const main = h('div.pn-main',
+    h('div.pn-t', o.name, h('span.pn-tag', g.map((x) => PROTO(x.proto)).join(' + ')), h('span.pn-s', { style: { margin: 0 } }, `de ${o.hostName}`)),
+    down && h('div.pn-s', `${o.hostName} no está conectado ahora mismo: la oferta vuelve cuando se reconecte.`),
+    !used.length && !down && h('div.pn-s', 'Pulsa «Unirme» y te digo a qué dirección conectarte en el juego.'),
+    used.length > 0 && h('div.pn-addr.ports-addr', h('span.pn-s', 'En tu juego, conéctate a'), h('code', '127.0.0.1:' + port),
+      h('button.btn.secondary.small', { tip: 'Copiar la dirección', onclick: () => { navigator.clipboard?.writeText('127.0.0.1:' + port).then(() => toast('Copiado: 127.0.0.1:' + port, 'ok', 2500)).catch(() => {}) } }, icon('copy', 14), 'Copiar')),
+    used.length > 0 && o.tip && h('div.pn-s', o.tip),
+    used.some((x) => x.use.moved) && h('div.sv-alert', { style: { margin: '8px 0 0' } }, icon('warn', 16), h('span', `El puerto ${o.hint} ya estaba ocupado en tu equipo, así que se abrió otro: usa el número de arriba.`)),
+    used.length > 0 && h('div.pn-s', `${conns} ${conns === 1 ? 'conexión' : 'conexiones'} ahora · ${fmtBytes(used.reduce((n, x) => n + x.use.bytesIn + x.use.bytesOut, 0))} en total`))
   const btn = used.length
     ? h('button.btn.secondary.small', { dataset: { unuse: o.id }, onclick: async () => { for (const x of used) await window.humble.portsStopUse(x.hostId, x.id).catch(fail); refreshPorts() } }, 'Dejar de usar')
-    : h('button.btn.green.small', { dataset: { use: o.id }, disabled: down, onclick: async (e) => {
+    : h('button.btn.green.pn-big', { dataset: { use: o.id }, disabled: down, onclick: async (e) => {
       e.currentTarget.disabled = true
       try { await joinGroup(g) } catch (err) { fail(err) }
       refreshPorts()
     } }, 'Unirme')
-  return h('div.ports-card', { dataset: { offer: o.id } }, main, btn)
+  return h('div.pn', { dataset: { offer: o.id } }, gameIcon(gameByPort(Number(o.hint), o.name)?.id || 'other', 48), main, h('div.pn-act', btn))
 }
 
 // ───────────── Quién debería alojar ─────────────

@@ -1,6 +1,6 @@
 'use strict'
-// Buscar un Java que ya esté en el equipo, para los servidores que son un .jar (sin Electron). Pchat NO descarga ni instala Java: si no lo hay,
-// se lo dice a la persona (gamehost.js) y ella lo instala como cualquier programa. Se prefiere el Java más NUEVO que haya: los servidores viejos
+// Buscar un Java para los servidores que son un .jar (sin Electron). Aquí solo se BUSCA (en el equipo y en la carpeta del Java que Pchat instala él
+// mismo cuando la persona pide la instalación automática: src/core/gameinstall.js); si no hay, se lo dice a la persona (gamehost.js). Se prefiere el Java más NUEVO que haya: los servidores viejos
 // funcionan con uno nuevo, pero no al revés.
 const fs = require('fs')
 const os = require('os')
@@ -54,15 +54,15 @@ function javasIn(dir, platform) {
 
 /**
  * Busca el Java más nuevo (de al menos `minMajor`) que haya en el equipo. Orden de búsqueda: el que fija el entorno (HUMBLECHAT_JAVA),
- * `JAVA_HOME`, `java` del PATH y las carpetas habituales del sistema.
+ * `JAVA_HOME`, `java` del PATH y las carpetas habituales del sistema (más `extraDirs`: donde Pchat deja el Java que él mismo instala).
  * @returns {Promise<{file:string, major:number, source:string}|null>}
  */
-async function findJava(minMajor = 8, { env = process.env, platform = process.platform, probe = (f) => probeJava(f, { env }), dirs } = {}) {
+async function findJava(minMajor = 8, { env = process.env, platform = process.platform, probe = (f) => probeJava(f, { env }), dirs, extraDirs = [] } = {}) {
   const cands = []
   if (env.HUMBLECHAT_JAVA) cands.push({ file: env.HUMBLECHAT_JAVA, source: 'env' })
   if (env.JAVA_HOME) cands.push({ file: path.join(env.JAVA_HOME, 'bin', exe(platform)), source: 'JAVA_HOME' })
   cands.push({ file: exe(platform), source: 'PATH' })
-  for (const d of dirs || systemJavaDirs(platform, env)) for (const f of javasIn(d, platform)) cands.push({ file: f, source: 'sistema' })
+  for (const d of [...(dirs || systemJavaDirs(platform, env)), ...extraDirs]) for (const f of javasIn(d, platform)) cands.push({ file: f, source: 'sistema' })
   const seen = new Set()
   const list = cands.filter((c) => !seen.has(c.file) && seen.add(c.file)).slice(0, 12)
   const got = await Promise.all(list.map(async (c) => ({ ...c, major: await probe(c.file) })))

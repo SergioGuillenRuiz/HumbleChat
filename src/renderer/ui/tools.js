@@ -112,37 +112,37 @@ function wheelSvg(items) {
   const n = items.length
   const R = 140
   const svg = document.createElementNS(SVG, 'svg')
-  svg.setAttribute('viewBox', '-150 -150 300 300')
+  svg.setAttribute('viewBox', '-164 -164 328 328')
   svg.classList.add('wheel-svg')
-  const g = document.createElementNS(SVG, 'g')
-  g.classList.add('wheel-g')
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); parent?.append(e); return e }
   const pt = (a, r) => [Math.sin((a * Math.PI) / 180) * r, -Math.cos((a * Math.PI) / 180) * r]
+  el('circle', { r: R + 14, fill: '#1e1f22' }, svg) // el aro
+  const g = el('g', { class: 'wheel-g' }, svg)
+  const slices = []
   items.forEach((name, i) => {
     const a0 = (360 / n) * i
     const a1 = (360 / n) * (i + 1)
     const [x0, y0] = pt(a0, R)
     const [x1, y1] = pt(a1, R)
-    const path = document.createElementNS(SVG, 'path')
-    path.setAttribute('d', n === 1 ? '' : `M0 0 L${x0} ${y0} A${R} ${R} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1} Z`)
-    path.setAttribute('fill', PALETTE[i % PALETTE.length])
-    path.setAttribute('stroke', '#1e1f22')
-    path.setAttribute('stroke-width', '2')
-    g.append(path)
+    const grp = el('g', { class: 'wheel-slice' }, g)
+    if (n === 1) el('circle', { r: R, fill: PALETTE[0] }, grp)
+    else el('path', { d: `M0 0 L${x0} ${y0} A${R} ${R} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1} Z`, fill: PALETTE[i % PALETTE.length], stroke: '#1e1f22', 'stroke-width': 1.5 }, grp)
     const mid = (a0 + a1) / 2
-    const [tx, ty] = pt(mid, R * 0.62)
-    const t = document.createElementNS(SVG, 'text')
-    t.setAttribute('x', tx); t.setAttribute('y', ty)
-    t.setAttribute('transform', `rotate(${mid - 90 + (mid > 180 ? 180 : 0)} ${tx} ${ty})`)
-    t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'middle')
-    t.setAttribute('fill', '#fff'); t.setAttribute('font-size', n > 12 ? '9' : '12'); t.setAttribute('font-weight', '700')
+    const [tx, ty] = pt(mid, R * 0.6)
+    const t = el('text', {
+      x: tx, y: ty, transform: `rotate(${mid - 90 + (mid > 180 ? 180 : 0)} ${tx} ${ty})`, 'text-anchor': 'middle', 'dominant-baseline': 'middle', fill: '#fff',
+      'font-size': n > 16 ? 9 : n > 10 ? 11 : n > 6 ? 14 : 17, 'font-weight': 800, 'paint-order': 'stroke', stroke: 'rgba(0,0,0,.35)', 'stroke-width': 2.5, 'stroke-linejoin': 'round'
+    }, grp)
     t.textContent = name.length > 14 ? name.slice(0, 13) + '…' : name
-    g.append(t)
+    slices.push(grp)
   })
-  svg.append(g)
-  const hub = document.createElementNS(SVG, 'circle')
-  hub.setAttribute('r', '10'); hub.setAttribute('fill', '#1e1f22')
-  svg.append(hub)
-  return { svg, g }
+  for (let i = 0; i < n; i++) { // las luces del aro, una por cada división
+    const [px, py] = pt((360 / n) * i, R + 7)
+    el('circle', { cx: px, cy: py, r: 3, fill: '#f2f3f5', opacity: 0.85 }, g)
+  }
+  el('circle', { r: 17, fill: '#1e1f22', stroke: '#f2f3f5', 'stroke-width': 3 }, svg) // el eje
+  el('path', { d: 'M0 -128 L-13 -166 L13 -166 Z', fill: '#f2f3f5', stroke: '#1e1f22', 'stroke-width': 3, 'stroke-linejoin': 'round', class: 'wheel-pin' }, svg) // la flecha, quieta
+  return { svg, g, slices }
 }
 
 function showResult(r, by, mine = false) {
@@ -159,13 +159,18 @@ function showResult(r, by, mine = false) {
   el.append(box)
 
   if (r.t === 'wheel') {
-    const { svg, g } = wheelSvg(r.items)
-    out.append(h('div.wheel', h('div.wheel-pointer'), svg))
+    const { svg, g, slices } = wheelSvg(r.items)
+    out.append(h('div.wheel', svg))
     const final = T.wheelAngle(r.items.length, r.win, r.off, 5)
     const win = h('div.util-win')
     out.append(win)
     requestAnimationFrame(() => requestAnimationFrame(() => { g.style.transform = `rotate(${final}deg)` }))
-    const fin = () => { win.replaceChildren('🎡 ', h('b', r.items[r.win])); done(r.items[r.win]) }
+    const fin = () => {
+      if (box.dataset.done) return
+      slices.forEach((x, i) => x.classList.toggle('dim', i !== r.win))
+      win.replaceChildren(h('span.util-win-k', 'Le ha tocado a'), h('b', r.items[r.win]))
+      done(r.items[r.win])
+    }
     g.addEventListener('transitionend', fin, { once: true })
     setTimeout(() => { if (!box.dataset.done) fin() }, 5600)
   } else if (r.t === 'coin') {
@@ -173,7 +178,7 @@ function showResult(r, by, mine = false) {
     const coin = h('div.coin.flip-' + r.r, h('div.coin-f.front', 'CARA'), h('div.coin-f.back', 'CRUZ'))
     const win = h('div.util-win')
     out.append(h('div.coin-wrap', coin), win)
-    setTimeout(() => { win.replaceChildren('🪙 ', h('b', face)); done(face.toLowerCase()) }, 1700)
+    setTimeout(() => { win.replaceChildren(h('span.util-win-k', 'Ha salido'), h('b', face)); done(face.toLowerCase()) }, 1700)
   } else if (r.t === 'dice') {
     const sum = r.rolls.reduce((a, b) => a + b, 0)
     out.append(h('div.dice', ...r.rolls.map((x) => h('div.die', String(x)))),
