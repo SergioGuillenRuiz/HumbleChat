@@ -71,9 +71,9 @@ export function onPorts(ev) {
     const k = `${ev.hostId}|${ev.name}|${ev.hint}`
     if (Date.now() - (lastOffer.get(k) || 0) < 3000) return // «TCP y UDP» llegan como dos ofertas seguidas: un solo aviso
     lastOffer.set(k, Date.now())
-    toast(`${who} comparte «${ev.name}».`, 'info', 20000, { label: 'Unirme', onclick: () => joinByKey(ev.hostId, ev.name, ev.hint) })
+    toast(ev.game ? `${who} ha abierto su servidor de ${ev.game}: «${ev.name}».` : `${who} comparte «${ev.name}».`, 'info', 20000, { label: 'Unirme', onclick: () => joinByKey(ev.hostId, ev.name, ev.hint) })
     if (state.notify.sounds) play('message')
-    if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: 'Te ofrecen un puerto', body: `${who} comparte «${ev.name}»`, ch: state.view.ch }).catch(() => {})
+    if (!document.hasFocus() && state.notify.desktop) window.humble.notify({ title: ev.game ? 'Servidor de juego abierto' : 'Te ofrecen un puerto', body: ev.game ? `${who} ha abierto su servidor de ${ev.game}: «${ev.name}»` : `${who} comparte «${ev.name}»`, ch: state.view.ch }).catch(() => {})
   } else if (ev.kind === 'detected' && ev.game) {
     const g = ev.game
     toast(`He visto tu servidor de ${g.name} (puerto ${g.port}). ¿Lo compartes con tus amigos de la sala?`, 'info', 25000, { label: 'Compartir con la sala', onclick: () => shareGame(g) })

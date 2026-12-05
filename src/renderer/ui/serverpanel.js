@@ -699,6 +699,17 @@ const EVERY_H = [1, 2, 3, 6, 12, 24, 48, 168]
 const KEEP_N = [1, 2, 3, 5, 10, 15, 20, 30]
 const everyLabel = (n) => (n === 1 ? 'Cada hora' : n === 24 ? 'Cada día' : n === 168 ? 'Cada semana' : n === 48 ? 'Cada 2 días' : `Cada ${n} horas`)
 const minLabel = (n) => (n < 60 ? `${n} minutos` : n === 60 ? '1 hora' : `${n / 60} horas`)
+// Encendido programado: el número de día es el de JavaScript (0 = domingo); se enseñan de lunes a domingo. La hora es la LOCAL de este equipo.
+const SCHED_DAYS = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']]
+const SCHED_FOR = [0, 60, 120, 180, 240, 360, 480, 720]
+const forLabel = (n) => (n === 0 ? 'Sin hora de apagado' : n === 60 ? 'Tras 1 hora' : `Tras ${n / 60} horas`)
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+function whenLabel(ms) {
+  const d = new Date(ms); const n = new Date()
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86_400_000)
+  const hm = hhmm(d.getHours() * 60 + d.getMinutes())
+  return days <= 0 ? `hoy a las ${hm}` : days === 1 ? `mañana a las ${hm}` : `el ${d.toLocaleDateString('es', { weekday: 'long' })} a las ${hm}`
+}
 
 function panePolicies(ctx) {
   const patch = async (p) => { try { await api().gsPolicy(ctx.id, p) } catch (e) { fail(e) } refreshServers() }
@@ -711,11 +722,24 @@ function panePolicies(ctx) {
   const selEvery = select(EVERY_H, everyLabel, { dataset: { polEvery: '1' } }, (n) => patch({ backupEveryH: n }))
   const selKeep = select(KEEP_N, (n) => `Las últimas ${n}`, { dataset: { polKeep: '1' } }, (n) => patch({ backupKeep: n }))
   const swOnStop = sw(false, { dataset: { polOnStop: '1' }, 'aria-label': 'Una copia al apagarlo' }, () => patch({ backupOnStop: !ctx.s.policy.backupOnStop }))
+  // Encendido programado (un solo panel, se actualiza en su sitio): el proceso principal es quien enciende y apaga; esto solo PIDE el horario
+  const schedPatch = (p) => patch({ schedule: p })
+  const swSched = sw(false, { dataset: { schedOn: '1' }, 'aria-label': 'Encender a una hora' }, () => { const c = ctx.s.policy.schedule; schedPatch(c.on ? { on: false } : { on: true, days: c.days || 127 }) })
+  const dayBtns = SCHED_DAYS.map(([n, t]) => h('button.sch-day', { type: 'button', 'aria-pressed': 'false', dataset: { schedDay: String(n) }, onclick: () => schedPatch({ days: ctx.s.policy.schedule.days ^ (1 << n) }) }, t))
+  const atIn = h('input.text', { type: 'time', dataset: { schedAt: '1' }, 'aria-label': 'Hora de encendido', onchange: (e) => { const m = /^(\d\d):(\d\d)$/.exec(e.target.value); if (m) schedPatch({ at: Number(m[1]) * 60 + Number(m[2]) }) } })
+  const forSel = select(SCHED_FOR, forLabel, { dataset: { schedFor: '1' }, 'aria-label': 'Cuándo se apaga' }, (n) => schedPatch({ forMin: n }))
+  const schedNext = h('div.sch-next', { dataset: { schedNext: '1' } })
+  const schedBody = h('div.sch-body', { dataset: { schedBody: '1' }, hidden: true },
+    h('div.sch-days', ...dayBtns),
+    h('div.sch-row', h('label', 'A las'), atIn, h('label', 'Se apaga'), forSel),
+    schedNext)
   const rStop = opt('Apagar cuando no haya nadie', 'Ahorra recursos: si pasa este rato sin jugadores, se apaga guardando el mundo.', h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center' } }, selStop, swStop))
   const rEvery = opt('Hacer copias solas', 'Mientras el servidor esté encendido.', h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center' } }, selEvery, swBk))
   const rKeep = opt('Cuántas automáticas guardar', 'Las más antiguas se borran solas. Tus copias manuales no se tocan.', selKeep)
   const el = h('div.ws-pane', { dataset: { wsPolicies: '1' } },
     h('p.ws-lead', 'Lo que tu servidor hace por su cuenta. Todo viene apagado: nada ocurre sin que lo pidas. Los cambios se guardan al momento.'),
+    card({ dataset: { schedCard: '1' } }, heading('calendar', 'Encendido programado'),
+      opt('Encender a una hora', 'Enciende el servidor solo, los días que elijas (hora de este equipo). Solo funciona con Pchat abierto: puede estar en la bandeja del sistema.', swSched), schedBody),
     card(null, heading('power', 'Encendido'), rStop, stopNote,
       opt('Volver a encenderlo si se cae', 'Si se cierra solo por un fallo, Pchat lo enciende otra vez (con tope: no insiste si se cae sin parar).', swRestart)),
     card(null, heading('archive', 'Copias de seguridad'), rEvery, rKeep, opt('Una copia al apagarlo', 'Cada vez que se apaga, para tener siempre la última partida.', swOnStop)))
@@ -726,6 +750,12 @@ function panePolicies(ctx) {
       setOn(swStop, p.autoStopMin > 0); setSel(selStop, p.autoStopMin || 30, minLabel); selStop.disabled = !p.autoStopMin || !s.caps.count; swStop.disabled = !s.caps.count
       stopNote.hidden = s.caps.count
       setOn(swRestart, p.autoRestart)
+      const sc = p.schedule
+      setOn(swSched, sc.on); schedBody.hidden = !sc.on
+      for (const b of dayBtns) { const on = (sc.days & (1 << Number(b.dataset.schedDay))) !== 0; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)) }
+      if (document.activeElement !== atIn) atIn.value = hhmm(sc.at)
+      setSel(forSel, sc.forMin, forLabel)
+      schedNext.textContent = !sc.days ? 'Elige al menos un día.' : s.nextStart ? `Próximo encendido: ${whenLabel(s.nextStart)}${sc.forMin ? `, apagado ${sc.forMin / 60 === 1 ? 'una hora después' : `${sc.forMin / 60} horas después`}` : ''}.` : ''
       setOn(swBk, p.backupEveryH > 0); setSel(selEvery, p.backupEveryH || 6, everyLabel); selEvery.disabled = !p.backupEveryH
       setSel(selKeep, p.backupKeep, (n) => `Las últimas ${n}`); setOn(swOnStop, p.backupOnStop)
     }
