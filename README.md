@@ -93,7 +93,7 @@ Tu cuenta (identidad y llaves de sala, sin historial) se cifra con una clave ale
 
 ### Jugar juntos
 
-**Servidor propio, para cualquier juego.** «Jugar juntos» → «Crear mi servidor»: eliges el juego y o bien **Pchat instala el servidor de Minecraft por ti** (descarga el oficial de Mojang, y Java si te falta, y lo comprueba), o bien **traes tú la carpeta** del servidor (Minecraft, Terraria, Valheim, Factorio, Palworld, Rust, Project Zomboid…): Pchat reconoce el juego y propone con qué arrancarlo. Si no lo reconoce, tú le dices el juego y el puerto. Para un `.jar` hace falta Java (el camino automático lo trae).
+**Servidor propio, para cualquier juego.** «Jugar juntos» → «Crear mi servidor»: eliges el juego y o bien **Pchat instala el servidor de Minecraft por ti** (descarga el oficial de Mojang, y Java si te falta, y lo comprueba), o bien **traes tú la carpeta** del servidor (Minecraft, Terraria, Valheim, Factorio, Palworld, Rust, Project Zomboid…): Pchat reconoce el juego y propone con qué arrancarlo. En Minecraft, Terraria y Factorio además tienes el panel completo (quién está dentro, expulsar o vetar, opciones del juego y copias de seguridad); en el resto, consola, archivos y copias. Si no lo reconoce, tú le dices el juego y el puerto. Para un `.jar` hace falta Java (el camino automático lo trae).
 
 - Lo enciende **sin shell propio y en tu carpeta**, vigila cuándo está listo, lo apaga con la orden del juego para que guarde el mundo (y cierra todo lo que arrancó) y **«Quitar» nunca borra tus archivos ni tu mundo**.
 - **Minecraft** es el único con ayuda extra: escribe el `eula.txt` solo si lo aceptas, fija `server.properties` en cada arranque para que solo escuche en tu equipo y permite, si lo marcas, **cuentas no premium** (Battly, TLauncher…).

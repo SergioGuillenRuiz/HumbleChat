@@ -177,10 +177,11 @@ class GameHost extends EventEmitter {
     const rt = this.rts.get(id)
     if (!rec || !rt) return null
     const g = catalog(rec.game)
+    const hook = rec.game ? this.hooks[rec.game] : null
     return {
       id, kind: rec.kind, game: rec.game, gameName: g?.name || 'Servidor propio', name: rec.name, dir: rec.dir, file: path.relative(rec.dir, rec.file) || path.basename(rec.file),
       args: rec.args, port: rec.port, protos: rec.protos, ramMb: rec.ramMb, maxPlayers: rec.maxPlayers, offline: rec.offline ?? null, open: rec.open, consented: rec.consented, room: rec.room, createdAt: rec.createdAt,
-      status: rt.status, error: rt.error, note: rt.note, players: [...rt.players], online: rt.online, max: rt.max || (rec.game === 'minecraft' ? rec.maxPlayers : 0), startedAt: rt.startedAt || null,
+      status: rt.status, error: rt.error, note: rt.note, players: [...rt.players], online: rt.online, max: rt.max || (rec.game === 'minecraft' || hook?.CAPS?.maxPlayers ? rec.maxPlayers : 0), startedAt: rt.startedAt || null,
       tip: g?.tip || null, policy: { ...rec.policy }, access: { mode: rec.access.mode, allow: [...rec.access.allow] },
       caps: this._caps(rec), run: rt.run
     }
@@ -189,11 +190,15 @@ class GameHost extends EventEmitter {
   /** Lo que se puede hacer con este juego (la interfaz solo enseña las pestañas y botones que valen). */
   _caps(rec) {
     const hook = rec.game ? this.hooks[rec.game] : null
-    return { players: !!hook?.readLists, options: !!hook?.readOptions, count: !!hook?.ping, hot: !!hook?.SNAPSHOT, quick: hook?.CAPS?.quick ? hook.CAPS.quick.map((q) => ({ id: q.id, label: q.label, cmd: q.cmd, icon: q.icon })) : [] }
+    return {
+      players: !!(hook?.readLists || hook?.ADMIN), options: !!hook?.readOptions, count: !!hook?.ping, hot: !!hook?.SNAPSHOT, maxPlayers: !!hook?.CAPS?.maxPlayers,
+      admin: hook?.ADMIN || null, // qué acciones y listas enseña «Jugadores» (la plantilla del juego lo describe; la interfaz no inventa nada)
+      quick: hook?.CAPS?.quick ? hook.CAPS.quick.map((q) => ({ id: q.id, label: q.label, cmd: q.cmd, icon: q.icon })) : []
+    }
   }
 
   list() { return [...this.recs.keys()].map((id) => this.view(id)) }
-  games() { return GAMES.map((g) => ({ id: g.id, name: g.name, port: g.port, protos: g.protos, tip: g.tip || null, eulaUrl: g.id === 'minecraft' ? this.hooks.minecraft?.eulaUrl || null : null })) }
+  games() { return GAMES.map((g) => ({ id: g.id, name: g.name, port: g.port, protos: g.protos, tip: g.tip || null, eulaUrl: this.hooks[g.id]?.eulaUrl || null, template: !!this.hooks[g.id], maxPlayers: !!this.hooks[g.id]?.CAPS?.maxPlayers })) }
   get(id) { return this.recs.get(id) || null }
   /** Puertos de los servidores de Pchat que no están apagados (para no «descubrirlos» como si fueran de otro programa). */
   managedPorts() { const out = new Set(); for (const [id, rec] of this.recs) if (['starting', 'running', 'stopping'].includes(this.rts.get(id)?.status)) out.add(rec.port); return out }
@@ -228,7 +233,7 @@ class GameHost extends EventEmitter {
     if (!rt || !rec) throw new Error('Ese servidor ya no existe.')
     if (rt.status !== 'running' && rt.status !== 'starting') throw new Error('El servidor está apagado: enciéndelo para escribirle.')
     let t = String(text ?? '').trim()
-    if (rec.game === 'minecraft') t = t.replace(/^\/+/, '') // en la consola de Minecraft las órdenes no llevan barra
+    if (rec.game === 'minecraft' || (rec.game && this.hooks[rec.game]?.CAPS?.noSlash)) t = t.replace(/^\/+/, '') // en la consola de Minecraft las órdenes no llevan barra
     if (!t) throw new Error('Escribe una orden.')
     if (t.length > 256 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(t)) throw new Error('Esa orden no vale: una sola línea y como mucho 256 caracteres.')
     const stdin = rt.child?.stdin
@@ -242,8 +247,8 @@ class GameHost extends EventEmitter {
   playersInfo(id) {
     const rec = this.recs.get(id); const rt = this.rts.get(id)
     const hook = rec?.game ? this.hooks[rec.game] : null
-    if (!rec || !hook?.readLists) return null
-    return { online: [...rt.players], ...hook.readLists(rec.dir), live: rt.status === 'running' }
+    if (!rec || !(hook?.readLists || hook?.ADMIN)) return null
+    return { online: [...rt.players], ...(hook.readLists ? hook.readLists(rec.dir) : {}), live: rt.status === 'running' }
   }
 
   /** Una acción sobre un jugador (expulsar, vetar, operador, lista blanca): se traduce a la orden del juego y se escribe en su consola. */
@@ -372,7 +377,7 @@ class GameHost extends EventEmitter {
     try { if (!fs.statSync(rec.dir).isDirectory()) throw new Error('x') } catch { throw new Error('La carpeta del servidor ya no está. Quita este servidor y añádelo de nuevo.') }
     if (!fs.existsSync(rec.file)) throw new Error('Ya no encuentro el archivo con el que se arranca el servidor.')
     if (!(await portFree(rec.port, rec.protos))) {
-      if (rec.game === 'minecraft' && hook) { // Minecraft: Pchat escribe el puerto en su configuración, así que puede elegir otro
+      if (hook && (rec.game === 'minecraft' || hook.CAPS?.relocatable)) { // Minecraft, Terraria…: Pchat escribe el puerto en su configuración, así que puede elegir otro
         const old = rec.port
         let p = rec.port + 1
         while (p <= 65535 && (this._portTaken(p, rec) || !(await portFree(p, rec.protos)))) p++
@@ -381,7 +386,7 @@ class GameHost extends EventEmitter {
         this._save()
       } else throw new Error(`El puerto ${rec.port} ya lo usa otro programa. ¿Tienes ya este servidor encendido por tu cuenta? Si es así, compártelo desde «Jugar juntos» sin montarlo aquí.`)
     }
-    hook?.before?.(rec, { dir: rec.dir })
+    await hook?.before?.(rec, { dir: rec.dir })
     let java = null
     if (rec.kind === 'jar' && !hook?.launch) {
       java = await this._findJava(8)
@@ -389,7 +394,9 @@ class GameHost extends EventEmitter {
       rt.javaMajor = java.major
     }
     if (rt.status !== 'starting') return // lo apagaron mientras se preparaba
-    const l = hook?.launch?.(rec, { dir: rec.dir, java: java?.file }) || plan.buildLaunch(rec, { java: java?.file, env: this.env })
+    // Los argumentos de la plantilla (p. ej. `-config serverconfig.txt`) van ANTES de los que escribió la persona, que son los que mandan.
+    const own = hook?.args?.(rec, { dir: rec.dir }) || []
+    const l = hook?.launch?.(rec, { dir: rec.dir, java: java?.file }) || plan.buildLaunch(own.length ? { ...rec, args: [...own, ...rec.args] } : rec, { java: java?.file, env: this.env })
     const child = this._spawn(l.cmd, l.args, { cwd: l.cwd, env: { ...this.env, ...(l.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', ...(l.verbatim ? { windowsVerbatimArguments: true } : {}) })
     rt.child = child
     rt.exited = new Promise((resolve) => {
@@ -463,7 +470,7 @@ class GameHost extends EventEmitter {
     const ev = (rec?.game ? this.hooks[rec.game] : null)?.parseLine?.(line)
     if (!ev) return
     if (ev.e === 'ready') this._ready(id)
-    else if (ev.e === 'join') { rt.players.add(ev.name); rt.online = Math.max(rt.online, rt.players.size); this._changed(id) }
+    else if (ev.e === 'join') { if (rt.players.size < 1000) rt.players.add(String(ev.name).slice(0, 60)); rt.online = Math.max(rt.online, rt.players.size); this._changed(id) }
     else if (ev.e === 'leave') { rt.players.delete(ev.name); rt.online = rt.players.size; this._changed(id) }
     else if (ev.e === 'failed') { rt.failWhy = ev.why; if (ev.java) rt.needJava = ev.java }
   }
@@ -509,7 +516,7 @@ class GameHost extends EventEmitter {
   /** «Encendido» = el puerto ya está abierto. Los juegos con consola que lo avisa (Minecraft) se fían de ella; el puerto queda de respaldo. */
   _watchReady(id, hook) {
     const rt = this.rts.get(id); const rec = this.recs.get(id)
-    const byLog = !!hook?.parseLine
+    const byLog = !!hook?.parseLine && !hook?.CAPS?.readyByPort // `readyByPort`: la plantilla entiende la consola (jugadores) pero se fía del puerto para el encendido
     const t0 = Date.now()
     const tick = async () => {
       if (!rt.child || rt.status !== 'starting') return

@@ -6,7 +6,7 @@
 // Se crea UNA vez por servidor y se ACTUALIZA en su sitio (la vista de «Jugar juntos» se refresca cada 2 s): la consola conserva su
 // desplazamiento y lo que se escribe, los formularios no pierden lo tecleado y las animaciones no se reinician.
 import { h, fill, avatar, colorFor, fmtBytes, fmtStamp } from '../util.js'
-import { fmtDur, ago, classifyLine, withValue, validPlayer, toggleAllow, startAllow, backupSummary } from '../serverlogic.js'
+import { fmtDur, ago, classifyLine, withValue, toggleAllow, startAllow, backupSummary } from '../serverlogic.js'
 import { oi } from '../ownicons.js'
 import { gameIcon } from '../gameicons.js'
 import { state } from '../state.js'
@@ -307,65 +307,80 @@ function paneConsole(ctx) {
 }
 
 // ───────────── Jugadores (dentro del juego) ─────────────
+// Lo que enseña (acciones sobre quien está dentro y listas del servidor) lo describe la PLANTILLA del juego (`s.caps.admin`); aquí no hay nada propio de un juego.
 function panePlayers(ctx) {
-  let D = null; let OPT = null; let sub = 'whitelist'; let busy = false; let last = ''
+  let D = null; let OPT = null; let sub = null; let busy = false; let last = ''
   const onlineBox = h('div'); const listBox = h('div')
+  const listCard = card(null, heading('shield', 'Listas del servidor'), listBox)
   const el = h('div.ws-pane', { dataset: { wsPlayers: '1' } },
     card(null, heading('users', 'Dentro ahora'), onlineBox),
-    card(null, heading('shield', 'Listas del servidor'), listBox))
+    listCard)
+  const admin = () => ctx.s.caps.admin || { online: [], lists: [], nameRe: '^.{1,32}$', nameHint: 'usa el nombre tal como sale en el juego' }
+  const nameOk = (n) => { try { return typeof n === 'string' && new RegExp(admin().nameRe).test(n) } catch { return false } }
+  const said = (t, n) => String(t).replace('{n}', n)
+  const cap = (s) => s[0].toUpperCase() + s.slice(1)
+  const inList = (id) => new Set((D?.[id] || []).map((x) => (typeof x === 'string' ? x : x?.name)).filter(Boolean).map((x) => x.toLowerCase()))
 
   const act = async (action, name, msg) => {
     try { await api().gsPlayer(ctx.id, action, name); if (msg) toast(msg, 'ok', 3500) } catch (e) { fail(e) }
     setTimeout(load, 700)
   }
-  const wlOn = () => !!OPT?.find((o) => o.k === 'white-list')?.value
-  async function toggleWl() {
-    const v = !wlOn()
+  const toggleOn = (L) => !!OPT?.find((o) => o.k === L.toggle.option)?.value
+  async function doToggle(L) {
+    const v = !toggleOn(L)
     try {
-      await api().gsOptionsSet(ctx.id, { 'white-list': v })
-      if (running(ctx.s)) await api().gsCommand(ctx.id, v ? 'whitelist on' : 'whitelist off').catch(() => {})
-      toast(v ? 'Lista blanca activada: solo entran los de la lista.' : 'Lista blanca desactivada: entra quien tenga la dirección.', 'ok', 4500)
+      await api().gsOptionsSet(ctx.id, { [L.toggle.option]: v })
+      if (running(ctx.s)) await api().gsCommand(ctx.id, v ? L.toggle.on : L.toggle.off).catch(() => {})
+      toast(v ? L.toggle.onMsg : L.toggle.offMsg, 'ok', 4500)
     } catch (e) { fail(e) }
     load()
   }
   const face = (name) => h('div.face', { style: { background: colorFor(name) } }, [...name][0]?.toUpperCase() || '?')
 
   function render() {
-    const s = ctx.s; const live = running(s)
-    const key = sig({ live, D, wl: wlOn(), sub })
+    const s = ctx.s; const live = running(s); const a = admin(); const lists = a.lists || []
+    if (!lists.some((l) => l.id === sub)) sub = lists[0]?.id || null
+    const key = sig({ live, D, tg: lists.map((l) => (l.toggle ? toggleOn(l) : null)), sub, a })
     if (key === last) return
     last = key
-    const ops = new Set((D?.ops || []).map((x) => x.toLowerCase())); const wl = new Set((D?.whitelist || []).map((x) => x.toLowerCase()))
+    listCard.hidden = !lists.length
+
     onlineBox.replaceChildren(...(D?.online?.length && live
-      ? D.online.map((n) => h('div.ws-row', { dataset: { plOnline: n } }, face(n),
-        h('div.grow', h('div.t', n), h('div.s', [ops.has(n.toLowerCase()) ? 'Operador' : null, wl.has(n.toLowerCase()) ? 'En la lista blanca' : null].filter(Boolean).join(' · ') || 'Jugador')),
-        h('div.acts',
-          h('button.mini.warn', { type: 'button', dataset: { plKick: n }, onclick: () => act('kick', n, `${n} ha sido expulsado.`) }, oi('door', 14), 'Expulsar'),
-          h('button.mini', { type: 'button', dataset: { plOp: n }, onclick: () => act(ops.has(n.toLowerCase()) ? 'deop' : 'op', n) }, oi('crown', 14), ops.has(n.toLowerCase()) ? 'Quitar operador' : 'Hacer operador'),
-          twoStep('Vetar', '¿Seguro?', 'ban', 'danger', { dataset: { plBan: n } }, () => act('ban', n, `${n} ha sido vetado.`)))))
+      ? D.online.map((n) => {
+        const low = n.toLowerCase()
+        const tags = lists.filter((l) => l.tag && inList(l.id).has(low)).map((l) => l.tag)
+        return h('div.ws-row', { dataset: { plOnline: n } }, face(n),
+          h('div.grow', h('div.t', n), h('div.s', tags.join(' · ') || 'Jugador')),
+          h('div.acts', ...a.online.map((x) => {
+            const undo = x.undo && inList(x.undo.list).has(low)
+            const id = undo ? x.undo.id : x.id
+            const label = undo ? x.undo.label : x.label
+            const dataset = { ['pl' + cap(x.id)]: n }
+            if (x.twoStep) return twoStep(label, '¿Seguro?', x.icon, x.tone, { dataset }, () => act(id, n, x.done && said(x.done, n)))
+            return h('button.mini' + (x.tone ? '.' + x.tone : ''), { type: 'button', dataset, onclick: () => act(id, n, x.done && said(x.done, n)) }, oi(x.icon, 14), label)
+          })))
+      })
       : [empty('users', live ? 'No hay nadie dentro ahora mismo.' : 'El servidor está apagado: aquí verás quién juega.')]))
 
-    const tabs = [['whitelist', 'Lista blanca', D?.whitelist?.length], ['ops', 'Operadores', D?.ops?.length], ['banned', 'Vetados', D?.banned?.length]]
-    const seg = h('div.segc', ...tabs.map(([k, t, n]) => h('button' + (sub === k ? '.on' : ''), { type: 'button', dataset: { plTab: k }, onclick: () => { sub = k; last = ''; render() } }, t, n ? h('span.n', String(n)) : '')))
-    const input = h('input.text', { placeholder: sub === 'whitelist' ? 'Nombre de quien puede entrar' : sub === 'ops' ? 'Nombre del nuevo operador' : 'Nombre de a quién vetar', maxLength: 20, spellcheck: false, dataset: { plName: '1' } })
-    const addAct = sub === 'whitelist' ? 'wl-add' : sub === 'ops' ? 'op' : 'ban'
+    const L = lists.find((l) => l.id === sub)
+    if (!L) { listBox.replaceChildren(); return }
+    const seg = h('div.segc', ...lists.map((l) => h('button' + (sub === l.id ? '.on' : ''), { type: 'button', dataset: { plTab: l.id }, onclick: () => { sub = l.id; last = ''; render() } }, l.label, D?.[l.id]?.length ? h('span.n', String(D[l.id].length)) : '')))
+    const input = h('input.text', { placeholder: L.placeholder, maxLength: a.nameMax || 32, spellcheck: false, dataset: { plName: '1' } })
     const add = () => {
       const n = input.value.trim()
-      if (!validPlayer(n)) return toast('Ese nombre no vale: solo letras, números, «_» y «.» (hasta 20).', 'warn', 5000)
-      input.value = ''; act(addAct, n, sub === 'ops' ? `${n} ya es operador.` : sub === 'banned' ? `${n} ha sido vetado.` : `${n} puede entrar.`)
+      if (!nameOk(n)) return toast(`Ese nombre no vale: ${a.nameHint || 'usa el nombre tal como sale en el juego'}.`, 'warn', 5000)
+      input.value = ''; act(L.add, n, said(L.addDone, n))
     }
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add() } })
-    const rows = sub === 'whitelist' ? (D?.whitelist || []).map((n) => ({ n, act: 'wl-remove', label: 'Quitar', icon: 'close' }))
-      : sub === 'ops' ? (D?.ops || []).map((n) => ({ n, act: 'deop', label: 'Quitar', icon: 'close' }))
-        : (D?.banned || []).map((b) => ({ n: b.name, why: b.reason, act: 'pardon', label: 'Perdonar', icon: 'restore' }))
+    const rows = (D?.[L.id] || []).map((x) => (typeof x === 'string' ? { n: x } : { n: x?.name, why: x?.reason })).filter((r) => r.n)
     fill(listBox,
       h('div', { style: { display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '12px' } }, seg, h('span.grow', { style: { flex: '1' } }),
-        sub === 'whitelist' && h('label', { style: { display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--text-head)', fontWeight: '600' } }, 'Solo entra quien esté en la lista', sw(wlOn(), { dataset: { plWl: '1' }, 'aria-label': 'Lista blanca' }, toggleWl))),
+        L.toggle && h('label', { style: { display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--text-head)', fontWeight: '600' } }, L.toggle.label, sw(toggleOn(L), { dataset: { plWl: '1' }, 'aria-label': L.label }, () => doToggle(L)))),
       !live && h('div.alert', oi('info', 16), h('span', 'Las órdenes se escriben en la consola del servidor: enciéndelo para cambiar las listas.')),
-      h('div.ws-add', { style: { marginTop: '12px' } }, input, h('button.mini.green', { type: 'button', disabled: !live || undefined, dataset: { plAdd: '1' }, onclick: add }, oi('plus', 14), sub === 'ops' ? 'Hacer operador' : sub === 'banned' ? 'Vetar' : 'Añadir')),
+      h('div.ws-add', { style: { marginTop: '12px' } }, input, h('button.mini.green', { type: 'button', disabled: !live || undefined, dataset: { plAdd: '1' }, onclick: add }, oi('plus', 14), L.addLabel)),
       rows.length ? rows.map((r) => h('div.ws-row', { dataset: { plListed: r.n } }, face(r.n), h('div.grow', h('div.t', r.n), r.why && h('div.s', r.why)),
-        h('div.acts', h('button.mini', { type: 'button', disabled: !live || undefined, onclick: () => act(r.act, r.n) }, oi(r.icon, 14), r.label))))
-        : empty(sub === 'banned' ? 'ban' : sub === 'ops' ? 'crown' : 'shield', sub === 'whitelist' ? 'La lista blanca está vacía.' : sub === 'ops' ? 'No hay operadores.' : 'Nadie está vetado.'))
+        h('div.acts', h('button.mini', { type: 'button', disabled: !live || undefined, onclick: () => act(L.remove, r.n) }, oi(L.removeIcon || 'close', 14), L.removeLabel || 'Quitar'))))
+        : empty(L.emptyIcon || 'shield', L.empty))
   }
 
   async function load() {
@@ -661,7 +676,7 @@ function paneOptions(ctx) {
     el,
     activate() { loadGame() },
     update(s) {
-      rowMax.hidden = s.game !== 'minecraft'; rowRam.hidden = s.kind !== 'jar'
+      rowMax.hidden = !s.caps.maxPlayers; rowRam.hidden = s.kind !== 'jar'
       fillGeneral(s, false); refreshBar()
       const k = sig([s.dir, s.file, s.port, s.protos, s.args, s.kind, s.ramMb])
       if (k !== infoSig) {

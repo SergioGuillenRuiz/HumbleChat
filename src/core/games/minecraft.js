@@ -207,6 +207,23 @@ const QUICK = Object.freeze([
 /** Cómo congelar el guardado mientras se hace una copia en caliente. */
 const SNAPSHOT = Object.freeze({ off: 'save-off', flush: 'save-all flush', on: 'save-on', done: /Saved the (game|world)|Saved the world/ })
 
-const CAPS = Object.freeze({ players: true, options: true, count: true, quick: QUICK, snapshot: true })
+// Lo que la interfaz enseña en «Jugadores»: acciones sobre quien está dentro y las listas del propio servidor. Los `id` de acciones y de listas son los
+// que reconoce `adminCommand`/`readLists`; la interfaz no inventa ninguno.
+const ADMIN = Object.freeze({
+  nameRe: PLAYER.source, nameMax: 20, nameHint: 'solo letras, números, «_» y «.» (hasta 20)',
+  online: Object.freeze([
+    Object.freeze({ id: 'kick', label: 'Expulsar', icon: 'door', tone: 'warn', done: '{n} ha sido expulsado.' }),
+    Object.freeze({ id: 'op', label: 'Hacer operador', icon: 'crown', undo: Object.freeze({ id: 'deop', label: 'Quitar operador', list: 'ops' }) }),
+    Object.freeze({ id: 'ban', label: 'Vetar', icon: 'ban', tone: 'danger', twoStep: true, done: '{n} ha sido vetado.' })
+  ]),
+  lists: Object.freeze([
+    Object.freeze({ id: 'whitelist', label: 'Lista blanca', add: 'wl-add', remove: 'wl-remove', addLabel: 'Añadir', addDone: '{n} puede entrar.', placeholder: 'Nombre de quien puede entrar', empty: 'La lista blanca está vacía.', emptyIcon: 'shield', tag: 'En la lista blanca',
+      toggle: Object.freeze({ option: 'white-list', label: 'Solo entra quien esté en la lista', on: 'whitelist on', off: 'whitelist off', onMsg: 'Lista blanca activada: solo entran los de la lista.', offMsg: 'Lista blanca desactivada: entra quien tenga la dirección.' }) }),
+    Object.freeze({ id: 'ops', label: 'Operadores', add: 'op', remove: 'deop', addLabel: 'Hacer operador', addDone: '{n} ya es operador.', placeholder: 'Nombre del nuevo operador', empty: 'No hay operadores.', emptyIcon: 'crown', tag: 'Operador' }),
+    Object.freeze({ id: 'banned', label: 'Vetados', add: 'ban', remove: 'pardon', addLabel: 'Vetar', addDone: '{n} ha sido vetado.', removeLabel: 'Perdonar', removeIcon: 'restore', placeholder: 'Nombre de a quién vetar', empty: 'Nadie está vetado.', emptyIcon: 'ban' })
+  ])
+})
 
-module.exports = { id: 'minecraft', eulaUrl: EULA_URL, before, eulaAccepted, parseLine, ping, writeProperties, OPTIONS, readOptions, writeOptions, readLists, adminCommand, PLAYER, SNAPSHOT, CAPS }
+const CAPS = Object.freeze({ players: true, options: true, count: true, quick: QUICK, snapshot: true, maxPlayers: true, noSlash: true, relocatable: true })
+
+module.exports = { id: 'minecraft', eulaUrl: EULA_URL, before, eulaAccepted, parseLine, ping, writeProperties, OPTIONS, readOptions, writeOptions, readLists, adminCommand, ADMIN, PLAYER, SNAPSHOT, CAPS }

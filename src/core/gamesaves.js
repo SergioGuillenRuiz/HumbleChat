@@ -102,6 +102,13 @@ function mcLevelName(dir) {
   return 'world'
 }
 
+// Juegos con plantilla propia: qué carpetas y archivos de primer nivel son «la partida» (lo demás de la carpeta es el programa del propio juego, que
+// la persona ya tiene y que pesa gigas). Se copian ENTEROS, sin filtrar por extensión (los mapas de Factorio son .zip).
+const PROFILES = Object.freeze({
+  terraria: Object.freeze({ dirs: Object.freeze([/^Worlds$/i]), files: Object.freeze([/^serverconfig\.txt$/i, /^banlist\.txt$/i]) }),
+  factorio: Object.freeze({ dirs: Object.freeze([/^saves$/i]), files: Object.freeze([/^server-(settings|adminlist|banlist|whitelist)\.json$/i]) })
+})
+
 /**
  * Los mundos (partidas guardadas) de un servidor. Minecraft: `level-name` y sus dimensiones (`_nether`, `_the_end`); cualquier otro juego:
  * las carpetas de primer nivel con pinta de partida (`Worlds`, `Saves`, `SaveGames`, `world*`, `save*`…).
@@ -118,7 +125,8 @@ async function worlds(dir, game) {
     pick = tops.filter((n) => set.has(n) || n === 'DIM-1' || n === 'DIM1').sort()
     // una carpeta con level.dat que no se llama como en server.properties también es un mundo
     for (const n of tops) if (!pick.includes(n) && fs.existsSync(path.join(dir, n, 'level.dat'))) pick.push(n)
-  } else pick = tops.filter((n) => /^(worlds?|saves?|savegames?|saved|map|maps|storage|data|players)$/i.test(n) || /^world/i.test(n))
+  } else if (PROFILES[game]) pick = tops.filter((n) => PROFILES[game].dirs.some((re) => re.test(n)))
+  else pick = tops.filter((n) => /^(worlds?|saves?|savegames?|saved|map|maps|storage|data|players)$/i.test(n) || /^world/i.test(n))
   for (const n of pick.slice(0, 12)) {
     const abs = path.join(dir, n)
     const st = await dirStats(abs)
@@ -150,6 +158,12 @@ async function savePlan(dir, game, { maxBytes = LIMITS.SAVE_BYTES, maxFiles = LI
       if (e.isDirectory() && w.includes(e.name)) roots.push(e.name)
       else if (e.isFile() && MC_FILES.includes(e.name)) roots.push(e.name)
     }
+  } else if (PROFILES[game]) {
+    const pf = PROFILES[game]
+    for (const e of tops) {
+      if (e.isSymbolicLink()) { skipped++; continue }
+      if (e.isDirectory() ? pf.dirs.some((re) => re.test(e.name)) : (e.isFile() && pf.files.some((re) => re.test(e.name)))) roots.push(e.name)
+    }
   } else {
     for (const e of tops) {
       if (e.isSymbolicLink()) { skipped++; continue }
@@ -157,7 +171,8 @@ async function savePlan(dir, game, { maxBytes = LIMITS.SAVE_BYTES, maxFiles = LI
       else skipped++
     }
   }
-  const skipIt = (name, isDir) => game !== 'minecraft' && (isDir ? SKIP_DIRS.test(name) : SKIP_EXT.test(name)) // los mundos de Minecraft se copian enteros
+  const whole = game === 'minecraft' || !!PROFILES[game]
+  const skipIt = (name, isDir) => !whole && (isDir ? SKIP_DIRS.test(name) : SKIP_EXT.test(name)) // los mundos de Minecraft (y las partidas de las plantillas) se copian enteros
   const walk = async (rel) => {
     if (tooBig) return
     const abs = path.join(dir, ...rel.split('/'))
@@ -184,4 +199,4 @@ async function savePlan(dir, game, { maxBytes = LIMITS.SAVE_BYTES, maxFiles = LI
   return { entries, bytes, files, skipped, tooBig }
 }
 
-module.exports = { listDir, readText, worlds, dirStats, savePlan, safeJoin, relParts, mcLevelName, PathError, LIMITS }
+module.exports = { listDir, readText, worlds, dirStats, savePlan, safeJoin, relParts, mcLevelName, PathError, LIMITS, PROFILES }
