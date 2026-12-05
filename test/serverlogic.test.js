@@ -68,3 +68,21 @@ test('backupSummary: una frase con lo que hay activado', () => {
   assert.equal(L.backupSummary({ backupEveryH: 6, backupOnStop: true, backupKeep: 5 }), 'cada 6 horas · una al apagarlo · se guardan las últimas 5')
   assert.equal(L.backupSummary({ backupEveryH: 0, backupOnStop: true, backupKeep: 2 }), 'una al apagarlo · se guardan las últimas 2')
 })
+
+test('rotLine: una frase clara de quién aloja el servidor por turnos', () => {
+  const line = (rs) => L.rotLine({ rotStatus: rs })
+  assert.equal(L.rotLine({}), '', 'sin estado de rotación no se dice nada')
+  assert.equal(L.rotLine({ rotStatus: null }), '')
+  assert.match(line({ running: false, noroom: true }), /Abre la sala/)
+  assert.match(line({ running: false }), /Preparándolo/)
+  assert.match(line({ running: true, sync: { fromName: 'Ana' }, mine: true, hosting: true }), /Trayendo el mundo de Ana/, 'mientras llega el mundo manda eso, aunque haya sido el titular')
+  assert.equal(line({ running: true, mine: true, hosting: true }), 'Lo estás alojando tú.')
+  assert.match(line({ running: true, mine: true, hosting: false }), /Encendiéndolo en tu equipo/)
+  assert.equal(line({ running: true, holder: 'x', holderName: 'Beto', alive: true }), 'Lo aloja Beto.')
+  assert.match(line({ running: true, holder: 'x', holderName: 'Beto', alive: false, nocopy: true }), /Aún no tienes el mundo/, 'un titular que no da señales no cuenta')
+  assert.match(line({ running: true, stopped: true }), /apagado para todos/)
+  assert.match(line({ running: true, mode: 'claiming' }), /Voy a alojarlo yo/)
+  assert.match(line({ running: true }), /Nadie lo aloja ahora/)
+  // lo que escribe otro (el nombre del titular) nunca rompe la frase: es texto y se pinta con textContent en la interfaz
+  assert.equal(line({ running: true, holder: 'x', holderName: '<b>Beto</b>', alive: true }), 'Lo aloja <b>Beto</b>.')
+})

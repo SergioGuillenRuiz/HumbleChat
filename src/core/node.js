@@ -24,6 +24,7 @@ const { Blobs } = require('./blobs')
 const { Vault } = require('./vault')
 const { Transfers, fmtBytes } = require('./xfer')
 const { Ports } = require('./portshare')
+const { RotHub, LIM: ROT_LIM } = require('./hostrot') // alojamiento rotativo de servidores de juego (el mundo viaja entre miembros)
 const { Latency } = require('./lat')
 const { topicOf, proofOf } = require('./groupkey')
 const { sign } = require('./sign')
@@ -92,7 +93,7 @@ class Peer {
       (h, off, total, data) => node._onBlobFrame(this, h, off, total, data),
       () => this.close(),
       (data) => node.emit('datagram', this.id, data),
-      (id, off, data) => node.xfer?.onData(this, id, off, data),
+      (id, off, data) => node.rot?.onData(this, id, off, data) || node.xfer?.onData(this, id, off, data),
       (fromClient, c, data) => node.ports?.onData(this, fromClient, c, data)
     )
     conn.on('data', (d) => this.decoder.push(d))
@@ -180,6 +181,8 @@ class ChatNode extends EventEmitter {
     this.xfer = new Transfers(this) // envíos directos de archivos grandes (xfer.js): no pasan por la sala ni ocupan espacio
     this.lat = new Latency(this) // latencias con cada miembro, para recomendar quién aloja una partida (lat.js)
     this.ports = new Ports(this) // puertos compartidos con miembros de la sala (portshare.js): túnel TCP/UDP por la conexión directa
+    let rotLimits; try { if (process.env.HUMBLECHAT_ROT_LIMITS) rotLimits = JSON.parse(process.env.HUMBLECHAT_ROT_LIMITS) } catch {} // solo pruebas: plazos más CORTOS (RotHub nunca los alarga)
+    this.rot = new RotHub(this, { limits: rotLimits }) // alojamiento rotativo (hostrot.js): quién tiene el turno de alojar y la copia del mundo, solo por la conexión directa
     this.lastSeen = new Map() // id -> cuándo se le vio conectado por última vez (para saber quién está ausente)
     this.joinAt = 0
     this.strangers = new Set() // autores con eventos guardados que no son miembros (con votaciones)
@@ -312,6 +315,7 @@ class ChatNode extends EventEmitter {
     this.relay.stop()
     this.xfer.stop()
     this.ports.stop()
+    this.rot.stop()
     this.lat.stop()
     this._saveNodes()
     for (const p of [...this.all]) { p.send({ t: 'bye' }); }
@@ -851,6 +855,7 @@ class ChatNode extends EventEmitter {
     if (!this.all.delete(peer)) return
     this.limited.delete(peer)
     this.ports.peerClosed(peer)
+    this.rot.peerClosed(peer)
     if (this.peers.get(peer.id) === peer) this.lat.peerGone(peer.id)
     this.blobs.abortFrom(peer.id)
     for (const [h, w] of [...this.wanted]) if (w.peerId === peer.id) this.wanted.delete(h)
@@ -900,6 +905,9 @@ class ChatNode extends EventEmitter {
         if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= REC_LIMITS.MAX_MSG) this.emit('rcv', peer.id, m.d)
         return
       case 'pt': return this.ports.onMessage(peer, m.d) // puertos compartidos (portproto.js): solo por la conexión directa y con la identidad de la conexión
+      case 'wr': // alojamiento rotativo (hostrot.js): solo por la conexión directa y con la identidad de la conexión; el esquema lo valida el módulo
+        if (m.d && typeof m.d === 'object' && JSON.stringify(m.d).length <= ROT_LIM.MSG_MAX) this.rot.onMessage(peer, m.d)
+        return
       case 'resync': return peer.send({ t: 'sync', vec: this.store.vector() }) // me admitieron: pide de nuevo todo lo que te faltaba
       case 'ev': return this._ingest(peer, [m.e])
       case 'evs': return Array.isArray(m.list) && this._ingest(peer, m.list.slice(0, 500))
@@ -945,6 +953,7 @@ class ChatNode extends EventEmitter {
     this._emitMembers()
     this.emit('status', this.status())
     this.ports.peerJoined(peer) // lo que se haya compartido con él
+    this.rot.peerJoined(peer) // anuncios y copias del alojamiento rotativo
     this.emit('peer-joined', peer.id)
     this.lat.peerJoined(peer) // medida rápida de la latencia con el que acaba de conectar
   }
@@ -1143,6 +1152,7 @@ class ChatNode extends EventEmitter {
     this._epochTick()
     this._enforceMembership(prev, S)
     this.ports.recheck() // quien ya no es miembro deja de usar lo compartido, al momento
+    this.rot.recheck()
     this._requestEntry(S)
     this._noticeGov(prev, S)
   }

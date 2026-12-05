@@ -20,6 +20,7 @@ const minecraft = require('../core/games/minecraft')
 const terraria = require('../core/games/terraria')
 const factorio = require('../core/games/factorio')
 const { Backups, BackupError } = require('../core/gamebackups')
+const { createRotMain } = require('./rotmain')
 const saves = require('../core/gamesaves')
 const { safeLabel } = require('../core/rcproto')
 
@@ -148,7 +149,9 @@ function createGameMain(d) {
       log(`servidores: no se pudo abrir «${rec.name}»: ${e?.message}`)
     } finally { busy.delete(sid); changed() }
   }
-  const reconcileAll = () => { for (const r of host.list()) reconcile(r.id).catch(() => {}); for (const sid of [...shares.keys()]) if (!host.get(sid)) closeShare(sid) }
+  // Alojamiento rotativo (rotmain.js): servidores cuyo mundo viaja entre miembros y que enciende quien le toca.
+  const rm = createRotMain({ host, hooks, backups, consent: d.consent, getEntries: d.getEntries, emit, changed, reconcile, log, lease: limits?.rotLease })
+  const reconcileAll = () => { rm.reconcileAll(); for (const r of host.list()) reconcile(r.id).catch(() => {}); for (const sid of [...shares.keys()]) if (!host.get(sid)) closeShare(sid) }
 
   const seenStatus = new Map()
   host.on('change', (sid) => {
@@ -178,12 +181,13 @@ function createGameMain(d) {
     return [...per.values()]
   }
 
-  const decorate = (v) => ({ ...v, backups: backupInfo.get(v.id) || { count: 0, size: 0, last: 0 }, backupState: backupMsg.get(v.id) || null, peers: peersOf(v.id), shared: shares.has(v.id), shareError: shareError.get(v.id) && shareError.get(v.id) !== 'noroom' ? shareError.get(v.id) : null, roomName: entryOf(v.room)?.room.name || null, roomGone: !entryOf(v.room) })
+  const decorate = (v) => ({ ...v, rotStatus: rm.status(v.id), backups: backupInfo.get(v.id) || { count: 0, size: 0, last: 0 }, backupState: backupMsg.get(v.id) || null, peers: peersOf(v.id), shared: shares.has(v.id), shareError: shareError.get(v.id) && shareError.get(v.id) !== 'noroom' ? shareError.get(v.id) : null, roomName: entryOf(v.room)?.room.name || null, roomGone: !entryOf(v.room) })
 
   function state() {
     return {
       games: host.games(),
       servers: host.list().map(decorate),
+      rotKnown: rm.known(), // servidores rotativos que anuncian las salas abiertas y que aún no puedo alojar
       sys: { ramDefaultMb: defaultRamMb(), totalMemMb: Math.round(os.totalmem() / 1048576), platform: process.platform },
       roomId: d.getRoomId?.() || null,
       install: installing ? { version: installing.version, step: installing.step, pct: installing.pct } : null
@@ -322,6 +326,22 @@ function createGameMain(d) {
   const needServer = (sid) => { const i = id(sid); if (!i || !host.get(i)) throw new Error('Ese servidor ya no existe.'); return i }
   const wrapFs = (e) => { throw new Error(e instanceof saves.PathError || e instanceof BackupError ? e.message : (e?.code === 'ENOENT' ? 'Ya no existe.' : 'No se pudo: ' + (e?.message || 'error'))) }
 
+  /** Por qué no se pudo pedir el turno, dicho en llano. */
+  function rotWhy(r) {
+    const T = {
+      held: `Ya lo aloja ${r.holderName || 'otra persona'}: puedes unirte desde «Unirme».`,
+      stale: 'Hay una copia del mundo más reciente que la tuya en otro equipo: espera a que te llegue (o enciéndelo igualmente desde «Alojamiento»).',
+      unwilling: 'Tienes el alojamiento en pausa: actívalo en la pestaña «Alojamiento».',
+      syncing: 'Está trayendo el mundo: espera a que termine.',
+      nocopy: 'Aún no tienes el mundo: espera a que algún amigo que lo tenga esté conectado.',
+      busy: 'El servidor ya está encendido.',
+      cooldown: 'Acaba de apagarse o de fallar: espera unos segundos.',
+      pending: 'Aún no eres miembro de la sala.',
+      off: 'El alojamiento por turnos no está activo en este servidor.'
+    }
+    return T[r.why] || 'Ahora mismo no se puede alojar.'
+  }
+
   function register(handle) {
     handle('gs:state', () => state())
 
@@ -409,12 +429,24 @@ function createGameMain(d) {
       return decorate(v)
     })
 
-    handle('gs:start', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); return decorate(await host.start(i)) })
-    handle('gs:stop', async (_e, sid) => { const i = id(sid); if (!i) throw new Error('Datos no válidos.'); const v = await host.stop(i); return v && decorate(v) })
+    // Un servidor rotativo no se enciende «a la fuerza»: se pide el turno (y si ya lo aloja otro, se dice) y apagarlo pasa el turno.
+    handle('gs:start', async (_e, sid) => {
+      const i = id(sid)
+      if (!i) throw new Error('Datos no válidos.')
+      if (host.get(i)?.rot?.on) { const r = rm.play(i, {}); if (!r.ok) throw new Error(rotWhy(r)); return decorate(host.view(i)) }
+      return decorate(await host.start(i))
+    })
+    handle('gs:stop', async (_e, sid) => {
+      const i = id(sid)
+      if (!i) throw new Error('Datos no válidos.')
+      if (host.get(i)?.rot?.on) { await rm.stop(i, { pass: true }); return decorate(host.view(i)) }
+      const v = await host.stop(i); return v && decorate(v)
+    })
     handle('gs:remove', async (_e, sid, opts) => {
       const i = id(sid)
       if (!i) throw new Error('Datos no válidos.')
       closeShare(i)
+      if (host.get(i)?.rot?.on) await rm.off(i).catch(() => {}) // pasa el turno y suelta la última copia antes de quitarlo
       const ok = await host.remove(i) // sus archivos NO se tocan; sus copias (que son de Pchat) solo se borran si la persona lo pide
       if (ok && opts && opts.backups === true) await backups.wipe(i).catch(() => {})
       backupInfo.delete(i); backupMsg.delete(i); lastAuto.delete(i)
@@ -468,6 +500,25 @@ function createGameMain(d) {
       backupMsg.set(i, { state: 'working', what: 'Restaurando la copia' }); changed()
       try { const r = await backups.restore(rec, name); emit({ kind: 'restored', id: i, name: rec.name }); return { files: r.files } } catch (e) { return wrapFs(e) } finally { backupMsg.delete(i); await refreshBackupInfo(i) }
     })
+    // ── Alojamiento rotativo (el mundo viaja entre miembros y lo enciende quien le toca; ver rotmain.js) ──
+    handle('gs:rotEnable', async (_e, sid) => decorate(await rm.enable(needServer(sid))))
+    handle('gs:rotOff', async (_e, sid) => decorate(await rm.off(needServer(sid))))
+    handle('gs:rotWilling', (_e, sid, on) => { rm.setWilling(needServer(sid), on === true); return decorate(host.view(sid)) })
+    handle('gs:rotPlay', (_e, sid, o) => { const i = needServer(sid); const r = rm.play(i, { force: o?.force === true }); return { ok: r.ok === true, why: r.why || null, text: r.ok ? null : rotWhy(r) } })
+    handle('gs:rotStop', async (_e, sid, o) => { const i = needServer(sid); await rm.stop(i, { pass: o?.pass !== false }); return decorate(host.view(i)) })
+    handle('gs:rotJoin', async (_e, o) => {
+      if (!o || typeof o !== 'object') throw new Error('Datos no válidos.')
+      const p = typeof o.pick === 'string' ? picks.get(o.pick) : null
+      if (!p) throw new Error('Vuelve a elegir la carpeta de tu servidor.')
+      const cand = Number.isInteger(o.cand) ? p.analysis.candidates[o.cand] : null
+      if (!cand) throw new Error('Elige el archivo con el que se arranca el servidor.')
+      const v = await rm.join({
+        roomId: typeof o.room === 'string' ? o.room : d.getRoomId?.(), sid: o.sid,
+        // Lo único que sale de la carpeta que ELIGIÓ la persona; el nombre y el juego los pone el anuncio de la sala
+        make: () => ({ dir: p.analysis.dir, file: cand.abs, kind: cand.kind, game: p.analysis.game?.id ?? null, eula: o.eula === true || !!p.analysis.mc?.eula, ramMb: intIn(o.ramMb, 512, 65536), port: intIn(o.port, 1024, 65535) })
+      })
+      return decorate(v)
+    })
     handle('gs:open', (_e, sid, on) => {
       const i = id(sid)
       if (!i || !host.get(i)) throw new Error('Ese servidor ya no existe.')
@@ -486,14 +537,14 @@ function createGameMain(d) {
   }
 
   return {
-    host, register, state,
+    host, rot: rm, register, state,
     /** Puertos de los servidores de Pchat: «Jugar juntos» no los ofrece como si fueran de otro programa. */
     managedPorts: () => host.managedPorts(),
     /** ¿Hay algo en marcha que merezca esperar al cerrar Pchat? */
     busy: () => host.list().some((s) => ['running', 'starting', 'stopping'].includes(s.status)),
     reconcileAll,
     /** Al cerrar Pchat: apaga los servidores guardando el mundo. */
-    shutdown: async () => { clearInterval(timer); clearInterval(backupTimer); clearTimeout(notifyTimer); clearTimeout(logTimer); for (const sid of [...shares.keys()]) closeShare(sid); await host.shutdown({ graceMs: 30_000 }) }
+    shutdown: async () => { await rm.shutdown().catch(() => {}); clearInterval(timer); clearInterval(backupTimer); clearTimeout(notifyTimer); clearTimeout(logTimer); for (const sid of [...shares.keys()]) closeShare(sid); await host.shutdown({ graceMs: 30_000 }) }
   }
 }
 

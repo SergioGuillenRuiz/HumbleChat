@@ -3,15 +3,16 @@
 // su Java: src/core/gameinstall.js). Esta pantalla solo PIDE (src/main/gamemain.js hace el trabajo): la carpeta y el archivo los eliges con el
 // diálogo del sistema, y abrirlo a la sala lo confirma la ventana propia del proceso principal, una sola vez por servidor; aquí no hay forma de
 // dar nada por hecho. El aspecto sigue el de un panel de servidor (estado en una franja de color y un botón grande), en versión simple.
-import { h } from '../util.js'
+import { h, fmtBytes } from '../util.js'
 import { oi } from '../ownicons.js'
 import { gameIcon } from '../gameicons.js'
 import { state } from '../state.js'
 import { layer, toast } from './overlays.js'
 import { play } from '../sounds.js'
+import { rotLine } from '../serverlogic.js'
 
 export const fail = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'warn', 9000)
-export const GS = { games: [], servers: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null, install: null }
+export const GS = { games: [], servers: [], rotKnown: [], sys: { ramDefaultMb: 2048, totalMemMb: 8192 }, roomId: null, install: null }
 export const nav = { id: null } // servidor cuyo panel está abierto (null = la lista)
 const hooks = { redraw: null, log: null }
 let timer = null
@@ -46,7 +47,12 @@ export function onServerEvent(ev) {
   else if (ev.kind === 'schedstart') toast(`Es la hora: enciendo «${ev.name}» como tenías programado.`, 'info', 9000)
   else if (ev.kind === 'schedstop') toast(`«${ev.name}» se apaga: ha terminado su horario.`, 'info', 9000)
   else if (ev.kind === 'restarting') toast(`«${ev.name}» se había caído: lo estoy encendiendo otra vez.`, 'warn', 9000)
-  else if (ev.kind === 'restored') toast(`«${ev.name}» ha vuelto a como estaba en la copia.`, 'ok', 8000)
+  else if (ev.kind === 'rot') {
+    if (ev.what === 'hosting') toast(`Te ha tocado alojar «${ev.name}»: tus amigos ya pueden entrar.`, 'ok', 8000)
+    else if (ev.what === 'synced') toast(`Ya tienes el mundo de «${ev.name}»: podrás alojarlo cuando te toque.`, 'ok', 7000)
+    else if (ev.what === 'conflict') toast(`Otra persona ha tomado el turno de «${ev.name}» a la vez que tú: se apaga el tuyo y te pones al día con el suyo (lo tuyo queda en una copia «previa»).`, 'warn', 14000)
+    else if (ev.what === 'error') toast(`«${ev.name}»: ${ev.error || 'no se pudo alojar.'}`, 'warn', 12000)
+  } else if (ev.kind === 'restored') toast(`«${ev.name}» ha vuelto a como estaba en la copia.`, 'ok', 8000)
   else if (ev.kind === 'backup' && ev.auto && ev.ok === false) toast(`No se pudo hacer la copia automática de «${ev.name}»: ${ev.error || 'error'}`, 'warn', 12000)
   refreshSoon()
 }
@@ -100,13 +106,31 @@ function card(s) {
     on && s.shared && h('div.svc-share', { dataset: { shared: s.id } }, oi('check', 14), `Abierto a «${s.roomName}»: tus amigos entran con «Unirme».`),
     on && !s.shared && s.shareError && h('div.svc-hint.bad', 'No se pudo abrir a la sala: ' + s.shareError),
     on && !s.shared && !s.shareError && open && h('div.svc-hint', 'Abriéndolo a la sala…'),
-    idle && s.status !== 'error' && h('div.svc-hint', s.backups?.count ? `${s.backups.count} ${s.backups.count === 1 ? 'copia' : 'copias'} de seguridad` : 'Apagado. Enciéndelo cuando quieras jugar.'),
+    idle && s.status !== 'error' && !s.rot?.on && h('div.svc-hint', s.backups?.count ? `${s.backups.count} ${s.backups.count === 1 ? 'copia' : 'copias'} de seguridad` : 'Apagado. Enciéndelo cuando quieras jugar.'),
+    s.rot?.on && h('div.svc-turns', { dataset: { rotCardLine: s.id } }, oi('turns', 14), h('span', 'Por turnos · ' + rotLine(s))),
     s.roomGone && h('div.alert', oi('warn', 16), h('span', 'La sala de este servidor ya no está: no se puede abrir a nadie.'))),
   h('div.svc-foot', btn, h('span.grow'), h('button.svc-btn', { type: 'button', dataset: { srvManage: s.id }, onclick: () => openPanel(s.id) }, oi('sliders', 15), 'Administrar')))
 }
 
+/** Servidores por turnos que anuncian las salas y que todavía no puedo alojar. */
+function rotKnownCards() {
+  if (!GS.rotKnown?.length) return null
+  return h('div.svc-rotk', { dataset: { rotKnown: '1' } },
+    h('div.svc-rotk-h', oi('turns', 16), h('span', 'Servidores de la sala por turnos')),
+    h('p.muted.svc-rotk-p', 'Tus amigos los alojan por turnos. Si quieres poder encenderlos tú también, elige la carpeta de ese servidor en tu equipo: recibirá el mundo.'),
+    ...GS.rotKnown.map((k) => h('div.svc-rot', { dataset: { rotAnn: k.sid } },
+      gameIcon(k.game, 40),
+      h('div.grow', h('div.svc-name', k.name), h('div.svc-hint', `${GS.games.find((g) => g.id === k.game)?.name || k.game} · ${k.from.map((f) => f.name).slice(0, 2).join(', ') || 'tus amigos'}${k.size ? ' · ' + fmtBytes(k.size) : ''}`)),
+      h('button.btn.secondary.small', { type: 'button', dataset: { rotJoin: k.sid }, onclick: () => openRotJoin(k) }, oi('turns', 14), 'Poder alojarlo'))))
+}
+
 /** Los servidores de «Tus servidores» (y, si no hay ninguno, la invitación a crear uno). */
 export function serversSection() {
+  const known = rotKnownCards()
+  return h('div', ...[serversOwn(), known].filter(Boolean))
+}
+
+function serversOwn() {
   const newBtn = (cls = 'btn.green.big', text = 'Crear mi servidor') => h('button.' + cls, { type: 'button', dataset: { srvNew: '1' }, onclick: () => openCreate() }, oi('plus', 18), text)
   if (!GS.servers.length) {
     return h('div.svc-empty', { dataset: { srvEmpty: '1' } },
@@ -215,6 +239,43 @@ export function openCreate() {
   }
 
   chooseGame()
+}
+
+// ───────────── Poder alojar un servidor por turnos ─────────────
+/** Elige la carpeta de ESE servidor en este equipo (diálogo del sistema) y pide ser candidato. La confirmación final la da la ventana del proceso principal. */
+async function openRotJoin(k) {
+  if (document.querySelector('[data-rot-join-box]')) return
+  let view
+  try { view = await window.humble.gsPick() } catch (e) { return fail(e) }
+  if (!view) return
+  const gname = GS.games.find((g) => g.id === k.game)?.name || k.game
+  if (view.game?.id !== k.game) return toast(`Esa carpeta no parece de ${gname}: elige la carpeta del servidor de ${gname} de tu equipo.`, 'warn', 9000)
+  const { el, close } = modalShell()
+  const box = h('div.modal.srv-create', { dataset: { rotJoinBox: '1' } })
+  el.append(box)
+  const d = { cand: 0, eula: false }
+  const needEula = () => k.game === 'minecraft' && !view.eula
+  const go = h('button.btn.green', { dataset: { go: 'rotJoin' }, onclick: async () => {
+    go.disabled = true
+    try {
+      await window.humble.gsRotJoin({ room: k.room, sid: k.sid, pick: view.pick, cand: d.cand, eula: d.eula || view.eula })
+      close()
+      toast(`Listo: podrás alojar «${k.name}» cuando te toque.`, 'ok', 7000)
+    } catch (e) { if (!/Cancelado/.test(String(e?.message))) fail(e); go.disabled = false }
+    refreshServers()
+  } }, 'Continuar')
+  const sync = () => { go.disabled = needEula() && !d.eula }
+  const cand = h('select', { dataset: { f: 'rotFile' }, onchange: (e) => { d.cand = Number(e.target.value) } }, ...view.candidates.map((c) => h('option', { value: c.n }, `${c.rel} (${KIND[c.kind] || c.kind})`)))
+  const eula = h('input', { type: 'checkbox', dataset: { f: 'rotEula' }, onchange: (e) => { d.eula = e.target.checked; sync() } })
+  box.replaceChildren(
+    h('div.modal-body',
+      h('div.sc-head', gameIcon(k.game, 52), h('div', h('h2', `Poder alojar «${k.name}»`), h('p.muted', `Carpeta elegida: «${view.folder}».`))),
+      view.candidates.length ? h('label.field', 'Se arranca con', cand) : h('div.alert', oi('warn', 16), h('span', 'No encuentro cómo se arranca ese servidor: vuelve a intentarlo desde «Crear mi servidor» y elige el archivo.')),
+      needEula() && h('label.sc-opt', eula, h('div', h('div.sc-t', 'Acepto el EULA de Minecraft.'))),
+      h('p.muted.wz-note', 'El mundo que haya en esa carpeta se sustituirá por el de la sala (antes se guarda una copia «previa»). Te lo confirmo en la siguiente ventana.')),
+    h('div.modal-foot', h('button.btn.secondary', { onclick: close }, 'Cancelar'), go))
+  sync()
+  go.disabled = !view.candidates.length || (needEula() && !d.eula)
 }
 
 // ───────────── Crear: el formulario corto ─────────────

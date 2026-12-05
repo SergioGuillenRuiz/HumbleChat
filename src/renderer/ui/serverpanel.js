@@ -6,7 +6,7 @@
 // Se crea UNA vez por servidor y se ACTUALIZA en su sitio (la vista de «Jugar juntos» se refresca cada 2 s): la consola conserva su
 // desplazamiento y lo que se escribe, los formularios no pierden lo tecleado y las animaciones no se reinician.
 import { h, fill, avatar, colorFor, fmtBytes, fmtStamp } from '../util.js'
-import { fmtDur, ago, classifyLine, withValue, toggleAllow, startAllow, backupSummary } from '../serverlogic.js'
+import { fmtDur, ago, classifyLine, withValue, toggleAllow, startAllow, backupSummary, rotLine } from '../serverlogic.js'
 import { oi } from '../ownicons.js'
 import { gameIcon } from '../gameicons.js'
 import { state } from '../state.js'
@@ -76,7 +76,8 @@ const TABS = [
   { id: 'archivos', label: 'Mundos y archivos', icon: 'folder', make: paneFiles },
   { id: 'copias', label: 'Copias', icon: 'archive', make: paneBackups },
   { id: 'opciones', label: 'Opciones', icon: 'sliders', make: paneOptions },
-  { id: 'politicas', label: 'Políticas', icon: 'clock', make: panePolicies }
+  { id: 'politicas', label: 'Políticas', icon: 'clock', make: panePolicies, when: (s) => !s.rot?.on },
+  { id: 'alojamiento', label: 'Alojamiento', icon: 'turns', make: paneRot, when: (s) => s.caps.rot }
 ]
 
 function buildWorkspace(s0) {
@@ -149,10 +150,10 @@ function buildWorkspace(s0) {
     pill.className = 'pill ' + (kind || 'off')
     setText(pill.lastChild, label)
     setText(nameEl, s.name); setText(subEl, [s.gameName, s.dir ? s.dir.split(/[\\/]/).filter(Boolean).pop() : null].filter(Boolean).join(' · '))
-    bStart.hidden = !idle(s); bRestart.hidden = !running(s); bStop.hidden = idle(s)
+    bStart.hidden = !idle(s); bRestart.hidden = !running(s) || !!s.rot?.on; bStop.hidden = idle(s)
     if (!W.busy) { bStart.disabled = false; bRestart.disabled = false; bStop.disabled = s.status === 'stopping' }
-    setText(bStart.lastChild, s.status === 'error' ? 'Reintentar' : 'Encender')
-    setText(bStop.lastChild, running(s) ? 'Apagar' : s.status === 'stopping' ? 'Apagando…' : 'Parar')
+    setText(bStart.lastChild, s.rot?.on ? 'Encender para jugar' : s.status === 'error' ? 'Reintentar' : 'Encender')
+    setText(bStop.lastChild, s.rot?.on && running(s) ? 'Pasar el turno' : running(s) ? 'Apagar' : s.status === 'stopping' ? 'Apagando…' : 'Parar')
     for (const t of TABS) tabBtns.get(t.id).b.hidden = !!(t.when && !t.when(s))
     setText(tabBtns.get('jugadores').n, running(s) && s.caps.players ? (s.online ?? s.players.length) || '' : '')
     setText(tabBtns.get('copias').n, s.backups?.count || '')
@@ -689,6 +690,72 @@ function paneOptions(ctx) {
           s.args.length > 0 && opt('Argumentos', null, h('code', s.args.join(' '))))
       }
       loadGame()
+    }
+  }
+}
+
+// ───────────── Alojamiento por turnos ─────────────
+function paneRot(ctx) {
+  const body = h('div.ws-pane', { dataset: { wsRot: '1' } })
+  let last = ''
+  let stale = null // el último rechazo de «Encender para jugar» (si había una copia más reciente, se ofrece encenderlo igualmente)
+  // Tras cualquier orden (también si se rechaza o se cancela) se repinta el panel: los botones se desactivan al pulsarlos y, si nada cambió, volverían a verse apagados.
+  const act = async (fn) => { try { await fn() } catch (e) { fail(e) } last = ''; refreshServers() }
+  const play = (force) => act(async () => {
+    const r = await api().gsRotPlay(ctx.id, { force })
+    stale = r.ok ? null : r.why === 'stale' ? r.text : null
+    if (!r.ok) toast(r.text || 'Ahora mismo no se puede alojar.', r.why === 'held' ? 'info' : 'warn', 9000)
+  })
+  const sizeOf = (n) => (n > 0 ? fmtBytes(n) : '—')
+
+  const intro = (s) => [
+    card({ dataset: { rotIntro: '1' } }, heading('turns', 'Que la sala lo aloje por turnos'),
+      h('p.ws-lead', 'El mundo viaja entre los amigos que lo acepten y lo enciende quien esté conectado: se puede jugar aunque tú no estés. Solo viaja el mundo (nunca los programas), cada amigo tiene que aceptarlo antes en su equipo y quien lo aloja puede ver y cambiar el mundo, así que ofrécelo a gente de confianza.'),
+      !s.room || s.roomGone
+        ? h('div.alert', oi('warn', 16), h('span', 'Este servidor necesita una sala abierta.'))
+        : !idle(s) ? h('div.alert', { dataset: { rotNeedOff: '1' } }, oi('info', 16), h('span', 'Apaga primero el servidor: con el alojamiento por turnos se enciende solo cuando le toca a alguien conectado.'))
+        : h('div.row', h('button.btn.green', { type: 'button', dataset: { rotEnable: '1' }, onclick: (e) => { e.currentTarget.disabled = true; act(() => api().gsRotEnable(ctx.id)) } }, oi('turns', 16), 'Activar el alojamiento por turnos')))
+  ]
+
+  const active = (s) => {
+    const rs = s.rotStatus || {}
+    const live = !!rs.running
+    const other = live && rs.holder && !rs.mine && rs.alive
+    const canAsk = live && !other && !rs.mine && !rs.sync && rs.canHost !== undefined
+    const sync = rs.sync
+    const pct = sync && sync.total > 0 ? Math.min(100, Math.round((sync.bytes / sync.total) * 100)) : 0
+    return [
+      card({ dataset: { rotState: rs.mine ? 'mine' : other ? 'other' : 'free' } },
+        heading('turns', 'Ahora mismo', rs.mine ? h('span.tag.ok', 'Lo alojas tú') : other ? h('span.tag', 'Lo aloja ' + rs.holderName) : h('span.tag', 'Sin anfitrión')),
+        h('p.ws-lead', { dataset: { rotLine: '1' } }, rotLine(s)),
+        sync && [h('div.srv-bar', h('i', { style: { width: Math.max(3, pct) + '%' } })), h('div.svc-hint', `${pct} % · ${fmtBytes(sync.bytes)} de ${fmtBytes(sync.total)}`)],
+        rs.note && h('div.svc-hint', rs.note),
+        other && h('div.svc-hint', 'Para jugar entra desde «Unirme», en la oferta de su servidor.'),
+        h('div.row',
+          canAsk && h('button.btn.green', { type: 'button', dataset: { rotPlay: '1' }, onclick: (e) => { e.currentTarget.disabled = true; play(false) } }, oi('power', 16), 'Encender para jugar'),
+          canAsk && stale && twoStep('Encenderlo con mi copia', 'Seguro: se pierde lo más nuevo', 'power', 'warn', { dataset: { rotForce: '1' } }, () => play(true)),
+          rs.mine && h('button.btn.secondary', { type: 'button', dataset: { rotPass: '1' }, onclick: (e) => { e.currentTarget.disabled = true; act(() => api().gsRotStop(ctx.id, { pass: true })) } }, oi('turns', 16), 'Pasar el turno'),
+          rs.mine && h('button.btn.secondary', { type: 'button', dataset: { rotOff: '1' }, onclick: (e) => { e.currentTarget.disabled = true; act(() => api().gsRotStop(ctx.id, { pass: false })) } }, oi('stop', 14), 'Apagar para todos'))),
+      card({ dataset: { rotCopy: '1' } }, heading('archive', 'Tu copia del mundo'),
+        h('div.ws-opt', h('div.grow', h('div.t', rs.nocopy ? 'Aún no la tienes' : rs.behind ? 'Hay una copia más reciente en otro equipo' : 'Al día'),
+          h('div.s', live ? `${sizeOf(rs.size)}${rs.lastSnap ? ' · última copia ' + ago(rs.lastSnap) : ''}` : ''))),
+        rs.behind && !rs.sync && h('div.svc-hint', 'Se actualizará sola cuando el servidor esté apagado.'),
+        h('p.muted.ws-note', 'Antes de cambiar tu carpeta con un mundo nuevo, Pchat guarda una copia «previa» (pestaña Copias) por si quieres volver atrás.')),
+      card({ dataset: { rotPeople: '1' } }, heading('users', 'Quién puede alojarlo'),
+        (rs.cands && rs.cands.length ? rs.cands.map((c) => h('div.ws-row', { dataset: { rotCand: c.id } }, h('div.grow', h('div.t', c.name), h('div.s', c.holder ? 'Alojándolo ahora' : !c.ok ? 'En pausa' : c.behind ? 'Con una copia anterior' : 'Con la copia al día')), c.holder && h('span.tag.ok', 'Anfitrión'))) : [h('div.svc-hint', 'Nadie más está conectado ahora mismo.')])),
+      card({ dataset: { rotMine: '1' } }, heading('sliders', 'Lo tuyo'),
+        opt('Alojarlo cuando me toque', 'Si lo desactivas, solo guardas la copia del mundo y nunca se encenderá solo en tu equipo.', sw(rs.willing !== false, { dataset: { rotWilling: '1' }, 'aria-label': 'Alojarlo cuando me toque' }, () => act(() => api().gsRotWilling(ctx.id, !(ctx.s.rotStatus?.willing !== false))))),
+        h('div.row', twoStep('Dejar el alojamiento por turnos', 'Seguro: pasa el turno y lo dejo', 'close', 'warn', { dataset: { rotLeave: '1' } }, () => act(() => api().gsRotOff(ctx.id)))))
+    ]
+  }
+
+  return {
+    el: body,
+    update(s) {
+      const key = sig({ on: s.rot?.on, r: s.rotStatus, room: s.roomGone, st: s.status, stale: !!stale })
+      if (key === last) return
+      last = key
+      body.replaceChildren(...(s.rot?.on ? active(s) : intro(s)).flat().filter(Boolean))
     }
   }
 }
