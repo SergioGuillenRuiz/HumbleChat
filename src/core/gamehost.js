@@ -25,6 +25,8 @@ const plan = require('./gameplan')
 const portscan = require('./portscan')
 const { GAMES } = require('./gamecatalog')
 const sched = require('./gamesched')
+const { cleanVer, NO_VER } = require('./hostlease')
+const worldsync = require('./worldsync')
 
 const LIMITS = Object.freeze({ MAX_SERVERS: 5, MAX_RUNNING: 2, START_MS: 5 * 60_000, STOP_MS: 25_000, KILL_MS: 6_000, POLL_MS: 5_000, LOG_LINES: 300, LINE_MAX: 300, POLICY_MS: 10_000, MIN_MS: 60_000, RESTART_MS: 5_000, RESTART_MAX: 3 })
 const NAME_MAX = 40
@@ -99,6 +101,16 @@ async function probePort(port, protos, { listening = portscan.listening } = {}) 
   } catch { return false }
 }
 
+/**
+ * El alojamiento rotativo de un servidor (hostrot.js), tal como se guarda: `sid` (32 hex) identifica el servidor rotativo en la sala; `origin`
+ * = lo creó esta persona; `willing` = acepta que se le encienda cuando le toque; `ver`/`gen`/`applying` los lleva la propia rotación.
+ * Solo lo escribe el proceso principal (gamemain.js, tras la confirmación de la persona): ningún IPC lo recibe tal cual.
+ */
+function cleanRot(r) {
+  if (!r || typeof r !== 'object' || typeof r.sid !== 'string' || !/^[0-9a-f]{32}$/.test(r.sid)) return null
+  return { sid: r.sid, on: r.on === true, origin: r.origin === true, willing: r.willing !== false, ver: cleanVer(r.ver) || NO_VER, gen: clampInt(r.gen, 0, 1e9, 0), applying: r.applying === true }
+}
+
 class GameHost extends EventEmitter {
   /**
    * @param {object} o
@@ -152,7 +164,8 @@ class GameHost extends EventEmitter {
           eula: r.eula === true, offline: typeof r.offline === 'boolean' ? r.offline : undefined,
           room: typeof r.room === 'string' ? r.room.slice(0, 80) : null, open: r.open === true, consented: r.consented === true, createdAt: Number(r.createdAt) || Date.now(),
           policy: cleanPolicy(r.policy), access: cleanAccess(r.access),
-          schedLast: typeof r.schedLast === 'string' && /^\d{4}-\d\d-\d\d@\d{1,4}$/.test(r.schedLast) ? r.schedLast : ''
+          schedLast: typeof r.schedLast === 'string' && /^\d{4}-\d\d-\d\d@\d{1,4}$/.test(r.schedLast) ? r.schedLast : '',
+          rot: cleanRot(r.rot)
         }
         this.recs.set(rec.id, rec)
         this.rts.set(rec.id, this._newRt('stopped'))
@@ -186,6 +199,7 @@ class GameHost extends EventEmitter {
       id, kind: rec.kind, game: rec.game, gameName: g?.name || 'Servidor propio', name: rec.name, dir: rec.dir, file: path.relative(rec.dir, rec.file) || path.basename(rec.file),
       args: rec.args, port: rec.port, protos: rec.protos, ramMb: rec.ramMb, maxPlayers: rec.maxPlayers, offline: rec.offline ?? null, open: rec.open, consented: rec.consented, room: rec.room, createdAt: rec.createdAt,
       status: rt.status, error: rt.error, note: rt.note, players: [...rt.players], online: rt.online, max: rt.max || (rec.game === 'minecraft' || hook?.CAPS?.maxPlayers ? rec.maxPlayers : 0), startedAt: rt.startedAt || null,
+      rot: rec.rot ? { sid: rec.rot.sid, on: rec.rot.on, origin: rec.rot.origin, willing: rec.rot.willing } : null,
       tip: g?.tip || null, policy: { ...rec.policy, schedule: { ...rec.policy.schedule } }, nextStart: sched.nextStart(rec.policy.schedule, new Date(this.clock())), access: { mode: rec.access.mode, allow: [...rec.access.allow] },
       caps: this._caps(rec), run: rt.run
     }
@@ -195,6 +209,7 @@ class GameHost extends EventEmitter {
   _caps(rec) {
     const hook = rec.game ? this.hooks[rec.game] : null
     return {
+      rot: worldsync.supported(rec.game), // se puede repartir el mundo entre miembros (alojamiento rotativo)
       players: !!(hook?.readLists || hook?.ADMIN), options: !!hook?.readOptions, count: !!hook?.ping, hot: !!hook?.SNAPSHOT, maxPlayers: !!hook?.CAPS?.maxPlayers,
       admin: hook?.ADMIN || null, // qué acciones y listas enseña «Jugadores» (la plantilla del juego lo describe; la interfaz no inventa nada)
       quick: hook?.CAPS?.quick ? hook.CAPS.quick.map((q) => ({ id: q.id, label: q.label, cmd: q.cmd, icon: q.icon })) : []
@@ -306,6 +321,19 @@ class GameHost extends EventEmitter {
     if (!rec) throw new Error('Ese servidor ya no existe.')
     rec.access = cleanAccess(patch, rec.access)
     this._save(); this.emit('access', id); this._changed(id)
+    return this.view(id)
+  }
+
+  /**
+   * Alojamiento rotativo: SOLO lo llama el proceso principal (gamemain.js) después de la confirmación de la persona; nunca un IPC con datos de
+   * la interfaz. `null` lo quita (el servidor sigue siendo suyo, con el mundo que tenga). Sin `sid` en el parche se conserva el que hubiera.
+   */
+  setRot(id, patch) {
+    const rec = this.recs.get(id)
+    if (!rec) throw new Error('Ese servidor ya no existe.')
+    if (patch === null) rec.rot = null
+    else rec.rot = cleanRot({ ...(rec.rot || {}), ...patch })
+    this._save(); this._changed(id)
     return this.view(id)
   }
 
@@ -493,7 +521,7 @@ class GameHost extends EventEmitter {
   /** Política «reiniciar si se cae»: solo si ya había llegado a estar encendido, con un tope (3 en 10 minutos) para no entrar en un bucle. */
   _maybeRestart(id) {
     const rec = this.recs.get(id); const rt = this.rts.get(id)
-    if (!rec?.policy.autoRestart || !rt || this._closing || rt.status !== 'error') return
+    if (!rec?.policy.autoRestart || rec.rot?.on || !rt || this._closing || rt.status !== 'error') return // en un servidor rotativo, tras una caída decide el turno
     const now = Date.now()
     rt.restarts = rt.restarts.filter((t) => now - t < 10 * 60_000)
     if (rt.restarts.length >= this.limits.RESTART_MAX) { rt.error = (rt.error || 'El servidor se cerró solo.') + ' No lo he vuelto a encender: se ha caído demasiadas veces seguidas.'; this._changed(id); return }
@@ -512,6 +540,7 @@ class GameHost extends EventEmitter {
     for (const [id, rec] of this.recs) {
       const rt = this.rts.get(id)
       if (!rt) continue
+      if (rec.rot?.on) { rt.schedStopAt = 0; continue } // en un servidor rotativo lo enciende y lo apaga el turno, no una hora
       const hook = rec.game ? this.hooks[rec.game] : null
       if (rt.status === 'stopped' || rt.status === 'error') rt.schedStopAt = 0 // si lo apagó la persona (o se cayó), ya no hay nada que apagar
       if (rt.schedStopAt && !rt.stopping && (rt.status === 'running' || rt.status === 'starting')
@@ -545,7 +574,7 @@ class GameHost extends EventEmitter {
       const rec = this.recs.get(id)
       const mins = rec?.policy.autoStopMin
       const hook = rec?.game ? this.hooks[rec.game] : null
-      if (!mins || !hook?.ping || rt.status !== 'running' || rt.stopping) { rt.emptySince = 0; continue }
+      if (!mins || rec.rot?.on || !hook?.ping || rt.status !== 'running' || rt.stopping) { rt.emptySince = 0; continue } // rotativo: no se apaga por estar vacío (pasaría el turno en bucle)
       if (rt.online > 0 || rt.players.size > 0) { rt.emptySince = 0; continue }
       if (now - rt.pingAt > this.limits.POLL_MS * 3 + 2000) continue
       if (!rt.emptySince) { rt.emptySince = now; continue }
@@ -647,4 +676,4 @@ class GameHost extends EventEmitter {
   }
 }
 
-module.exports = { GameHost, LIMITS, POLICY_DEFAULT, cleanPolicy, cleanAccess, tighten, defaultRamMb, portFree, probePort, cleanName, NO_JAVA }
+module.exports = { GameHost, cleanRot, LIMITS, POLICY_DEFAULT, cleanPolicy, cleanAccess, tighten, defaultRamMb, portFree, probePort, cleanName, NO_JAVA }

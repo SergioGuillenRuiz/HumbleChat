@@ -70,3 +70,18 @@ export function backupSummary(p) {
   if (!p || (!p.backupEveryH && !p.backupOnStop)) return ''
   return [p.backupEveryH ? `cada ${p.backupEveryH} ${p.backupEveryH === 1 ? 'hora' : 'horas'}` : null, p.backupOnStop ? 'una al apagarlo' : null, `se guardan las últimas ${p.backupKeep}`].filter(Boolean).join(' · ')
 }
+
+/** Una frase de lo que pasa AHORA con el servidor rotativo (la interfaz no inventa: todo sale de `rotStatus`). */
+export function rotLine(s) {
+  const rs = s.rotStatus
+  if (!rs) return ''
+  if (!rs.running) return rs.noroom ? 'Abre la sala de este servidor para que funcione.' : 'Preparándolo…'
+  if (rs.sync) return `Trayendo el mundo de ${rs.sync.fromName}…`
+  if (rs.mine && rs.hosting) return 'Lo estás alojando tú.'
+  if (rs.mine) return 'Encendiéndolo en tu equipo…'
+  if (rs.holder && rs.alive) return `Lo aloja ${rs.holderName}.`
+  if (rs.nocopy) return 'Aún no tienes el mundo: llegará en cuanto un amigo que lo tenga esté conectado.'
+  if (rs.stopped) return 'Está apagado para todos.'
+  if (rs.mode === 'claiming') return 'Voy a alojarlo yo…'
+  return 'Nadie lo aloja ahora: se encenderá solo cuando le toque a alguien conectado.'
+}

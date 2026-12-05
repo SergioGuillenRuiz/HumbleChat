@@ -2528,6 +2528,175 @@ async function servidores() {
   }
 }
 
+/**
+ * Alojamiento rotativo («Jugar juntos» → Administrar → Alojamiento), con dos Electron reales y el servidor falso (mismo formato de consola que Terraria).
+ * Ana (carpeta con un mundo) lo activa con la ventana de confirmación; Beto (carpeta sin mundo) lo ve anunciado, elige su carpeta y acepta; el mundo viaja
+ * de verdad por la red; alguien pide jugar y lo enciende UNO solo; el turno pasa con lo último que hizo quien lo alojaba; «Apagar para todos».
+ */
+async function alojamiento() {
+  const net = await startNet()
+  const apps = []
+  const openModal = async (p) => {
+    await p.page.locator('.sb-header').click()
+    await p.page.locator('.ctx-item', { hasText: 'Jugar juntos' }).click()
+    await p.page.waitForSelector('[data-ports-modal]')
+  }
+  const tab = async (p, t) => { await p.page.locator(`[data-ws-tab=${t}]`).click(); await p.page.waitForSelector(`[data-ws-pane=${t}]:not([hidden])`) }
+  const shot = async (p, name) => {
+    const st = await p.page.addStyleTag({ content: '.toast{opacity:0!important}' })
+    await p.page.screenshot({ path: path.join(__dirname, 'shots', name) }).catch(() => {})
+    await st.evaluate((e) => e.remove())
+  }
+  const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex')
+  const exe = process.platform === 'win32' ? 'TerrariaServer.exe' : 'TerrariaServer.bin.x86_64'
+  const programa = 'no es el juego de verdad'
+  const carpeta = (mundo) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-rot-'))
+    fs.writeFileSync(path.join(d, exe), programa, { mode: 0o755 })
+    if (mundo) { fs.mkdirSync(path.join(d, 'Worlds')); for (const [k, v] of Object.entries(mundo)) fs.writeFileSync(path.join(d, 'Worlds', k), v) }
+    return d
+  }
+  const mundoAna = crypto.randomBytes(150_000)
+  const terraA = carpeta({ 'Casa.wld': mundoAna })
+  const terraB = carpeta(null)
+  const base = 42000 + Math.floor(Math.random() * 12000)
+  // Plazos de la prueba (la aplicación solo acepta acortarlos)
+  const rotEnv = {
+    HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_BOOT_MS: '1200',
+    HUMBLECHAT_ROT_LIMITS: JSON.stringify({ TICK_MS: 100, SNAP_MS: 1500, STALL_MS: 8000, RETRY_MS: 500, COOLDOWN_MS: 600, PASS_COOL_MS: 2500, DRAIN_MS: 4000, GRANT_MS: 30000 }),
+    HUMBLECHAT_GAMES_LIMITS: JSON.stringify({ rotLease: { leaseMs: 5000, turnMs: 700, claimMs: 600, beatMs: 700, graceMs: 500 } })
+  }
+  try {
+    console.log('Alojamiento rotativo (activar, anunciar, elegir carpeta, viaje del mundo, un solo anfitrión, pasar el turno y apagar para todos)')
+    const ana = await launch(net, 'Ana', { env: { ...rotEnv, HUMBLECHAT_GS_PICK_DIR: terraA } }); apps.push(ana)
+    const beto = await launch(net, 'Beto', { env: { ...rotEnv, HUMBLECHAT_GS_PICK_DIR: terraB } }); apps.push(beto)
+    for (const p of apps) await waitFor(async () => (await count(p, '.member:not(.offline)')) === 2, 40000, p.name + ' ve a los 2')
+    for (const p of apps) vigilarConfirmaciones(p)
+    // Con el panel abierto (lo está en los dos desde que activan/aceptan) la lista no se pinta: «encendido» lo dice la cabecera del panel (.ws.on)
+    const corriendo = async () => (await Promise.all(apps.map((p) => count(p, '.ws.on')))).reduce((a, b) => a + b, 0)
+    const quien = async () => { for (const p of apps) if (await count(p, '.ws.on')) return p; return null }
+
+    // ── Ana crea el servidor (sin abrirlo a la sala), lo apaga y entra en «Alojamiento» ──
+    await openModal(ana)
+    await ana.page.locator('[data-srv-new]').click()
+    await ana.page.locator('[data-wz-game=terraria]').click()
+    await ana.page.locator('[data-wz-folder]').click()
+    await ana.page.waitForSelector('[data-srv-create]')
+    await ana.page.locator('[data-f=srvName]').fill('Terraria de todos')
+    await ana.page.locator('[data-f=srvShare]').uncheck()
+    await ana.page.locator('[data-srv-adv] summary').click()
+    await ana.page.locator('[data-f=srvPort]').fill(String(base))
+    await ana.page.locator('[data-go=srvCreate]').click()
+    await waitFor(async () => (await count(ana, '[data-server][data-status=running]')) === 1, 40000, 'el servidor de Ana, encendido')
+    await ana.page.locator('[data-srv-stop]').first().click()
+    await waitFor(async () => (await count(ana, '[data-server][data-status=stopped]')) === 1, 30000, 'el servidor de Ana, apagado')
+    await ana.page.locator('[data-srv-manage]').click()
+    if (!(await ana.page.locator('[data-ws-tab=alojamiento]').count())) throw new Error('Terraria lleva la pestaña «Alojamiento»')
+    await tab(ana, 'alojamiento')
+    await ana.page.waitForSelector('[data-rot-enable]')
+    await shot(ana, 'alojamiento-activar.png')
+
+    // ── Activar: la ventana propia, breve; «Ahora no» no cambia nada y deja el botón usable ──
+    await ana.page.locator('[data-rot-enable]').click()
+    await waitFor(async () => (await dialogosDe(ana)).length === 1, 20000, 'confirmación de activar')
+    const d1 = (await dialogosDe(ana))[0]
+    if (d1.focus !== 'cancel' || d1.confirm !== 'Activar' || d1.cancel !== 'Ahora no' || !/Terraria de todos/.test(d1.question) || d1.checkbox || d1.warning) throw new Error('la confirmación de activar: ' + JSON.stringify(d1))
+    if (d1.points.length > 3 || d1.question.length > 80 || d1.lead.length > 220) throw new Error('la confirmación debe ser breve: ' + JSON.stringify(d1))
+    await contestarDialogo(ana, 0, 1)
+    await waitFor(async () => !(await ana.page.locator('[data-rot-enable]').isDisabled()), 10000, '«Ahora no» deja el botón usable')
+    if ((await count(ana, '[data-rot-state]')) !== 0) throw new Error('rechazar no activa nada')
+    await ana.page.locator('[data-rot-enable]').click()
+    await waitFor(async () => (await dialogosDe(ana)).length === 2, 20000, 'segunda confirmación de activar')
+    await contestarDialogo(ana, 1, 0)
+    await ana.page.waitForSelector('[data-rot-state]', { timeout: 20000 })
+    ok('Activar el alojamiento: ventana breve y propia, «Ahora no» no cambia nada y, aceptada, el panel pasa a «Ahora mismo»')
+
+    // ── Beto ve el servidor anunciado, elige SU carpeta y acepta: nada pasa sin esa ventana ──
+    await openModal(beto)
+    await beto.page.waitForSelector('[data-rot-known]', { timeout: 40000 })
+    const anuncio = (await beto.page.locator('[data-rot-known]').textContent()) || ''
+    if (!/Terraria de todos/.test(anuncio) || !/Ana/.test(anuncio)) throw new Error('el anuncio dice qué servidor y de quién: ' + anuncio)
+    if ((await count(beto, '[data-server]')) !== 0) throw new Error('Beto aún no tiene servidor: solo lo ve anunciado')
+    await shot(beto, 'alojamiento-anuncio.png')
+    await beto.page.locator('[data-rot-join]').first().click()
+    await beto.page.waitForSelector('[data-rot-join-box]')
+    if ((await beto.page.locator('[data-f=rotFile] option').count()) < 1) throw new Error('se propone el archivo con el que se arranca')
+    if ((await beto.page.locator('[data-rot-join-box]').textContent() || '').includes(terraB)) throw new Error('la interfaz no debe ver rutas completas')
+    await sleep(600) // que acabe de aparecer (sin esto la captura sale a medio fundir)
+    await shot(beto, 'alojamiento-unirse.png')
+    await beto.page.locator('[data-go=rotJoin]').click()
+    await waitFor(async () => (await dialogosDe(beto)).length === 1, 20000, 'confirmación de poder alojar')
+    const d2 = (await dialogosDe(beto))[0]
+    if (d2.focus !== 'cancel' || d2.confirm !== 'Poder alojarlo' || d2.cancel !== 'Ahora no' || !/Terraria de todos/.test(d2.question) || d2.checkbox) throw new Error('la confirmación de poder alojar: ' + JSON.stringify(d2))
+    if (d2.points.length > 3 || d2.question.length > 80 || d2.lead.length > 260) throw new Error('la confirmación debe ser breve: ' + JSON.stringify(d2))
+    if ((await count(beto, '[data-server]')) !== 0) throw new Error('hasta aceptar no se crea nada')
+    await contestarDialogo(beto, 0, 0)
+    await waitFor(async () => (await count(beto, '[data-server]')) === 1, 20000, 'el servidor aparece en la lista de Beto')
+    await waitFor(async () => (await count(beto, '[data-rot-card-line]')) === 1, 10000, 'la tarjeta dice que va por turnos')
+    ok('Beto elige su carpeta, acepta en la ventana propia y el servidor aparece en su lista «Por turnos»')
+
+    // ── El mundo viaja de verdad: idéntico, y el programa de Beto no se toca ──
+    const mundoBeto = path.join(terraB, 'Worlds', 'Casa.wld')
+    await waitFor(async () => fs.existsSync(mundoBeto) && sha(mundoBeto) === sha(path.join(terraA, 'Worlds', 'Casa.wld')), 60000, 'el mundo de Ana llega a la carpeta de Beto')
+    if (fs.readFileSync(path.join(terraB, exe), 'utf8') !== programa) throw new Error('el programa del servidor de Beto no se toca')
+    await beto.page.locator('[data-srv-manage]').click()
+    await tab(beto, 'alojamiento')
+    await waitFor(async () => /Al día/.test((await beto.page.locator('[data-rot-copy]').textContent()) || ''), 30000, 'la copia de Beto, al día')
+    await shot(beto, 'alojamiento-panel.png')
+    ok('el mundo de Ana llega idéntico (sha256) a la carpeta de Beto, sin tocar su programa, y su panel dice «Al día»')
+
+    // ── Desde que lo activa, lo aloja quien está conectado con el mundo (Ana); Beto lo ve y no hay más de un anfitrión ──
+    await waitFor(async () => (await count(ana, '.ws.on')) === 1, 60000, 'Ana lo aloja desde que lo activa')
+    await waitFor(async () => (await count(ana, '[data-rot-state=mine]')) === 1 && (await count(beto, '[data-rot-state=other]')) === 1, 30000, 'cada uno sabe quién lo aloja')
+    if (!/Ana/.test((await beto.page.locator('[data-rot-state]').textContent()) || '')) throw new Error('Beto ve el nombre de quien lo aloja')
+    if ((await count(beto, '[data-rot-play]')) !== 0) throw new Error('mientras otro lo aloja no se ofrece «Encender para jugar»')
+    if ((await count(beto, '.ws.on')) !== 0) throw new Error('solo puede haber un anfitrión')
+    ok('Ana lo aloja desde que lo activa, Beto lo ve en «Lo aloja Ana» y no hay más de un anfitrión')
+
+    // ── Pasar el turno: Beto sigue con lo último que hizo Ana ──
+    fs.writeFileSync(path.join(terraA, 'Worlds', 'Ultimo.wld'), 'lo último antes de irme')
+    await sleep(2500) // una copia más de quien lo aloja
+    await ana.page.locator('[data-rot-pass]').click()
+    await waitFor(async () => (await count(beto, '.ws.on')) === 1, 90000, 'Beto lo enciende al pasar el turno')
+    await waitFor(async () => (await count(ana, '.ws.on')) === 0, 30000, 'Ana lo apaga')
+    const ultimo = path.join(terraB, 'Worlds', 'Ultimo.wld')
+    if (!fs.existsSync(ultimo) || fs.readFileSync(ultimo, 'utf8') !== 'lo último antes de irme') throw new Error('el siguiente arranca con lo último que hizo el anterior')
+    await waitFor(async () => (await count(beto, '[data-rot-state=mine]')) === 1 && (await count(ana, '[data-rot-state=other]')) === 1, 30000, 'los papeles se invierten en las dos pantallas')
+    if ((await corriendo()) !== 1) throw new Error('sigue habiendo un solo anfitrión')
+    await shot(beto, 'alojamiento-anfitrion.png')
+    ok('al pasar el turno enciende Beto con lo último que hizo Ana, las pantallas cambian de papel y sigue habiendo un solo anfitrión')
+
+    // ── Apagar para todos: nadie lo aloja hasta que alguien lo pida ──
+    await tab(beto, 'alojamiento')
+    await beto.page.locator('[data-rot-off]').click()
+    await waitFor(async () => (await corriendo()) === 0, 60000, 'apagado para todos')
+    await waitFor(async () => (await count(ana, '[data-rot-state=free]')) === 1 && (await count(beto, '[data-rot-state=free]')) === 1, 30000, 'sin anfitrión en las dos pantallas')
+    await sleep(3000)
+    if ((await corriendo()) !== 0) throw new Error('apagado para todos: nadie lo enciende solo')
+    if (!/apagado para todos/.test((await ana.page.locator('[data-rot-line]').textContent()) || '')) throw new Error('la frase dice que está apagado para todos')
+    await shot(ana, 'alojamiento-apagado.png')
+    ok('«Apagar para todos»: queda sin anfitrión en las dos pantallas y nadie lo enciende solo')
+
+    // ── Quien quiere jugar lo pide («Encender para jugar») y lo enciende UNO solo ──
+    await waitFor(async () => (await count(ana, '[data-rot-play]')) === 1, 20000, 'Ana puede pedir el turno')
+    await ana.page.locator('[data-rot-play]').click()
+    await waitFor(async () => (await corriendo()) === 1, 60000, 'un anfitrión tras pedirlo')
+    await sleep(2500)
+    if ((await corriendo()) !== 1) throw new Error('solo puede haber un anfitrión')
+    const h1 = await quien()
+    const o1 = apps.find((q) => q !== h1)
+    await waitFor(async () => (await count(h1, '[data-rot-state=mine]')) === 1 && (await count(o1, '[data-rot-state=other]')) === 1, 30000, 'cada uno sabe quién lo aloja')
+    ok('al pedir jugar tras apagarlo, lo enciende un solo equipo (' + h1.name + ') y el otro lo ve en «Lo aloja ' + h1.name + '»')
+  } catch (e) {
+    await capturarFallo('e2e2-alojamiento')
+    throw e
+  } finally {
+    for (const q of apps.splice(0)) await q.app.close().catch(() => {})
+    await net.testnet.destroy().catch(() => {})
+    fs.rmSync(terraA, { recursive: true, force: true }); fs.rmSync(terraB, { recursive: true, force: true })
+  }
+}
+
 /** Recuperar la cuenta con amigos: Ana reparte, «pierde» su equipo y un equipo nuevo la recupera con la ayuda de dos amigos (la ventana de confirmación de verdad). */
 async function recuperacion() {
   const net = await startNet()
@@ -2701,6 +2870,7 @@ async function recuperacion() {
   if (run('control')) await control()
   if (run('puertos')) await puertos()
   if (run('servidores')) await servidores()
+  if (run('alojamiento')) await alojamiento()
   if (run('recuperacion')) await recuperacion()
   if (run('exportar')) await exportar()
   if (run('afk')) await afk()

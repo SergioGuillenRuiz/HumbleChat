@@ -26,7 +26,7 @@ if (!quick) {
     steps.push({ name: 'Contenido, audio y voz con relé y túnel', cmd: ['node', 'test/e2e2.js', 'contenido,sistema,tunel,salas,gobierno,cifrado'], gui: true })
     steps.push({ name: 'Envío, copia, calidad y control remoto', cmd: ['node', 'test/e2e2.js', 'envio,copia,calidad,control'], gui: true })
     steps.push({ name: 'Jugar juntos, recuperación, exportar, utilidades y música', cmd: ['node', 'test/e2e2.js', 'puertos,recuperacion,exportar,afk,utilidades,superposicion,musica,musica-watch'], gui: true })
-    steps.push({ name: 'Servidores de juego propios y su panel de administración', cmd: ['node', 'test/e2e2.js', 'servidores'], gui: true })
+    steps.push({ name: 'Servidores de juego propios, su panel y el alojamiento rotativo', cmd: ['node', 'test/e2e2.js', 'servidores,alojamiento'], gui: true })
   } else {
     steps.push({ name: 'Contenido de la interfaz', cmd: ['node', 'test/e2e2.js', 'contenido'], gui: true })
     steps.push({ name: 'Voz y cámara por el túnel P2P', cmd: ['node', 'test/e2e2.js', 'tunel'], gui: true })
@@ -40,6 +40,7 @@ if (!quick) {
     steps.push({ name: 'Control remoto: inyector real de Windows', cmd: ['node', '--test', 'test/rc.win.real.js'], gui: true })
     steps.push({ name: 'Jugar juntos (puertos compartidos)', cmd: ['node', 'test/e2e2.js', 'puertos'], gui: true })
     steps.push({ name: 'Servidores de juego propios y su panel de administración', cmd: ['node', 'test/e2e2.js', 'servidores'], gui: true })
+    steps.push({ name: 'Alojamiento rotativo de servidores', cmd: ['node', 'test/e2e2.js', 'alojamiento'], gui: true })
     steps.push({ name: 'Recuperar la cuenta con amigos', cmd: ['node', 'test/e2e2.js', 'recuperacion'], gui: true })
     steps.push({ name: 'Exportar el historial', cmd: ['node', 'test/e2e2.js', 'exportar'], gui: true })
     steps.push({ name: 'Inactividad en llamada', cmd: ['node', 'test/e2e2.js', 'afk'], gui: true })

@@ -87,6 +87,12 @@ contextBridge.exposeInMainWorld('humble', {
   gsBackupDelete: call('gs:backupDelete'),
   gsBackupFolder: call('gs:backupFolder'),
   gsBackupRestore: call('gs:backupRestore'),
+  gsRotEnable: call('gs:rotEnable'),
+  gsRotOff: call('gs:rotOff'),
+  gsRotWilling: call('gs:rotWilling'),
+  gsRotPlay: call('gs:rotPlay'),
+  gsRotStop: call('gs:rotStop'),
+  gsRotJoin: call('gs:rotJoin'),
   // Recuperar la cuenta con amigos: la entrega de una parte la confirma SOLO el diálogo nativo (no hay canal para darla)
   recoveryState: call('recovery:state'),
   recoveryAuto: call('recovery:auto'),
