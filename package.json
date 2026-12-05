@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "hyperdht": "^6.21.0",
+    "hyperdht": "^6.37.0",
     "hyperswarm": "^4.17.2",
     "koffi": "3.4.0",
     "uiohook-napi": "^1.5.5",
