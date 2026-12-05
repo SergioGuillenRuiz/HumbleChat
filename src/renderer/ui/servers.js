@@ -43,6 +43,8 @@ export function onServerEvent(ev) {
   } else if (ev.kind === 'error') toast(`«${ev.name}»: ${ev.error || 'se ha parado.'}`, 'warn', 12000)
   else if (ev.kind === 'shared') toast(`Tus amigos ya pueden entrar a «${ev.name}»: les sale «Unirme».`, 'ok', 8000)
   else if (ev.kind === 'autostop') toast(`«${ev.name}» se ha apagado solo: llevaba un rato sin nadie.`, 'info', 9000)
+  else if (ev.kind === 'schedstart') toast(`Es la hora: enciendo «${ev.name}» como tenías programado.`, 'info', 9000)
+  else if (ev.kind === 'schedstop') toast(`«${ev.name}» se apaga: ha terminado su horario.`, 'info', 9000)
   else if (ev.kind === 'restarting') toast(`«${ev.name}» se había caído: lo estoy encendiendo otra vez.`, 'warn', 9000)
   else if (ev.kind === 'restored') toast(`«${ev.name}» ha vuelto a como estaba en la copia.`, 'ok', 8000)
   else if (ev.kind === 'backup' && ev.auto && ev.ok === false) toast(`No se pudo hacer la copia automática de «${ev.name}»: ${ev.error || 'error'}`, 'warn', 12000)

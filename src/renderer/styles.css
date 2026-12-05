@@ -1104,6 +1104,14 @@ html.perf-min .theater-wait .spinner { animation-duration: 1.6s; }
 .ws-opt .s { color: var(--text-muted); font-size: 13px; margin-top: 1px; }
 .ws-opt select, .ws-opt input.text { width: 190px; flex: none; height: 34px; padding: 0 10px; border-radius: 9px; font-size: 14px; }
 .ws-opt input[type=number].text { width: 110px; }
+.sch-body { display: grid; gap: 12px; padding: 6px 0 2px; } .sch-body[hidden] { display: none; }
+.sch-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.sch-day { min-width: 48px; height: 34px; padding: 0 10px; border-radius: 9px; background: rgba(255,255,255,.07); color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.sch-day:hover { background: rgba(255,255,255,.14); color: var(--text-head); }
+.sch-day.on { background: var(--brand); color: #fff; }
+.sch-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--text-muted); font-size: 13px; }
+.sch-row input.text, .sch-row select { width: auto; min-width: 120px; height: 34px; padding: 0 10px; border-radius: 9px; font-size: 14px; }
+.sch-next { color: var(--text-muted); font-size: 13px; }
 .ws-save { position: sticky; bottom: -24px; display: flex; align-items: center; gap: 10px; margin: 6px -22px -24px; padding: 12px 22px; background: #1e1f22; border-top: 1px solid var(--line); box-shadow: 0 -8px 18px rgba(0,0,0,.25); }
 .ws-save[hidden] { display: none; }
 .ws-save .grow { flex: 1; color: var(--text-head); font-weight: 600; }

@@ -294,6 +294,8 @@ function createGameMain(d) {
     if (rec?.policy.backupOnStop && host.view(sid)?.status === 'stopped') makeBackup(sid, 'auto').catch(() => {})
   })
   host.on('autostop', (sid) => emit({ kind: 'autostop', id: sid, name: host.get(sid)?.name }))
+  host.on('schedstart', (sid) => emit({ kind: 'schedstart', id: sid, name: host.get(sid)?.name }))
+  host.on('schedstop', (sid) => emit({ kind: 'schedstop', id: sid, name: host.get(sid)?.name }))
   host.on('restarting', (sid) => emit({ kind: 'restarting', id: sid, name: host.get(sid)?.name }))
   let logTimer = null
   const logged = new Set()

@@ -24,6 +24,7 @@ const javart = require('./javart')
 const plan = require('./gameplan')
 const portscan = require('./portscan')
 const { GAMES } = require('./gamecatalog')
+const sched = require('./gamesched')
 
 const LIMITS = Object.freeze({ MAX_SERVERS: 5, MAX_RUNNING: 2, START_MS: 5 * 60_000, STOP_MS: 25_000, KILL_MS: 6_000, POLL_MS: 5_000, LOG_LINES: 300, LINE_MAX: 300, POLICY_MS: 10_000, MIN_MS: 60_000, RESTART_MS: 5_000, RESTART_MAX: 3 })
 const NAME_MAX = 40
@@ -40,10 +41,11 @@ const clampInt = (v, lo, hi, dflt) => (Number.isFinite(v) ? Math.max(lo, Math.mi
 const cleanName = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
 const stripAnsi = (s) => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
 /** Políticas de un servidor (todas apagadas por defecto: nada se hace solo sin que la persona lo pida). */
-const POLICY_DEFAULT = Object.freeze({ autoStopMin: 0, autoRestart: false, backupEveryH: 0, backupKeep: 5, backupOnStop: false })
+const POLICY_DEFAULT = Object.freeze({ autoStopMin: 0, autoRestart: false, backupEveryH: 0, backupKeep: 5, backupOnStop: false, schedule: sched.DEFAULT })
 function cleanPolicy(p, base = POLICY_DEFAULT) {
-  const o = { ...POLICY_DEFAULT, ...base }
+  const o = { ...POLICY_DEFAULT, ...base, schedule: sched.cleanSchedule(base?.schedule) }
   if (p && typeof p === 'object') {
+    if ('schedule' in p) o.schedule = sched.cleanSchedule(p.schedule, o.schedule) // encendido programado (días, hora local y duración)
     if ('autoStopMin' in p) o.autoStopMin = clampInt(p.autoStopMin, 0, 720, o.autoStopMin) // minutos sin nadie antes de apagar (0 = nunca)
     if ('backupEveryH' in p) o.backupEveryH = clampInt(p.backupEveryH, 0, 168, o.backupEveryH) // horas entre copias automáticas (0 = no)
     if ('backupKeep' in p) o.backupKeep = clampInt(p.backupKeep, 1, 30, o.backupKeep)
@@ -120,6 +122,7 @@ class GameHost extends EventEmitter {
     this._findJava = o.findJava || ((min) => javart.findJava(min, { env: this.env, extraDirs: this.javaDirs }))
     this._spawn = o.spawn || nodeSpawn
     this._listening = o.listening || portscan.listening
+    this.clock = typeof o.clock === 'function' ? o.clock : Date.now // solo lo usa el encendido programado (las pruebas lo mueven)
     this.recs = new Map()
     this.rts = new Map()
     this._pingBusy = new Set()
@@ -148,7 +151,8 @@ class GameHost extends EventEmitter {
           ramMb: clampInt(r.ramMb, 512, 65536, defaultRamMb()), maxPlayers: clampInt(r.maxPlayers, 1, 100, 10),
           eula: r.eula === true, offline: typeof r.offline === 'boolean' ? r.offline : undefined,
           room: typeof r.room === 'string' ? r.room.slice(0, 80) : null, open: r.open === true, consented: r.consented === true, createdAt: Number(r.createdAt) || Date.now(),
-          policy: cleanPolicy(r.policy), access: cleanAccess(r.access)
+          policy: cleanPolicy(r.policy), access: cleanAccess(r.access),
+          schedLast: typeof r.schedLast === 'string' && /^\d{4}-\d\d-\d\d@\d{1,4}$/.test(r.schedLast) ? r.schedLast : ''
         }
         this.recs.set(rec.id, rec)
         this.rts.set(rec.id, this._newRt('stopped'))
@@ -182,7 +186,7 @@ class GameHost extends EventEmitter {
       id, kind: rec.kind, game: rec.game, gameName: g?.name || 'Servidor propio', name: rec.name, dir: rec.dir, file: path.relative(rec.dir, rec.file) || path.basename(rec.file),
       args: rec.args, port: rec.port, protos: rec.protos, ramMb: rec.ramMb, maxPlayers: rec.maxPlayers, offline: rec.offline ?? null, open: rec.open, consented: rec.consented, room: rec.room, createdAt: rec.createdAt,
       status: rt.status, error: rt.error, note: rt.note, players: [...rt.players], online: rt.online, max: rt.max || (rec.game === 'minecraft' || hook?.CAPS?.maxPlayers ? rec.maxPlayers : 0), startedAt: rt.startedAt || null,
-      tip: g?.tip || null, policy: { ...rec.policy }, access: { mode: rec.access.mode, allow: [...rec.access.allow] },
+      tip: g?.tip || null, policy: { ...rec.policy, schedule: { ...rec.policy.schedule } }, nextStart: sched.nextStart(rec.policy.schedule, new Date(this.clock())), access: { mode: rec.access.mode, allow: [...rec.access.allow] },
       caps: this._caps(rec), run: rt.run
     }
   }
@@ -289,6 +293,10 @@ class GameHost extends EventEmitter {
     const rec = this.recs.get(id)
     if (!rec) throw new Error('Ese servidor ya no existe.')
     rec.policy = cleanPolicy(patch, rec.policy)
+    if (patch && typeof patch === 'object' && 'schedule' in patch) {
+      const d = sched.startDue(rec.policy.schedule, new Date(this.clock()), '')
+      if (d.key) rec.schedLast = d.key // estás dentro de la ventana de esa hora: ya cuenta como atendida
+    }
     this._save(); this._changed(id)
     return this.view(id)
   }
@@ -353,7 +361,7 @@ class GameHost extends EventEmitter {
   }
 
   /** Encender. Devuelve enseguida (estado `starting`); si algo falla, queda en `error` con el motivo. */
-  async start(id) {
+  async start(id, { keepSched = false } = {}) {
     const rt = this.rts.get(id)
     if (!rt) throw new Error('Ese servidor ya no existe.')
     if (rt.status === 'running' || rt.status === 'starting') return this.view(id)
@@ -361,6 +369,7 @@ class GameHost extends EventEmitter {
     const running = [...this.rts.values()].filter((r) => r.status === 'running' || r.status === 'starting').length
     if (running >= this.limits.MAX_RUNNING) throw new Error(`Ya tienes ${running} servidores encendidos: apaga uno antes.`)
     rt.status = 'starting'; rt.error = null; rt.note = null; rt.failWhy = null; rt.needJava = null; rt.stopping = false
+    if (!keepSched) rt.schedStopAt = 0 // encenderlo a mano cancela la hora de apagar de la programación: lo encendió la persona (la programación la pone después, si es suya)
     rt.players = new Set(); rt.online = 0; rt.max = 0; rt.logs = []; rt.logBase = 0; rt.run++; rt.everReady = false; rt.emptySince = 0; rt.pingAt = 0; rt.startedAt = Date.now()
     this._changed(id)
     rt.task = this._launch(id).catch((e) => {
@@ -492,14 +501,45 @@ class GameHost extends EventEmitter {
     this.emit('restarting', id)
     const t = setTimeout(() => {
       const cur = this.rts.get(id)
-      if (!this._closing && cur?.status === 'error' && this.recs.get(id)?.policy.autoRestart) this.start(id).then(() => { const r = this.rts.get(id); if (r) { r.note = 'Se cayó y Pchat lo ha vuelto a encender.'; this._changed(id) } }).catch(() => {})
+      if (!this._closing && cur?.status === 'error' && this.recs.get(id)?.policy.autoRestart) this.start(id, { keepSched: true }).then(() => { const r = this.rts.get(id); if (r) { r.note = 'Se cayó y Pchat lo ha vuelto a encender.'; this._changed(id) } }).catch(() => {})
     }, this.limits.RESTART_MS)
     t.unref?.()
+  }
+
+  /** Encendido programado: enciende a la hora (una vez por día y hora) y apaga lo que encendió ella cuando acaba su duración. */
+  _scheduleTick() {
+    const nowMs = this.clock()
+    for (const [id, rec] of this.recs) {
+      const rt = this.rts.get(id)
+      if (!rt) continue
+      const hook = rec.game ? this.hooks[rec.game] : null
+      if (rt.status === 'stopped' || rt.status === 'error') rt.schedStopAt = 0 // si lo apagó la persona (o se cayó), ya no hay nada que apagar
+      if (rt.schedStopAt && !rt.stopping && (rt.status === 'running' || rt.status === 'starting')
+        && sched.stopDue({ stopAt: rt.schedStopAt, now: nowMs, online: Math.max(rt.online, rt.players.size), known: !!hook?.ping || !!hook?.parseLine })) {
+        rt.schedStopAt = 0
+        this.emit('schedstop', id)
+        this.stop(id).catch(() => {})
+        continue
+      }
+      const s = rec.policy.schedule
+      const d = sched.startDue(s, new Date(nowMs), rec.schedLast || '')
+      if (!d.due || this._closing) continue
+      rec.schedLast = d.key; this._save() // se atiende UNA vez: apagarlo a mano dentro de la ventana no lo vuelve a encender
+      if (rt.status !== 'stopped' && rt.status !== 'error') continue // ya está encendido (o apagándose): no se toca
+      this.emit('schedstart', id)
+      this.start(id).then(() => {
+        const cur = this.rts.get(id)
+        if (!cur) return
+        cur.schedStopAt = s.forMin > 0 ? d.startMs + s.forMin * 60_000 : 0
+        cur.note = 'Encendido por la programación.'; this._changed(id)
+      }).catch((e) => { const cur = this.rts.get(id); if (cur) { cur.note = 'La programación no pudo encenderlo: ' + String(e?.message || e).slice(0, 160); this._changed(id) } this.log('servidores: encendido programado de «' + rec.name + '»: ' + e?.message) })
+    }
   }
 
   /** Política «apagar si no hay nadie»: solo con juegos que saben cuánta gente hay y con datos recientes (sin datos fiables no se apaga a nadie). */
   _policyTick() {
     if (this._closing) return
+    this._scheduleTick()
     const now = Date.now()
     for (const [id, rt] of this.rts) {
       const rec = this.recs.get(id)

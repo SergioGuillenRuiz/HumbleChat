@@ -16,6 +16,7 @@ const { startUpdates } = require('./updates')
 const { UdpTunnels } = require('./udptunnel')
 const { RoomStore } = require('./rooms')
 const { Vault } = require('../core/vault')
+const { gameByPort } = require('../core/gamecatalog')
 const backup = require('../core/backup')
 const { safetyCode } = require('../core/safety')
 const { buildExport, safeFileName } = require('../core/exporthtml')
@@ -235,6 +236,7 @@ function createRoomNode(room) {
   ports?.attach(n, room)
   recoveryMain?.attach(n, room) // la copia de la cuenta que guardan tus amigos y la que guardas tú de ellos
   n.on('ports', (ev) => {
+    if (ev.kind === 'offer') { const g = gameByPort(ev.hint, ev.proto); if (g) ev = { ...ev, game: g.name } } // «Ana ha abierto su servidor de Terraria» en vez de «comparte un puerto»
     if (active()) send('ports', { ev: { ...ev, room: room.id } })
     else if (ev.kind === 'change') send('ports', { ev: { kind: 'other', room: room.id } }) // algo cambió en otra sala: el resumen se refresca
   })

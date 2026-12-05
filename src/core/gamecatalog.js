@@ -63,4 +63,7 @@ function detectGames(listening, catalog = GAMES) {
   return out
 }
 
-module.exports = { GAMES, withExtra, detectGames }
+/** El juego conocido que usa ese puerto y protocolo (null si ninguno): sirve para decir «su servidor de Terraria» en un aviso (con el puerto cambiado no se reconoce y el aviso es genérico). */
+const gameByPort = (port, proto) => GAMES.find((g) => g.port === port && g.protos.includes(proto)) || null
+
+module.exports = { GAMES, withExtra, detectGames, gameByPort }

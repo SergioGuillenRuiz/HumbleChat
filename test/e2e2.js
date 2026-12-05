@@ -2402,13 +2402,46 @@ async function servidores() {
     if (!/Copias automáticas: cada 6 horas · una al apagarlo · se guardan las últimas 3/.test(await ana.page.locator('[data-ws-pane=copias]').textContent())) throw new Error('la pestaña de copias resume la política')
     ok('Políticas: apagado por inactividad, reinicio, copias cada N horas, cuántas guardar y copia al apagar se guardan al momento')
 
+    // Encendido programado: la interfaz solo PIDE el horario; el servidor se enciende solo a la hora y no antes
+    await tab(ana, 'politicas')
+    await ana.page.locator('[data-sched-on]').click()
+    await waitFor(async () => { const s = (await politica()).schedule; return s.on === true && s.days === 127 }, 10000, 'programación activada (todos los días)')
+    await ana.page.waitForSelector('[data-sched-body]:not([hidden])')
+    await ana.page.locator('[data-sched-day="6"]').click()
+    await waitFor(async () => (await politica()).schedule.days === (127 ^ 64), 10000, 'sin los sábados')
+    await ana.page.locator('[data-sched-day="6"]').click()
+    await waitFor(async () => (await politica()).schedule.days === 127, 10000, 'sábados otra vez')
+    await ana.page.locator('[data-sched-at]').fill('21:30')
+    await waitFor(async () => (await politica()).schedule.at === 21 * 60 + 30, 10000, 'a las 21:30')
+    await ana.page.locator('[data-sched-for]').selectOption('120')
+    await waitFor(async () => (await politica()).schedule.forMin === 120, 10000, 'se apaga a las 2 horas')
+    await waitFor(async () => /Próximo encendido: .*21:30.*2 horas después/.test((await ana.page.locator('[data-sched-next]').textContent()) || ''), 10000, 'el panel dice cuándo toca')
+    await shot(ana, 'servidores-panel-programado.png')
+    // una hora que ya pasó al activarla NO enciende nada por sorpresa: se pone el próximo minuto y se espera a que llegue
+    const wait = new Date(); const next = new Date(wait.getTime() + (wait.getSeconds() >= 45 ? 120_000 : 60_000))
+    const hhmm = String(next.getHours()).padStart(2, '0') + ':' + String(next.getMinutes()).padStart(2, '0')
+    await ana.page.locator('[data-sched-for]').selectOption('0')
+    await ana.page.locator('[data-sched-at]').fill(hhmm)
+    await waitFor(async () => { const s = (await politica()).schedule; return s.at === next.getHours() * 60 + next.getMinutes() && s.forMin === 0 }, 10000, 'programado para el próximo minuto')
+    if ((await estado()).status !== 'stopped') throw new Error('antes de la hora el servidor sigue apagado')
+    await waitFor(async () => (await estado()).status === 'running', 150000, 'el servidor se enciende solo a la hora')
+    await waitFor(async () => (await toasts(ana)).some((x) => /Es la hora: enciendo/.test(x)), 15000, 'aviso de encendido programado')
+    ok('Encendido programado: días, hora y duración se guardan desde la interfaz, el panel dice cuándo toca y el servidor se enciende solo a la hora (no antes)')
+    await ana.page.locator('[data-sched-on]').click()
+    await waitFor(async () => (await politica()).schedule.on === false, 10000, 'programación apagada')
+    await ana.page.locator('[data-srv-stop]').click()
+    await waitFor(async () => (await estado()).status === 'stopped', 40000, 'apagado antes de seguir')
+
     // la política hace lo que dice: encender y reiniciar desde la cabecera → al apagarse (reinicio) queda una copia automática
+    await tab(ana, 'copias')
+    await waitFor(async () => (await count(ana, '[data-backup][data-kind=auto]')) >= 1, 30000, 'la copia del apagado de la prueba anterior («copia al apagarlo»)')
+    const auto0 = await count(ana, '[data-backup][data-kind=auto]')
     await ana.page.locator('[data-srv-start]').click()
     await waitFor(async () => (await count(ana, '.ws.on')) === 1, 40000, 'encendido desde la cabecera')
     const run0 = (await estado()).run
     await ana.page.locator('[data-srv-restart]').click()
     await waitFor(async () => (await estado()).run > run0 && (await count(ana, '.ws.on')) === 1, 60000, 'reiniciado')
-    await waitFor(async () => (await count(ana, '[data-backup][data-kind=auto]')) === 1, 30000, 'copia automática al apagarse')
+    await waitFor(async () => (await count(ana, '[data-backup][data-kind=auto]')) === Math.min(auto0 + 1, 3), 30000, 'copia automática al apagarse') // se guardan las últimas 3
     ok('Reiniciar desde la cabecera apaga y enciende; «copia al apagarlo» deja una copia automática')
 
     // volver a la lista: el servidor sigue ahí
