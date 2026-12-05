@@ -17,6 +17,8 @@ const plan = require('../core/gameplan')
 const javart = require('../core/javart')
 const { Installer, InstallError } = require('../core/gameinstall')
 const minecraft = require('../core/games/minecraft')
+const terraria = require('../core/games/terraria')
+const factorio = require('../core/games/factorio')
 const { Backups, BackupError } = require('../core/gamebackups')
 const saves = require('../core/gamesaves')
 const { safeLabel } = require('../core/rcproto')
@@ -41,7 +43,10 @@ const MAX_PICKS = 8
 function createGameMain(d) {
   const env = d.env || process.env
   const log = d.log || (() => {})
-  const hooks = env.HUMBLECHAT_FAKE_GAME ? { minecraft: require('../core/games/fake') } : { minecraft }
+  // Un gancho por juego con plantilla (lo propio de cada uno: configuración, consola, jugadores, opciones). Con HUMBLECHAT_FAKE_GAME, los mismos
+  // pero arrancando un servidor falso en vez del programa del juego (solo pruebas).
+  const fakeGames = env.HUMBLECHAT_FAKE_GAME ? require('../core/games/fake') : null
+  const hooks = fakeGames ? { minecraft: fakeGames, terraria: fakeGames.terraria, factorio: fakeGames.factorio } : { minecraft, terraria, factorio }
   let limits
   try { if (env.HUMBLECHAT_GAMES_LIMITS) limits = JSON.parse(env.HUMBLECHAT_GAMES_LIMITS) } catch {}
   const baseDir = path.join(d.dataDir, 'gameservers')
@@ -252,8 +257,9 @@ function createGameMain(d) {
     try {
       const r = await backups.create(rec, {
         kind, keep: rec.policy.backupKeep,
-        freeze: live ? async () => { host.command(sid, snap.off); host.command(sid, snap.flush); await host.waitLog(sid, snap.done, 8000) } : undefined,
-        thaw: live ? async () => { try { host.command(sid, snap.on) } catch {} } : undefined
+        // Minecraft congela el guardado (off → flush → on); los juegos que no pueden (Terraria, Factorio) solo fuerzan un guardado (flush).
+        freeze: live ? async () => { if (snap.off) host.command(sid, snap.off); host.command(sid, snap.flush); await host.waitLog(sid, snap.done, 8000) } : undefined,
+        thaw: live && snap.on ? async () => { try { host.command(sid, snap.on) } catch {} } : undefined
       })
       backupMsg.delete(sid)
       emit({ kind: 'backup', id: sid, name: rec.name, auto: kind === 'auto', ok: true })

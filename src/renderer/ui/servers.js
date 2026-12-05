@@ -247,7 +247,7 @@ function showCreate(first, chosen) {
     try {
       await window.humble.gsCreate({
         pick: view.pick, cand: d.cand, game: d.game, name: d.name, port: Number(d.port), protos: d.protos, args: d.args, share: d.share,
-        eula: d.eula || view.eula, offline: d.game === 'minecraft' ? d.offline : undefined, ramMb: d.ramMb, maxPlayers: d.game === 'minecraft' ? d.maxPlayers : undefined
+        eula: d.eula || view.eula, offline: d.game === 'minecraft' ? d.offline : undefined, ramMb: d.ramMb, maxPlayers: gameInfo()?.maxPlayers ? d.maxPlayers : undefined
       })
       close()
       toast('Encendiendo tu servidor…', 'ok', 5000)
@@ -303,7 +303,7 @@ function showCreate(first, chosen) {
           d.game && g && h('label.field', 'Puerto', port),
           !d.game && h('div.row', h('span.muted', 'Protocolos:'), proto('tcp'), proto('udp')),
           d.game && g && g.protos.length > 0 && h('div.row', h('span.muted', 'Protocolos:'), proto('tcp'), proto('udp')),
-          h('div.row', jar && h('label.field', { style: { flex: '1' } }, 'Memoria', ram), d.game === 'minecraft' && h('label.field', { style: { flex: '1' } }, 'Jugadores como máximo', maxp)),
+          h('div.row', jar && h('label.field', { style: { flex: '1' } }, 'Memoria', ram), g?.maxPlayers && h('label.field', { style: { flex: '1' } }, 'Jugadores como máximo', maxp)),
           h('label.field', 'Argumentos extra', args, h('span.muted.srv-note', ' Si escribes alguno, te preguntaré antes de arrancar para que veas la orden completa.')))),
       h('div.modal-foot', h('button.btn.secondary', { onclick: close }, 'Cancelar'), go))
     sync()

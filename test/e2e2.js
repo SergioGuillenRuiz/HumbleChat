@@ -2110,6 +2110,10 @@ async function servidores() {
   // el script de arranque que reconoce cada sistema: .sh en Linux, .cmd en Windows (allí Pchat no propone .sh)
   const scriptOtro = process.platform === 'win32' ? 'arrancar.cmd' : 'arrancar.sh'
   fs.writeFileSync(path.join(otra, scriptOtro), process.platform === 'win32' ? '@echo off\r\nping -n 1000 127.0.0.1 >nul\r\n' : '#!/bin/sh\nsleep 1000\n')
+  // una carpeta de Terraria: el programa (falso: el que se ejecuta es el servidor falso con su mismo formato de consola) y un mundo
+  const terra = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-e2e-terraria-'))
+  fs.writeFileSync(path.join(terra, process.platform === 'win32' ? 'TerrariaServer.exe' : 'TerrariaServer.bin.x86_64'), 'no es el juego de verdad', { mode: 0o755 })
+  fs.mkdirSync(path.join(terra, 'Worlds')); fs.writeFileSync(path.join(terra, 'Worlds', 'Casa.wld'), 'mi mundo de terraria')
   try {
     console.log('Servidores de juego propios (elegir carpeta, encender, abrir a la sala, entrar, apagar y quitar)')
     const env = { HUMBLECHAT_FAKE_GAME: '1', HUMBLECHAT_FAKE_GAME_BOOT_MS: '2500', HUMBLECHAT_GS_PICK_DIR: folder }
@@ -2424,6 +2428,62 @@ async function servidores() {
     await waitFor(() => require('../src/core/gamehost').portFree(port), 8000, 'puerto liberado al quitar')
     await ana.page.waitForSelector('[data-srv-empty]', { timeout: 10000 })
     ok('Quitar apaga el servidor y lo retira de Pchat; la carpeta y el mundo siguen intactos')
+
+    // ── Más juegos: Terraria con su propia plantilla (jugadores, opciones, copias), sin EULA y sin listas ──
+    await ana.app.evaluate((_, d) => { process.env.HUMBLECHAT_GS_PICK_DIR = d }, terra)
+    await crear(ana, 'terraria')
+    if (!/Terraria/.test(await ana.page.locator('[data-srv-create] h2').first().textContent())) throw new Error('se reconoce Terraria en la carpeta')
+    if ((await count(ana, '[data-f=srvEula]')) !== 0 || (await count(ana, '[data-f=srvOffline]')) !== 0) throw new Error('Terraria no pide EULA ni cuentas no premium (eso es de Minecraft)')
+    await ana.page.locator('[data-f=srvName]').fill('Terraria de Ana')
+    await ana.page.locator('[data-f=srvShare]').uncheck()
+    await ana.page.locator('[data-srv-adv] summary').click()
+    if ((await count(ana, '[data-f=srvMax]')) !== 1) throw new Error('Terraria sí lleva «Jugadores como máximo»')
+    await ana.page.locator('[data-f=srvPort]').fill(String(base + 50))
+    await ana.page.locator('[data-f=srvMax]').fill('6')
+    await ana.page.locator('[data-go=srvCreate]').click()
+    await waitFor(async () => (await count(ana, '[data-server][data-status=running]')) === 1, 40000, 'Terraria encendido')
+    const cfgT = fs.readFileSync(path.join(terra, 'serverconfig.txt'), 'utf8')
+    if (!new RegExp('^port=' + (base + 50) + '\\r?$', 'm').test(cfgT) || !/^maxplayers=6\r?$/m.test(cfgT) || !/^upnp=0\r?$/m.test(cfgT)) throw new Error('Pchat escribe puerto, jugadores y sin UPnP: ' + cfgT)
+    if ((await count(ana, '[data-server] .srv-join')) < 1) throw new Error('la tarjeta enseña la dirección para jugar')
+    await ana.page.locator('[data-srv-manage]').click()
+    // Jugadores: quién está dentro y solo las acciones que Terraria tiene (sin listas ni operadores)
+    await tab(ana, 'jugadores')
+    const dani = await player(base + 50, 'Dani López')
+    await waitFor(async () => (await count(ana, '[data-pl-online="Dani López"]')) === 1, 20000, 'Dani sale en «Dentro ahora» (nombre con espacio y tilde)')
+    if ((await count(ana, '[data-pl-kick]')) !== 1 || (await count(ana, '[data-pl-ban]')) !== 1) throw new Error('Terraria: expulsar y vetar')
+    if ((await count(ana, '[data-pl-op]')) !== 0 || (await count(ana, '[data-pl-tab]')) !== 0 || (await count(ana, '[data-pl-add]')) !== 0) throw new Error('Terraria no tiene operadores ni listas que gestionar desde aquí')
+    await shot(ana, 'servidores-terraria-jugadores.png')
+    await ana.page.locator('[data-pl-kick="Dani López"]').click()
+    await waitFor(async () => (await count(ana, '[data-pl-online]')) === 0, 15000, 'Dani sale al ser expulsado')
+    dani.destroy()
+    // Consola: los atajos son los de Terraria y la orden llega tal cual
+    await tab(ana, 'consola')
+    await ana.page.locator('[data-cs-quick=playing]').click()
+    await waitFor(async () => /No players connected/.test(await consola()), 15000, 'la respuesta de «playing» (formato de Terraria) sale en la consola')
+    if (!(await ana.page.locator('[data-cs-out] .cmd').allTextContents()).some((x) => x.trim() === 'playing')) throw new Error('la orden propia sale marcada')
+    if ((await count(ana, '[data-cs-quick=save]')) !== 1) throw new Error('hay atajo de guardar')
+    // Opciones: las de Terraria (no las de Minecraft), validadas y guardadas en serverconfig.txt
+    await tab(ana, 'opciones')
+    await waitFor(async () => (await count(ana, '[data-opt=password]')) === 1 && (await count(ana, '[data-opt=npcstream]')) === 1, 15000, 'las opciones de Terraria')
+    if ((await count(ana, '[data-opt=pvp]')) !== 0) throw new Error('nada de Minecraft en las opciones de Terraria')
+    await ana.page.locator('[data-opt=password]').fill('secreto')
+    await ana.page.locator('[data-opt=npcstream]').fill('99')
+    await ana.page.locator('[data-opt-save]').click()
+    await waitFor(async () => (await toasts(ana)).some((x) => /0 a 60/.test(x)), 10000, 'se rechaza un valor fuera de rango')
+    if (/password=secreto/.test(fs.readFileSync(path.join(terra, 'serverconfig.txt'), 'utf8'))) throw new Error('nada se guarda si algo no vale')
+    await ana.page.locator('[data-opt=npcstream]').fill('20')
+    await ana.page.locator('[data-opt-save]').click()
+    const cfgNow = () => fs.readFileSync(path.join(terra, 'serverconfig.txt'), 'utf8')
+    await waitFor(async () => /^password=secreto\r?$/m.test(cfgNow()) && /^npcstream=20\r?$/m.test(cfgNow()), 15000, 'las opciones se guardan en serverconfig.txt')
+    // Mundos y copias: solo la partida (la carpeta Worlds), no el programa del juego
+    await tab(ana, 'archivos')
+    await waitFor(async () => /Worlds/.test((await ana.page.locator('[data-ws-pane=archivos]').textContent()) || ''), 15000, 'el mundo de Terraria se ve')
+    await tab(ana, 'copias')
+    await ana.page.locator('[data-bk-create]').click()
+    await waitFor(async () => (await count(ana, '[data-backup]')) === 1, 25000, 'copia de Terraria (en caliente)')
+    await shot(ana, 'servidores-terraria-panel.png')
+    ok('Terraria con su plantilla: sin EULA, puerto y jugadores en serverconfig.txt, jugadores con espacios y tildes, solo expulsar/vetar, atajos y opciones propios (validados) y copias solo de Worlds')
+    await ana.page.locator('[data-ws-back]').click()
     await closeModal(ana)
   } catch (e) {
     await capturarFallo('e2e2-servidores')
@@ -2431,7 +2491,7 @@ async function servidores() {
   } finally {
     for (const q of apps.splice(0)) await q.app.close().catch(() => {})
     await net.testnet.destroy().catch(() => {})
-    fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(otra, { recursive: true, force: true })
+    fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(otra, { recursive: true, force: true }); fs.rmSync(terra, { recursive: true, force: true })
   }
 }
 

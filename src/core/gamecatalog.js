@@ -11,8 +11,8 @@
 /** @type {ReadonlyArray<{id:string, name:string, port:number, protos:string[], tip?:string, files?:RegExp[], stop?:string}>} */
 const GAMES = Object.freeze([
   { id: 'minecraft', name: 'Minecraft', port: 25565, protos: ['tcp'], stop: 'stop', tip: 'En Minecraft: Multijugador → Añadir servidor → pega la dirección.' },
-  { id: 'terraria', name: 'Terraria', port: 7777, protos: ['tcp'], files: [/^TerrariaServer/i], stop: 'exit' },
-  { id: 'factorio', name: 'Factorio', port: 34197, protos: ['udp'], files: [/^factorio(\.exe)?$/i] },
+  { id: 'terraria', name: 'Terraria', port: 7777, protos: ['tcp'], files: [/^TerrariaServer/i, /^start-tModLoaderServer/i], stop: 'exit', tip: 'En Terraria: Multijugador → Unirse por IP → escribe 127.0.0.1 y el puerto.' },
+  { id: 'factorio', name: 'Factorio', port: 34197, protos: ['udp'], files: [/^factorio(\.exe)?$/i], tip: 'En Factorio: Multijugador → Conectar con dirección → pega la dirección.' },
   { id: 'valheim', name: 'Valheim', port: 2456, protos: ['udp'], files: [/^valheim_server/i], tip: 'Valheim usa también los puertos 2457 y 2458: si no entráis, compártelos desde «Avanzado».' },
   { id: 'dst', name: 'Don\'t Starve Together', port: 10999, protos: ['udp'], files: [/^dontstarve_dedicated_server/i] },
   { id: 'palworld', name: 'Palworld', port: 8211, protos: ['udp'], files: [/^PalServer/i] },
