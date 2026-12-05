@@ -22,6 +22,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, ms = 8000, what = 'condición') { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('tiempo agotado esperando: ' + what); await sleep(25) } }
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
 const read = (f) => fs.readFileSync(f, 'utf8')
+const canListen = (p) => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))) })
+/** Un puerto y los 3 siguientes libres, entre 20000 y 30000: el sistema reparte los efímeros (49152+ en Windows, 32768+ en Linux) en orden y otra prueba en paralelo podría ocupar el «siguiente». */
+async function freeRun() { for (let i = 0; i < 200; i++) { const p = 20000 + Math.floor(Math.random() * 10000); if ((await Promise.all([0, 1, 2, 3].map((k) => canListen(p + k)))).every(Boolean)) return p } throw new Error('sin puertos libres en el rango de pruebas') }
 const join = async (port, name) => { const c = net.connect({ host: '127.0.0.1', port }); await new Promise((r) => c.once('connect', r)); c.write(`hello ${name}\n`); c.on('error', () => {}); return c }
 
 // ───────────── optkit ─────────────
@@ -236,11 +239,12 @@ test('Terraria con el gestor: se enciende, cuenta jugadores por la consola, expu
 
 test('Terraria con el puerto ocupado: Pchat elige otro, lo escribe en su configuración y lo avisa', async () => {
   const h = mkHost(); const d = tmp(); const exe = path.join(d, process.platform === 'win32' ? 'TerrariaServer.exe' : 'TerrariaServer.bin.x86_64'); fs.writeFileSync(exe, 'x')
-  const port = await freePort()
+  const port = await freeRun()
   const blocker = net.createServer(); await new Promise((r) => blocker.listen(port, '127.0.0.1', r))
   try {
     const v = await h.create({ name: 'T', dir: d, file: exe, kind: 'exe', game: 'terraria', port })
-    await until(() => h.view(v.id).status === 'running', 8000, 'encendido')
+    // si no se enciende, el mensaje trae el estado y el registro (en CI de Windows no se puede mirar a mano)
+    await until(() => h.view(v.id).status === 'running', 8000, 'encendido').catch((e) => { const w = h.view(v.id); throw new Error(`${e.message} · estado=${w.status} puerto=${w.port} (pedido ${port}) error=${w.error || '-'} nota=${w.note || '-'} · registro: ${h.logs(v.id).slice(-8).join(' | ')}`) })
     const now = h.view(v.id); assert.notEqual(now.port, port); assert.match(now.note, new RegExp(`${port}.*${now.port}`))
     assert.equal(kit.readKv(path.join(d, 'serverconfig.txt')).get('port'), String(now.port))
   } finally { blocker.close(); await stopAll(h) }
