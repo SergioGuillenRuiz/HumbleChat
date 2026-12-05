@@ -28,8 +28,8 @@ async function mk(extra = {}, over = {}) {
 const join = async (port, name) => { const c = net.connect({ host: '127.0.0.1', port }); await new Promise((r) => c.once('connect', r)); c.write(`hello ${name}\n`); c.on('error', () => {}); return c }
 
 test('políticas y acceso: valores por defecto apagados, se limpian, se guardan y se recuperan al reabrir', async () => {
-  assert.deepEqual(POLICY_DEFAULT, { autoStopMin: 0, autoRestart: false, backupEveryH: 0, backupKeep: 5, backupOnStop: false })
-  assert.deepEqual(cleanPolicy({ autoStopMin: 99999, backupEveryH: -3, backupKeep: 0, autoRestart: 'sí', backupOnStop: true, x: 1 }), { autoStopMin: 720, autoRestart: false, backupEveryH: 0, backupKeep: 1, backupOnStop: true })
+  assert.deepEqual(POLICY_DEFAULT, { autoStopMin: 0, autoRestart: false, backupEveryH: 0, backupKeep: 5, backupOnStop: false, schedule: { on: false, days: 0, at: 1200, forMin: 0 } }) // todo apagado, también el encendido programado
+  assert.deepEqual(cleanPolicy({ autoStopMin: 99999, backupEveryH: -3, backupKeep: 0, autoRestart: 'sí', backupOnStop: true, x: 1 }), { autoStopMin: 720, autoRestart: false, backupEveryH: 0, backupKeep: 1, backupOnStop: true, schedule: { on: false, days: 0, at: 1200, forMin: 0 } })
   assert.deepEqual(cleanPolicy({ autoStopMin: 'diez' }, { ...POLICY_DEFAULT, autoStopMin: 15 }).autoStopMin, 15, 'lo que no es un número se queda como estaba')
   assert.deepEqual(cleanAccess({ mode: 'list', allow: [HEX('a'), HEX('a'), 'corto', 5, HEX('B'), HEX('b')] }), { mode: 'list', allow: [HEX('a'), HEX('b')] }, 'sin repetidos ni ids mal formados')
   assert.deepEqual(cleanAccess({ mode: 'raro' }), { mode: 'all', allow: [] })
@@ -42,7 +42,7 @@ test('políticas y acceso: valores por defecto apagados, se limpian, se guardan 
   h.edit(id, { name: '  Otro   nombre ', maxPlayers: 500, ramMb: 100 })
   const h2 = new GameHost({ dir: data, hooks: { minecraft: fake }, limits: LIM })
   const v = h2.view(id)
-  assert.deepEqual(v.policy, { autoStopMin: 10, autoRestart: true, backupEveryH: 6, backupKeep: 3, backupOnStop: false }); assert.deepEqual(v.access, { mode: 'list', allow: [HEX('c')] })
+  assert.deepEqual(v.policy, { autoStopMin: 10, autoRestart: true, backupEveryH: 6, backupKeep: 3, backupOnStop: false, schedule: { on: false, days: 0, at: 1200, forMin: 0 } }); assert.deepEqual(v.access, { mode: 'list', allow: [HEX('c')] })
   assert.equal(v.name, 'Otro nombre'); assert.equal(v.maxPlayers, 100); assert.equal(v.ramMb, 512, 'los valores se acotan')
   assert.throws(() => h.edit(id, { name: '   ' }), /nombre/); assert.throws(() => h.setPolicy('000000000000', {}), /no existe/); assert.throws(() => h.setAccess('000000000000', {}), /no existe/)
   await stopAll(h); await stopAll(h2)
